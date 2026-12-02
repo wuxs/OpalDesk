@@ -3,6 +3,7 @@ package io.github.lengsukq.opaldesk.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.lengsukq.opaldesk.diagnostics.FeedbackQuotaStorage
+import io.github.lengsukq.opaldesk.external.ArrangedDisplay
 import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
 import kotlinx.coroutines.flow.StateFlow
 
@@ -60,6 +61,7 @@ object AppPrefs {
     val autoEnterDexFlow: StateFlow<Boolean> = DisplayAndInputPrefs.autoEnterDexFlow
     val externalProjectionModeFlow: StateFlow<Int> = DisplayAndInputPrefs.externalProjectionModeFlow
     val externalOverscanPctFlow: StateFlow<Float> = DisplayAndInputPrefs.externalOverscanPctFlow
+    val displayArrangementFlow: StateFlow<List<ArrangedDisplay>> = DisplayArrangementPrefs.arrangementFlow
     val externalRotationDegreesFlow: StateFlow<Int> = DisplayAndInputPrefs.externalRotationDegreesFlow
     val updateDownloadRouteFlow: StateFlow<Int> = CastAndCompanionPrefs.updateDownloadRouteFlow
     val remoteMicEnabledFlow: StateFlow<Boolean> = CastAndCompanionPrefs.remoteMicEnabledFlow
@@ -99,6 +101,7 @@ object AppPrefs {
         flowsHydrated = true
         val p = sharedPrefs(ctx) ?: return
         DisplayAndInputPrefs.hydrate(p)
+        DisplayArrangementPrefs.hydrate(p)
         CastAndCompanionPrefs.hydrate(p)
     }
 
@@ -152,6 +155,12 @@ object AppPrefs {
 
     fun setExternalOverscanPct(ctx: Context?, pct: Float) =
         DisplayAndInputPrefs.setExternalOverscanPct(ctx, pct)
+
+    fun getDisplayArrangement(ctx: Context?): List<ArrangedDisplay> =
+        DisplayArrangementPrefs.getArrangement(ctx)
+
+    fun setDisplayArrangement(ctx: Context?, displays: List<ArrangedDisplay>) =
+        DisplayArrangementPrefs.setArrangement(ctx, displays)
 
     fun isRemoteMicEnabled(ctx: Context?): Boolean =
         CastAndCompanionPrefs.isRemoteMicEnabled(ctx)

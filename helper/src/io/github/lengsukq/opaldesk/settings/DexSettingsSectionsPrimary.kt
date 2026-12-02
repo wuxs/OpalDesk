@@ -735,6 +735,9 @@ internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) 
         )
     }
 
+    // Local physical display arrangement (extended desktop)
+    DexDisplayArrangementCard(isZh = isZh)
+
     // 2. Wireless Cast & Host Display Automation
     DexSettingsGroupCard(
         title = if (isZh) "无线投屏与联动" else "Wireless Cast",
