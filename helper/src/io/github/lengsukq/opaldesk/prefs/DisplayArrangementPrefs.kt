@@ -17,12 +17,31 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 internal object DisplayArrangementPrefs {
     private const val KEY_DISPLAY_ARRANGEMENT = "display_arrangement_v1"
+    private const val KEY_WORKSPACE_EDGE_HINT = "workspace_edge_hint_enabled_v1"
 
     private val _arrangementFlow = MutableStateFlow<List<ArrangedDisplay>>(emptyList())
     val arrangementFlow: StateFlow<List<ArrangedDisplay>> = _arrangementFlow.asStateFlow()
 
+    /**
+     * Opt-in workspace edge hint. Default **off**: moving the pointer must never look like automatic
+     * input routing, so the prototype is enabled explicitly by the user and stays a local hint.
+     */
+    private val _edgeHintEnabledFlow = MutableStateFlow(false)
+    val edgeHintEnabledFlow: StateFlow<Boolean> = _edgeHintEnabledFlow.asStateFlow()
+
     fun hydrate(p: SharedPreferences) {
         _arrangementFlow.value = DisplayArrangementPolicy.parse(p.getString(KEY_DISPLAY_ARRANGEMENT, null))
+        _edgeHintEnabledFlow.value = p.getBoolean(KEY_WORKSPACE_EDGE_HINT, false)
+    }
+
+    fun isEdgeHintEnabled(ctx: Context?): Boolean {
+        AppPrefs.hydrateFlows(ctx)
+        return _edgeHintEnabledFlow.value
+    }
+
+    fun setEdgeHintEnabled(ctx: Context?, enabled: Boolean) {
+        _edgeHintEnabledFlow.value = enabled
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_WORKSPACE_EDGE_HINT, enabled)?.apply()
     }
 
     fun getArrangement(ctx: Context?): List<ArrangedDisplay> {

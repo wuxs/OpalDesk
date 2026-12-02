@@ -595,6 +595,7 @@ class ExternalDesktopActivity : ComponentActivity() {
                             )
                             OpalCompositorWorkspace(
                                 isExternalMonitor = true,
+                                activeDisplayId = targetDisplayId,
                                 externalMonitorSummary = directDisplaySummary,
                                 suppressFullscreenExitOverlay = curExtSession.isRemoteCastDisplay,
                                 imeActive = directImeVisible,

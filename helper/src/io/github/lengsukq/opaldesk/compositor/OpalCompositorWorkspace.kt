@@ -1,5 +1,6 @@
 package io.github.lengsukq.opaldesk.compositor
 
+import android.view.Display
 import android.widget.Toast
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
@@ -23,6 +24,7 @@ import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadPolicy
+import io.github.lengsukq.opaldesk.external.WorkspaceEdgeTarget
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
 import io.github.lengsukq.opaldesk.protocol.CompositorGeometry
@@ -54,6 +56,7 @@ import kotlin.math.roundToInt
 @Composable
 fun OpalCompositorWorkspace(
     isExternalMonitor: Boolean,
+    activeDisplayId: Int = Display.DEFAULT_DISPLAY,
     externalMonitorSummary: String = "",
     suppressFullscreenExitOverlay: Boolean = false,
     virtualCursorPx: Offset? = null,
@@ -80,6 +83,8 @@ fun OpalCompositorWorkspace(
     val ui = remember { WorkspaceUiState(WorkstationKeyDispatcher.spotlightTogglePulseFlow.value) }
     val spotlightController = rememberOpalSpotlightController()
     val trayInfo = rememberWorkspaceSystemTrayInfo(ctx)
+    // Opt-in prototype: observes foreground pointer events only; `Disabled` adds no modifier at all.
+    val edgeHint = rememberWorkspaceEdgeHint(activeDisplayId)
 
     LaunchedEffect(Unit) {
         io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.hydrate(ctx)
@@ -172,7 +177,7 @@ fun OpalCompositorWorkspace(
             wallpaperPreset = wallpaperPreset,
             suspendBackdrop = hasFullscreenWindow,
         ) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().then(edgeHint.modifier)) {
                 WorkspaceCanvasContent(
                     ui = ui,
                     trayInfo = trayInfo,
@@ -187,6 +192,8 @@ fun OpalCompositorWorkspace(
                     onOpenConsole = onOpenConsole,
                     onOpenConsoleSection = onOpenConsoleSection,
                     onExitDesktop = onExitDesktop,
+                    edgeHintTarget = edgeHint.target,
+                    onEdgeHintHoverChanged = edgeHint.onBadgeHoverChanged,
                 )
             }
         }
@@ -208,6 +215,8 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
     onOpenConsole: () -> Unit,
     onOpenConsoleSection: ((tabIndex: Int, sectionKey: String) -> Unit)?,
     onExitDesktop: () -> Unit,
+    edgeHintTarget: WorkspaceEdgeTarget?,
+    onEdgeHintHoverChanged: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
@@ -391,6 +400,16 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
             onPickCustomWallpaper = onPickCustomWallpaper,
             onOpenConsole = onOpenConsole,
             onOpenConsoleSection = onOpenConsoleSection,
+        )
+    }
+
+    // Above live windows but below Dock/popovers; purely descriptive, adds no input interception.
+    edgeHintTarget?.let { target ->
+        WorkspaceEdgeHintBadge(
+            target = target,
+            canvasW = canvasW,
+            canvasH = canvasH,
+            onHoverChanged = onEdgeHintHoverChanged,
         )
     }
 }

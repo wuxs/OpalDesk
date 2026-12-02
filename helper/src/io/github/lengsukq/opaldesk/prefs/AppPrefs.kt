@@ -62,6 +62,7 @@ object AppPrefs {
     val externalProjectionModeFlow: StateFlow<Int> = DisplayAndInputPrefs.externalProjectionModeFlow
     val externalOverscanPctFlow: StateFlow<Float> = DisplayAndInputPrefs.externalOverscanPctFlow
     val displayArrangementFlow: StateFlow<List<ArrangedDisplay>> = DisplayArrangementPrefs.arrangementFlow
+    val workspaceEdgeHintEnabledFlow: StateFlow<Boolean> = DisplayArrangementPrefs.edgeHintEnabledFlow
     val externalRotationDegreesFlow: StateFlow<Int> = DisplayAndInputPrefs.externalRotationDegreesFlow
     val updateDownloadRouteFlow: StateFlow<Int> = CastAndCompanionPrefs.updateDownloadRouteFlow
     val remoteMicEnabledFlow: StateFlow<Boolean> = CastAndCompanionPrefs.remoteMicEnabledFlow
@@ -161,6 +162,12 @@ object AppPrefs {
 
     fun setDisplayArrangement(ctx: Context?, displays: List<ArrangedDisplay>) =
         DisplayArrangementPrefs.setArrangement(ctx, displays)
+
+    fun isWorkspaceEdgeHintEnabled(ctx: Context?): Boolean =
+        DisplayArrangementPrefs.isEdgeHintEnabled(ctx)
+
+    fun setWorkspaceEdgeHintEnabled(ctx: Context?, enabled: Boolean) =
+        DisplayArrangementPrefs.setEdgeHintEnabled(ctx, enabled)
 
     fun isRemoteMicEnabled(ctx: Context?): Boolean =
         CastAndCompanionPrefs.isRemoteMicEnabled(ctx)

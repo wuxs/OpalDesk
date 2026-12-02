@@ -1,7 +1,5 @@
 package io.github.lengsukq.opaldesk.settings
 
-import android.content.Context
-import android.hardware.display.DisplayManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,6 +43,7 @@ import io.github.lengsukq.opaldesk.external.ArrangementDragSession
 import io.github.lengsukq.opaldesk.external.ArrangementPreviewTransform
 import io.github.lengsukq.opaldesk.external.DisplayArrangementPolicy
 import io.github.lengsukq.opaldesk.external.SystemDisplayTopology
+import io.github.lengsukq.opaldesk.external.rememberDisplayArrangementLayout
 import io.github.lengsukq.opaldesk.external.SystemTopologyAvailability
 import io.github.lengsukq.opaldesk.external.SystemTopologyPreview
 import io.github.lengsukq.opaldesk.external.SystemTopologySnapshot
@@ -54,6 +53,7 @@ import io.github.lengsukq.opaldesk.ui.OpalButton
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalSegmentedRow
 import io.github.lengsukq.opaldesk.ui.OpalStatusBadge
+import io.github.lengsukq.opaldesk.ui.OpalSwitchRow
 import io.github.lengsukq.opaldesk.ui.OpalText
 import kotlin.math.roundToInt
 
@@ -81,11 +81,8 @@ private val AlignmentValues = listOf(
 @Composable
 internal fun DexDisplayArrangementCard(isZh: Boolean) {
     val ctx = LocalContext.current
-    val saved by AppPrefs.displayArrangementFlow.collectAsState()
-    val connected = rememberConnectedDisplays()
-    val layout = remember(saved, connected) {
-        if (connected.isEmpty()) emptyList() else DisplayArrangementPolicy.reconcile(saved, connected)
-    }
+    val layout = rememberDisplayArrangementLayout()
+    val edgeHintEnabled by AppPrefs.workspaceEdgeHintEnabledFlow.collectAsState()
 
     val layoutState = remember { mutableStateOf(layout) }
 
@@ -328,33 +325,24 @@ internal fun DexDisplayArrangementCard(isZh: Boolean) {
             )
         }
         DexSettingsDivider()
+        // Prototype, explicitly opt-in: pointer movement inside OpalDesk's own workspace only
+        // *describes* the joined edge. Nothing is routed or rebound until the user acts manually,
+        // either on the hint or through the existing manual mouse-target controls.
+        OpalSwitchRow(
+            title = if (isZh) "工作区边缘提示（原型）" else "Workspace edge hint (prototype)",
+            subtitle = if (isZh) {
+                "指针到达与相邻屏相接的工作区边缘时，显示目标屏和进入边缘；默认关闭，" +
+                    "仅前台本地提示，不会自动切换鼠标"
+            } else {
+                "Shows the target display and entry edge when the pointer reaches a joined workspace " +
+                    "edge. Off by default; foreground-only hint that never switches the mouse automatically."
+            },
+            checked = edgeHintEnabled,
+            onCheckedChange = { AppPrefs.setWorkspaceEdgeHintEnabled(ctx, it) },
+        )
+        DexSettingsDivider()
         SystemTopologySection(isZh = isZh)
     }
-}
-
-@Composable
-private fun rememberConnectedDisplays(): List<ArrangedDisplay> {
-    val ctx = LocalContext.current
-    var displays by remember(ctx) { mutableStateOf(readConnectedDisplays(ctx)) }
-    DisposableEffect(ctx) {
-        val manager = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-        val listener = object : DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) {
-                displays = readConnectedDisplays(ctx)
-            }
-
-            override fun onDisplayRemoved(displayId: Int) {
-                displays = readConnectedDisplays(ctx)
-            }
-
-            override fun onDisplayChanged(displayId: Int) {
-                displays = readConnectedDisplays(ctx)
-            }
-        }
-        manager?.registerDisplayListener(listener, null)
-        onDispose { manager?.unregisterDisplayListener(listener) }
-    }
-    return displays
 }
 
 /**
@@ -529,46 +517,4 @@ private fun SystemTopologyPreviewCanvas(preview: SystemTopologyPreview) {
             }
         }
     }
-}
-
-/**
- * Physical displays only: [DisplayArrangementPolicy.isArrangementEligible] delegates to
- * [io.github.lengsukq.opaldesk.external.ExternalDisplayPolicy], so OpalDesk's own `OpalWin-*`
- * virtual displays, private/overlay surfaces and powered-off secondaries never enter the preview,
- * while the built-in panel is retained even while its screen is off. Mode dimensions are rotated
- * into the orientation the user actually sees, since `Display.Mode` always reports the native
- * (unrotated) panel size.
- *
- * Only public `android.view.Display` accessors are used. That interface exposes no public display
- * type accessor, so classification is best-effort: the type is passed as `TYPE_UNKNOWN` and
- * `ExternalDisplayPolicy` falls back to public flags/name heuristics. Reflection and hidden APIs
- * are deliberately not used.
- */
-private fun readConnectedDisplays(ctx: Context): List<ArrangedDisplay> {
-    val manager = ctx.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager ?: return emptyList()
-    return manager.displays
-        .mapNotNull { display ->
-            val eligible = DisplayArrangementPolicy.isArrangementEligible(
-                displayId = display.displayId,
-                name = display.name,
-                flags = display.flags,
-                state = display.state,
-                isValid = display.isValid,
-            )
-            if (!eligible) return@mapNotNull null
-
-            val mode = display.mode
-            val oriented = DisplayArrangementPolicy.orientedDisplaySize(
-                widthPx = mode?.physicalWidth?.takeIf { it > 0 } ?: 1920,
-                heightPx = mode?.physicalHeight?.takeIf { it > 0 } ?: 1080,
-                rotationDegrees = display.rotation * 90,
-            )
-            ArrangedDisplay(
-                displayId = display.displayId,
-                widthPx = oriented.first,
-                heightPx = oriented.second,
-                label = display.name?.takeIf { it.isNotBlank() } ?: "Display ${display.displayId}",
-            )
-        }
-        .sortedBy { it.displayId }
 }

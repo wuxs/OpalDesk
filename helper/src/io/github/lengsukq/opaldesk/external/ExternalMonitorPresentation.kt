@@ -267,6 +267,7 @@ class ExternalMonitorPresentation(
                             )
                             OpalCompositorWorkspace(
                                 isExternalMonitor = true,
+                                activeDisplayId = activeDisplay.displayId,
                                 externalMonitorSummary = monitorSummary,
                                 imeActive = imeVisible,
                                 onToggleSoftKeyboard = {
