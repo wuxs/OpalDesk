@@ -302,6 +302,10 @@
     <string name="display_mouse_idle_hint">External Bluetooth/USB mouse and keyboard default to external/cast display</string>
     <string name="display_mouse_opt_local">Follow Phone</string>
     <string name="display_mouse_opt_ext">Prefer Cast / Ext</string>
+    <string name="display_mouse_opt_auto">Auto switch</string>
+    <string name="display_mouse_auto_short">Auto</string>
+    <string name="display_mouse_auto_hint">Auto: move the mouse to a joined screen edge to switch without clicking</string>
+    <string name="display_mouse_toast_auto">Auto switch on: cross at a joined edge, no click needed</string>
     <string name="display_mouse_toast_local">External mouse/keyboard switched to phone screen</string>
     <string name="display_mouse_toast_ext_bound">External mouse/keyboard routed to cast/external display</string>
     <string name="display_mouse_toast_ext_pending">Set to prefer cast/external display when connected</string>
@@ -941,6 +945,7 @@
     <string name="trackpad_ext_mouse">Mouse/KB</string>
     <string name="trackpad_target_local">Phone</string>
     <string name="trackpad_target_cast">Cast</string>
+    <string name="trackpad_target_auto">Auto</string>
     <string name="trackpad_pointer_speed">Pointer Speed</string>
     <string name="trackpad_touch_speed">Touch Speed</string>
     <string name="trackpad_ime_placeholder">Type text to send to the focused external window…</string>

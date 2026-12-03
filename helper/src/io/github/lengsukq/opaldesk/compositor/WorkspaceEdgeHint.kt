@@ -52,6 +52,7 @@ import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.external.WorkspaceEdgeHintPolicy
 import io.github.lengsukq.opaldesk.external.WorkspaceEdgeSide
 import io.github.lengsukq.opaldesk.external.WorkspaceEdgeTarget
+import io.github.lengsukq.opaldesk.external.applyMouseTargetSelection
 import io.github.lengsukq.opaldesk.external.rememberDisplayArrangementLayout
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.ui.OpalButton
@@ -113,7 +114,10 @@ internal class WorkspaceEdgeHintState(
 @Composable
 internal fun rememberWorkspaceEdgeHint(activeDisplayId: Int): WorkspaceEdgeHintState {
     val enabled by AppPrefs.workspaceEdgeHintEnabledFlow.collectAsState()
-    if (!enabled) return WorkspaceEdgeHintState.Disabled
+    val autoEdge by AppPrefs.mouseAutoEdgeFlow.collectAsState()
+    // Automatic edge switching replaces this opt-in hint: keeping both would show a "click to
+    // switch" badge while the pointer is already crossing by itself.
+    if (!enabled || autoEdge) return WorkspaceEdgeHintState.Disabled
 
     val layout = rememberDisplayArrangementLayout()
     val density = LocalDensity.current
@@ -275,9 +279,9 @@ internal fun BoxScope.WorkspaceEdgeHintBadge(
         "Adjacent: $label · enters at ${target.targetEntryEdge.enName()}"
     }
     val note = if (isZh) {
-        "仅前台提示，不会自动切换；跨屏仍需你手动触发"
+        "提示不会自动切换；如需免点击穿越，请在鼠标目标中选“自动切换”"
     } else {
-        "Foreground hint only; no automatic switching — crossing stays manual"
+        "This hint never switches by itself; pick “Auto switch” as the mouse target for click-free crossing"
     }
     val lineThicknessPx = with(density) { EdgeHintLineThickness.roundToPx() }
     val anchorFraction = (target.joinStartFraction + target.joinEndFraction) / 2f
@@ -412,10 +416,14 @@ private fun switchMouseTargetManually(
     activeExternalDisplayId: Int,
 ) {
     val local = !target.isExternalTarget
-    val mode = if (local) AppPrefs.MOUSE_TARGET_LOCAL else AppPrefs.MOUSE_TARGET_EXTERNAL
-    AppPrefs.setMouseTarget(ctx, mode)
+    val option = if (local) AppPrefs.MOUSE_TARGET_LOCAL else AppPrefs.MOUSE_TARGET_EXTERNAL
     val externalDisplayId = if (local) activeExternalDisplayId else target.targetDisplayId
-    BridgeClient.setMouseTargetAsync(mode, externalDisplayId) { bound ->
+    applyMouseTargetSelection(
+        ctx = ctx,
+        clickedIndex = option,
+        activeExternalDisplayId = externalDisplayId,
+        currentManualMode = AppPrefs.getMouseTarget(ctx),
+    ) { bound ->
         val message = when {
             local -> ctx.getString(R.string.display_mouse_toast_local)
             bound > 0 -> ctx.getString(R.string.display_mouse_toast_ext_bound)

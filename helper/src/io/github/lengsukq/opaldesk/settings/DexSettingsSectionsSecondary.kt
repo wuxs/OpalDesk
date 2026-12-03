@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.notifications.OpalNotificationStore
+import io.github.lengsukq.opaldesk.external.MouseTargetSelectionPolicy
+import io.github.lengsukq.opaldesk.external.applyMouseTargetSelection
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
@@ -198,6 +200,7 @@ internal fun DexInputImeSettingsSection(
     val autoBridgeOnCast by AppPrefs.autoBridgeImeOnCastFlow.collectAsState()
     val trackpadSensitivity by AppPrefs.trackpadSensitivityFlow.collectAsState()
     val mouseTarget by AppPrefs.mouseTargetFlow.collectAsState()
+    val mouseAutoEdge by AppPrefs.mouseAutoEdgeFlow.collectAsState()
     val globalShortcuts by AppPrefs.globalShortcutsEnabledFlow.collectAsState()
 
     var localImes by remember { mutableStateOf<List<DexImeOption>>(emptyList()) }
@@ -319,9 +322,20 @@ internal fun DexInputImeSettingsSection(
         )
         OpalText(text = if (isZh) "外接鼠标默认目标屏" else "Default Mouse Target", fontSize = 12.5.sp, color = OpalPalette.TextSecondary)
         OpalSegmentedRow(
-            options = if (isZh) listOf("手机本机屏", "外接 DeX 屏") else listOf("Host Screen", "External DeX"),
-            selectedIndex = mouseTarget.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL),
-            onSelect = { AppPrefs.setMouseTarget(ctx, it) },
+            options = if (isZh) {
+                listOf("手机本机屏", "外接 DeX 屏", "自动切换")
+            } else {
+                listOf("Host Screen", "External DeX", "Auto switch")
+            },
+            selectedIndex = MouseTargetSelectionPolicy.selectedIndex(mouseAutoEdge, mouseTarget),
+            onSelect = { nextIndex ->
+                applyMouseTargetSelection(
+                    ctx = ctx,
+                    clickedIndex = nextIndex,
+                    activeExternalDisplayId = io.github.lengsukq.opaldesk.ui.resolveActiveExternalDisplayId(null),
+                    currentManualMode = mouseTarget,
+                )
+            },
         )
         OpalSwitchRow(
             title = if (isZh) "全局快捷键" else "Global Shortcuts",

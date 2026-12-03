@@ -103,10 +103,10 @@ if (activeReceiverKs != null) {
 @Suppress("UnstableApiUsage")
 android {
     namespace = "io.github.lengsukq.opalcast"
-    buildToolsVersion = "37.0.0"
+    buildToolsVersion = (rootProject.extra["opalDeskBuildToolsVersion"] as String)
     compileSdk {
-        version = release(37) {
-            minorApiLevel = if (hasAndroid37Minor2) 2 else 0
+        version = release(rootProject.extra["opalDeskCompileSdk"] as Int) {
+            minorApiLevel = if (hasAndroid37Minor2 && (rootProject.extra["opalDeskCompileSdk"] as Int) == 37) 2 else 0
         }
     }
 
@@ -115,7 +115,7 @@ android {
         // Android 5.0 (API 21) through Android 17 (API 37), zero native .so libraries ->
         // 100% universal single APK across armeabi-v7a, arm64-v8a, x86, and x86_64.
         minSdk = 21
-        targetSdk = 37
+        targetSdk = (rootProject.extra["opalDeskTargetSdk"] as Int)
         versionCode = 10029
         versionName = "1.0.29"
         buildConfigField("String", "RECEIVER_CERT_SHA256", "\"$receiverCertSha256\"")

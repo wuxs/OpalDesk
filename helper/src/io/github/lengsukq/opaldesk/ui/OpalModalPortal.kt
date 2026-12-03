@@ -3,6 +3,7 @@ package io.github.lengsukq.opaldesk.ui
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -14,9 +15,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import io.github.lengsukq.opaldesk.external.MouseEdgeAutoController
 
 /**
  * Pure JVM-testable modal hosting policy: prefers in-tree Compose overlays whenever a portal host
@@ -151,6 +156,21 @@ fun OpalPortalDialog(
                 dismissOnClickOutside = dismissible,
             ),
         ) {
+            // This fallback owns a Dialog window. Compose's Dialog implements DialogWindowProvider,
+            // and its decor view's parent chain exposes it, so we can install the same real
+            // Window.Callback wrapper used everywhere else instead of guessing from Compose pointers.
+            val dialogView = LocalView.current
+            val dialogCtx = LocalContext.current
+            DisposableEffect(dialogView) {
+                val window = MouseEdgeAutoController.findDialogWindow(dialogView)
+                MouseEdgeAutoController.installOnWindow(
+                    window = window,
+                    ctx = dialogCtx,
+                    displayId = dialogView.display?.displayId ?: android.view.Display.DEFAULT_DISPLAY,
+                    hostTag = "OpalPortalDialog",
+                )
+                onDispose { MouseEdgeAutoController.uninstallFromWindow(window) }
+            }
             content()
         }
     }

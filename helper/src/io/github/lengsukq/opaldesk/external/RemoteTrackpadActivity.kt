@@ -213,6 +213,8 @@ class RemoteTrackpadActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Idempotent: the Display 0 trackpad window also reports real hardware hover samples.
+        MouseEdgeAutoController.install(this)
         ExternalTrackpadBridge.setPhoneTrackpadVisible(true, trackpadCloser)
         BridgeClient.requestBinder(this)
         Thread({
@@ -237,6 +239,7 @@ class RemoteTrackpadActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        MouseEdgeAutoController.uninstallForOwner(this)
         ExternalTrackpadBridge.setPhoneTrackpadVisible(false, trackpadCloser)
         BridgeClient.updateRemoteTrackpadCursor(null)
         ExternalTrackpadBridge.getDirectSink()?.hideCursor()
@@ -248,6 +251,9 @@ class RemoteTrackpadActivity : ComponentActivity() {
         val session = ExternalTrackpadBridge.sessionFlow.value
         val activeExtId = session.displayId
         if (activeExtId <= Display.DEFAULT_DISPLAY || session.isRemoteCastDisplay) return
+        // In automatic mode the session owns routing: this pause/destroy backfill must not push the
+        // pointer back to the fallback side and overwrite an in-flight automatic switch.
+        if (AppPrefs.isMouseAutoEdgeEnabled(this)) return
         val mode = AppPrefs.getMouseTarget(this)
         if (mode == BridgeProtocol.MouseTarget.EXTERNAL) {
             BridgeClient.setMouseTargetAsync(mode, activeExtId)

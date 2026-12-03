@@ -48,6 +48,33 @@ fun resolveAndroidSdkDir(rootDir: File): File? {
 val resolvedSdkDir = resolveAndroidSdkDir(rootProject.projectDir)
 extra["opalDeskAndroidSdkDir"] = resolvedSdkDir?.absolutePath.orEmpty()
 
+// ---------------------------------------------------------------------------
+// SDK level profile
+// Upstream targets Android 17 (API 37). `-PopaldeskSdkProfile=36` (or
+// OPALDESK_SDK_PROFILE=36) selects the API 36 platform plus build-tools 36.0.0,
+// which is what a host without the API 37 packages can actually install.
+// Without an override the upstream API 37 target is kept unchanged.
+// ---------------------------------------------------------------------------
+// Only the two supported levels are accepted; anything else fails the build instead of
+// silently falling back to the API 37 default.
+fun parseSdkProfile(raw: String, source: String): Int = when (raw.trim()) {
+    "36" -> 36
+    "37" -> 37
+    else -> throw GradleException("$source must be 36 or 37, got '$raw'.")
+}
+
+val requestedSdkProfile: Int? = (
+    project.findProperty("opaldeskSdkProfile")?.toString()?.takeIf { it.isNotBlank() }
+        ?.let { parseSdkProfile(it, "opaldeskSdkProfile") }
+        ?: System.getenv("OPALDESK_SDK_PROFILE")?.takeIf { it.isNotBlank() }
+            ?.let { parseSdkProfile(it, "OPALDESK_SDK_PROFILE") }
+    )
+val opalDeskCompileSdk = requestedSdkProfile ?: 37
+extra["opalDeskCompileSdk"] = opalDeskCompileSdk
+extra["opalDeskBuildToolsVersion"] = if (opalDeskCompileSdk >= 37) "37.0.0" else "36.0.0"
+// targetSdk can never exceed compileSdk; the upstream target is 37.
+extra["opalDeskTargetSdk"] = minOf(37, opalDeskCompileSdk)
+
 val expectedCertOverride = (
     project.findProperty("expectedReleaseCertSha256")?.toString()?.takeIf { it.isNotBlank() }
         ?: System.getenv("OPALDESK_EXPECTED_CERT_SHA256")?.takeIf { it.isNotBlank() }

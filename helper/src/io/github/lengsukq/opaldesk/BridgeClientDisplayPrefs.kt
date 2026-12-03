@@ -263,18 +263,41 @@ internal data class PendingExternalMouseTarget(
 )
 
 internal fun BridgeClient.replayPendingMouseTargetsSync(svc: IBinder) {
-    if (localDesktopMousePinned) {
-        transact(svc, BridgeProtocol.Tx.SET_MOUSE_TARGET, oneway = false, writeArgs = { d ->
-            d.writeInt(BridgeProtocol.MouseTarget.PIN_LOCAL_DISPLAY0)
-            d.writeInt(-1)
-        }) { it.readInt() }
-    }
-    val pendingExt = pendingExternalMouseTarget
-    if (pendingExt != null && pendingExt.externalDisplayId > android.view.Display.DEFAULT_DISPLAY) {
-        transact(svc, BridgeProtocol.Tx.SET_MOUSE_TARGET, oneway = false, writeArgs = { d ->
-            d.writeInt(pendingExt.mode)
-            d.writeInt(pendingExt.externalDisplayId)
-        }) { it.readInt() }
+    // Replay after a reconnect only re-applies **manual** intent + pin lifecycle. Automatic switches
+    // are session-scoped and are never persisted or replayed.
+    //
+    // The gate must be released on EVERY exit path (superseded, stale binder, no binder), otherwise a
+    // manual selection that lands between scheduling and execution would leave this binder with
+    // `replayCompleted` false forever and every automatic switch would be refused.
+    // Read-only: a replay queued on an old binder must not invalidate a live manual command that is
+    // already queued on the new one.
+    val generation = currentManualMouseTargetGeneration()
+    val binderAtSchedule = svc
+    mouseTargetExec.execute {
+        try {
+            if (getService() !== binderAtSchedule) return@execute
+            // Pin lifecycle is not a manual target intent: replay it even if a manual selection
+            // superseded the target generation, otherwise Display 0 pinning would be lost.
+            if (localDesktopMousePinned) {
+                transact(svc, BridgeProtocol.Tx.SET_MOUSE_TARGET, oneway = false, writeArgs = { d ->
+                    d.writeInt(BridgeProtocol.MouseTarget.PIN_LOCAL_DISPLAY0)
+                    d.writeInt(-1)
+                }) { it.readInt() }
+            }
+            val pendingExt = pendingExternalMouseTarget
+            if (isCurrentManualMouseTargetGeneration(generation) &&
+                pendingExt != null && pendingExt.externalDisplayId > android.view.Display.DEFAULT_DISPLAY
+            ) {
+                transact(svc, BridgeProtocol.Tx.SET_MOUSE_TARGET, oneway = false, writeArgs = { d ->
+                    d.writeInt(pendingExt.mode)
+                    d.writeInt(pendingExt.externalDisplayId)
+                }) { it.readInt() }
+            }
+        } finally {
+            // Only the *current* binder may be marked ready. A late-finishing initialisation of an
+            // older binder must not overwrite the readiness of a newer one (B may finish before A).
+            if (getService() === binderAtSchedule) markReplayCompleted(binderAtSchedule)
+        }
     }
 }
 
@@ -283,6 +306,8 @@ internal fun BridgeClient.setMouseTargetAsyncImpl(
     externalDisplayId: Int,
     onDone: ((Int) -> Unit)?,
 ) {
+    // Manual UI contract is unchanged: unavailable/stale still reports 0, which callers already
+    // render as "pending" rather than "bound".
     pendingExternalMouseTarget = if (
         externalDisplayId > android.view.Display.DEFAULT_DISPLAY &&
         targetMode != BridgeProtocol.MouseTarget.RELEASE_EXTERNAL
@@ -291,28 +316,116 @@ internal fun BridgeClient.setMouseTargetAsyncImpl(
     } else {
         null
     }
-    ioExec.execute {
+    val generation = nextManualMouseTargetGeneration()
+    enqueueTargetCommand(targetMode, externalDisplayId, generation, isAuto = false) { result ->
+        onDone?.invoke((result as? BridgeClient.MouseTargetResult.Acknowledged)?.boundMouseCount ?: 0)
+    }
+}
+
+/**
+ * Automatic edge switch. Never writes [pendingExternalMouseTarget] (so a reconnect cannot replay it),
+ * carries its own generation, and validates the owning session in the worker right before sending.
+ */
+internal fun BridgeClient.setAutoMouseTargetAsyncImpl(
+    targetMode: Int,
+    externalDisplayId: Int,
+    validity: BridgeClient.AutoEdgeValidity,
+    onResult: ((BridgeClient.MouseTargetResult) -> Unit)?,
+) {
+    val generation = nextAutoMouseTargetGeneration()
+    enqueueTargetCommand(targetMode, externalDisplayId, generation, isAuto = true, validity = validity) { result ->
+        onResult?.invoke(result)
+    }
+}
+
+private fun BridgeClient.enqueueTargetCommand(
+    targetMode: Int,
+    externalDisplayId: Int,
+    generation: Long,
+    isAuto: Boolean,
+    validity: BridgeClient.AutoEdgeValidity? = null,
+    onResult: ((BridgeClient.MouseTargetResult) -> Unit)?,
+) {
+    if (isAuto) {
+        // Defensive: automatic intent must never occupy the reconnect replay slot.
+        check(
+            !io.github.lengsukq.opaldesk.external.MouseTargetQueuePolicy.shouldPersistForReplay(
+                io.github.lengsukq.opaldesk.external.MouseTargetQueuePolicy.IntentKind.AUTO_TARGET,
+            ),
+        )
+    }
+    mouseTargetExec.execute {
+        // Take the binder ONCE: readiness and the actual transaction must refer to the same object,
+        // otherwise a binder swap between the two could send to a not-yet-ready service.
         val svc = getService()
-        val bound = if (svc != null) {
-            transact(
-                svc,
-                BridgeProtocol.Tx.SET_MOUSE_TARGET,
-                oneway = false,
-                writeArgs = { d ->
-                    d.writeInt(targetMode)
-                    d.writeInt(externalDisplayId)
-                },
-            ) { r ->
-                r.readInt()
-                if (r.dataAvail() >= 4) r.readInt() else 0
-            } ?: 0
+        val generationCurrent = if (isAuto) {
+            isCurrentAutoMouseTargetGeneration(generation)
         } else {
-            0
+            isCurrentManualMouseTargetGeneration(generation)
+        }
+        val kind = if (isAuto) {
+            io.github.lengsukq.opaldesk.external.MouseTargetQueuePolicy.IntentKind.AUTO_TARGET
+        } else {
+            io.github.lengsukq.opaldesk.external.MouseTargetQueuePolicy.IntentKind.MANUAL_TARGET
+        }
+        val autoValid = !isAuto || isAutoValiditySatisfied(svc, validity)
+        val send = io.github.lengsukq.opaldesk.external.MouseTargetQueuePolicy
+            .shouldSend(kind, generationCurrent, autoValid)
+        if (!send) {
+            onResult?.let { cb -> mainHandler.post { cb(BridgeClient.MouseTargetResult.Stale) } }
+            return@execute
+        }
+        val bound = if (svc != null) {
+            runCatching {
+                transact(
+                    svc,
+                    BridgeProtocol.Tx.SET_MOUSE_TARGET,
+                    oneway = false,
+                    writeArgs = { d ->
+                        d.writeInt(targetMode)
+                        d.writeInt(externalDisplayId)
+                    },
+                ) { r ->
+                    r.readInt()
+                    if (r.dataAvail() >= 4) r.readInt() else 0
+                }
+            }.getOrNull()
+        } else {
+            null
         }
         refreshStatus()
         refreshDexImeState()
-        if (onDone != null) mainHandler.post { onDone(bound) }
+        mainHandler.post {
+            onResult?.invoke(
+                if (bound == null) {
+                    BridgeClient.MouseTargetResult.Unavailable
+                } else {
+                    BridgeClient.MouseTargetResult.Acknowledged(bound)
+                },
+            )
+        }
     }
+}
+
+/** Owner + session + epoch must still match when the command reaches the worker. */
+private fun BridgeClient.isAutoValiditySatisfied(
+    svc: IBinder?,
+    validity: BridgeClient.AutoEdgeValidity?,
+): Boolean {
+    val v = validity ?: return false
+    val session = io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge.sessionFlow.value
+    if (!session.isPhysicalActive) return false
+    if (session.displayId != v.externalDisplayId) return false
+    if (!isCurrentAutoRequest(v.requestId)) return false
+    // A request that sat in the queue past its deadline must never reach the daemon.
+    // Same comparison as the policy (now >= deadline): never send a request the policy has expired.
+    if (android.os.SystemClock.uptimeMillis() >= v.deadlineUptimeMs) return false
+    // The policy epoch advanced (hotplug / rotation / arrangement / remote / manual): stale.
+    if (v.currentEpoch() != v.epoch) return false
+    if (io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge.sessionFlow.value.isRemoteCastDisplay) return false
+    // Reconnect ordering: never let an auto switch run before the new binder's manual replay.
+    if (!isReplayCompletedFor(svc)) return false
+    return io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge.isOwner(v.ownerToken)
 }
 
 internal fun BridgeClient.setLocalDesktopMousePinAsyncImpl(pinned: Boolean) {
@@ -322,7 +435,9 @@ internal fun BridgeClient.setLocalDesktopMousePinAsyncImpl(pinned: Boolean) {
     } else {
         BridgeProtocol.MouseTarget.UNPIN_LOCAL_DISPLAY0
     }
-    ioExec.execute {
+    // Pin lifecycle is NOT a target intent: it must never be dropped by a newer SET, and must never
+    // cancel one. Serialization alone gives the correct relative order.
+    mouseTargetExec.execute {
         val svc = getService() ?: return@execute
         transact(
             svc,
@@ -339,7 +454,8 @@ internal fun BridgeClient.setLocalDesktopMousePinAsyncImpl(pinned: Boolean) {
 
 internal fun BridgeClient.releaseExternalMouseRoutingAsyncImpl() {
     pendingExternalMouseTarget = null
-    ioExec.execute {
+    invalidateAutoMouseTargetIntents()
+    mouseTargetExec.execute {
         val svc = getService() ?: return@execute
         transact(
             svc,
@@ -358,7 +474,8 @@ internal fun BridgeClient.releaseExternalMouseRoutingAsyncImpl() {
 internal fun BridgeClient.onHostTaskRemovedImpl(hasPhysicalExternal: Boolean) {
     localDesktopMousePinned = false
     if (!hasPhysicalExternal) pendingExternalMouseTarget = null
-    ioExec.execute {
+    invalidateAutoMouseTargetIntents()
+    mouseTargetExec.execute {
         val svc = getService() ?: return@execute
         if (_statusFlow.value.hostScreenOff && !_remoteStatusFlow.value.connected && !hasPhysicalExternal) {
             transact(

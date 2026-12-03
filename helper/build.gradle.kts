@@ -48,17 +48,17 @@ val resolvedFeedbackStatusUrl = resolveBuildSecret(
 @Suppress("UnstableApiUsage")
 android {
     namespace = "io.github.lengsukq.opaldesk"
-    buildToolsVersion = "37.0.0"
+    buildToolsVersion = (rootProject.extra["opalDeskBuildToolsVersion"] as String)
     compileSdk {
-        version = release(37) {
-            minorApiLevel = if (hasAndroid37Minor2) 2 else 0
+        version = release(rootProject.extra["opalDeskCompileSdk"] as Int) {
+            minorApiLevel = if (hasAndroid37Minor2 && (rootProject.extra["opalDeskCompileSdk"] as Int) == 37) 2 else 0
         }
     }
 
     defaultConfig {
         applicationId = "io.github.lengsukq.opaldesk"
         minSdk = 30
-        targetSdk = 37
+        targetSdk = (rootProject.extra["opalDeskTargetSdk"] as Int)
         versionCode = 10029
         versionName = "1.0.29"
         buildConfigField("String", "SENTRY_DSN", escapeBuildConfigString(resolvedSentryDsn))
@@ -190,17 +190,26 @@ android {
     }
 }
 
+// Miuix 0.9.4 and Compose Multiplatform 1.12.0 publish AARs whose metadata requires
+// compileSdk 37. The API 36 profile pins Compose to 1.11.1 (androidx Compose 1.11.2,
+// minCompileSdk 35) and omits Miuix, which no helper source, resource or proguard rule
+// references. The API 37 profile keeps the upstream dependency set unchanged.
+val isSdk37Profile = (rootProject.extra["opalDeskCompileSdk"] as Int) >= 37
+val opalComposeVersion = if (isSdk37Profile) "1.12.0" else "1.11.1"
+
 dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("org.jetbrains.compose.foundation:foundation:1.12.0")
-    implementation("org.jetbrains.compose.ui:ui:1.12.0")
+    implementation("org.jetbrains.compose.foundation:foundation:$opalComposeVersion")
+    implementation("org.jetbrains.compose.ui:ui:$opalComposeVersion")
     implementation("androidx.window:window:1.5.0")
     implementation("androidx.window:window-core:1.5.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-icons:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-squircle:0.9.4")
+    if (isSdk37Profile) {
+        implementation("top.yukonga.miuix.kmp:miuix-ui:0.9.4")
+        implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.4")
+        implementation("top.yukonga.miuix.kmp:miuix-icons:0.9.4")
+        implementation("top.yukonga.miuix.kmp:miuix-squircle:0.9.4")
+    }
     implementation("dev.rikka.shizuku:aidl:13.1.5")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")

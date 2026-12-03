@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -38,7 +39,9 @@ import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.compositor.AppCatalogRepository
 import io.github.lengsukq.opaldesk.external.ExternalDisplayPolicy
 import io.github.lengsukq.opaldesk.external.ExternalDisplayTransport
+import io.github.lengsukq.opaldesk.external.MouseTargetSelectionPolicy
 import io.github.lengsukq.opaldesk.external.WirelessDisplayHelper
+import io.github.lengsukq.opaldesk.external.applyMouseTargetSelection
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.prefs.WallpaperStorage
@@ -392,7 +395,12 @@ internal fun ConsolePeripheralsWallpaperCard(
     onPickCustomWallpaper: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val mouseShort = stringResource(if (mouseTarget == AppPrefs.MOUSE_TARGET_EXTERNAL) R.string.display_mouse_ext_short else R.string.display_mouse_local_short)
+    val autoEdge by AppPrefs.mouseAutoEdgeFlow.collectAsState()
+    val mouseShort = when {
+        autoEdge -> stringResource(R.string.display_mouse_auto_short)
+        mouseTarget == AppPrefs.MOUSE_TARGET_EXTERNAL -> stringResource(R.string.display_mouse_ext_short)
+        else -> stringResource(R.string.display_mouse_local_short)
+    }
     val periSummary = if (customWallpaperPath.isNotBlank()) {
         stringResource(R.string.display_album_wallpaper_short, String.format(Locale.US, "%.2f×", trackpadSens))
     } else {
@@ -415,6 +423,8 @@ internal fun ConsolePeripheralsWallpaperCard(
         Spacer(Modifier.height(3.dp))
         OpalText(
             text = when {
+                autoEdge ->
+                    stringResource(R.string.display_mouse_auto_hint)
                 status.boundMouseCount > 0 ->
                     stringResource(R.string.display_mouse_bound_hint, status.boundMouseCount)
                 status.connectedMouseCount > 0 && mouseTarget == AppPrefs.MOUSE_TARGET_EXTERNAL ->
@@ -425,22 +435,35 @@ internal fun ConsolePeripheralsWallpaperCard(
                     stringResource(R.string.display_mouse_idle_hint)
             },
             fontSize = 11.sp,
-            color = if (status.boundMouseCount > 0) OpalPalette.AccentEmerald else OpalPalette.TextMuted,
+            color = if (autoEdge || status.boundMouseCount > 0) OpalPalette.AccentEmerald else OpalPalette.TextMuted,
         )
         Spacer(Modifier.height(6.dp))
         OpalSegmentedRow(
-            options = listOf(stringResource(R.string.display_mouse_opt_local), stringResource(R.string.display_mouse_opt_ext)),
-            selectedIndex = mouseTarget.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL),
-            onSelect = { nextMode ->
-                AppPrefs.setMouseTarget(ctx, nextMode)
+            options = listOf(
+                stringResource(R.string.display_mouse_opt_local),
+                stringResource(R.string.display_mouse_opt_ext),
+                stringResource(R.string.display_mouse_opt_auto),
+            ),
+            selectedIndex = MouseTargetSelectionPolicy.selectedIndex(autoEdge, mouseTarget),
+            onSelect = { nextIndex ->
                 val activeExtId = resolveActiveExternalDisplayId(extDisplay)
-                BridgeClient.setMouseTargetAsync(nextMode, activeExtId) { bound ->
+                val plan = applyMouseTargetSelection(
+                    ctx = ctx,
+                    clickedIndex = nextIndex,
+                    activeExternalDisplayId = activeExtId,
+                    currentManualMode = mouseTarget,
+                ) { bound ->
+                    val manualMode = MouseTargetSelectionPolicy.daemonModeFor(nextIndex)
+                        ?: AppPrefs.MOUSE_TARGET_LOCAL
                     val msg = when {
-                        nextMode == AppPrefs.MOUSE_TARGET_LOCAL -> ctx.getString(R.string.display_mouse_toast_local)
+                        manualMode == AppPrefs.MOUSE_TARGET_LOCAL -> ctx.getString(R.string.display_mouse_toast_local)
                         bound > 0 -> ctx.getString(R.string.display_mouse_toast_ext_bound)
                         else -> ctx.getString(R.string.display_mouse_toast_ext_pending)
                     }
                     Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                }
+                if (plan.autoEnabled) {
+                    Toast.makeText(ctx, ctx.getString(R.string.display_mouse_toast_auto), Toast.LENGTH_SHORT).show()
                 }
             },
         )

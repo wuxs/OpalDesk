@@ -50,6 +50,7 @@ object AppPrefs {
     val trackpadSensitivityFlow: StateFlow<Float> = DisplayAndInputPrefs.trackpadSensitivityFlow
     val externalUiScaleFlow: StateFlow<Float> = DisplayAndInputPrefs.externalUiScaleFlow
     val mouseTargetFlow: StateFlow<Int> = DisplayAndInputPrefs.mouseTargetFlow
+    val mouseAutoEdgeFlow: StateFlow<Boolean> = DisplayAndInputPrefs.mouseAutoEdgeFlow
     val desktopShortcutsFlow: StateFlow<List<String>> = DisplayAndInputPrefs.desktopShortcutsFlow
     val dockPinnedFlow: StateFlow<List<String>> = DisplayAndInputPrefs.dockPinnedFlow
     val customWallpaperPathFlow: StateFlow<String> = DisplayAndInputPrefs.customWallpaperPathFlow
@@ -281,6 +282,16 @@ object AppPrefs {
 
     fun setMouseTarget(ctx: Context?, mode: Int) =
         DisplayAndInputPrefs.setMouseTarget(ctx, mode)
+
+    fun isMouseAutoEdgeEnabled(ctx: Context?): Boolean =
+        DisplayAndInputPrefs.isMouseAutoEdgeEnabled(ctx)
+
+    fun setMouseAutoEdgeEnabled(ctx: Context?, enabled: Boolean) =
+        DisplayAndInputPrefs.setMouseAutoEdgeEnabled(ctx, enabled)
+
+    /** Single atomic edit for the three-state selector (auto flag + manual fallback together). */
+    fun setMouseTargetSelection(ctx: Context?, autoEnabled: Boolean, manualMode: Int) =
+        DisplayAndInputPrefs.setMouseTargetSelection(ctx, autoEnabled, manualMode)
 
     fun getOrCreatePeerClientId(ctx: Context?): String =
         CastAndCompanionPrefs.getOrCreatePeerClientId(ctx)
