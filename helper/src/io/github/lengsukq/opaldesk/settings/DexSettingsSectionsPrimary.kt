@@ -589,13 +589,27 @@ internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) 
             onSelect = { idx -> bridge.updateDisplayPrefsAsync(curFps, dpiScaleValues[idx], status.windowSupersampleMode) },
         )
 
-        OpalText(text = if (isZh) "全局自定义 DPI" else "Global Custom DPI", fontSize = 12.5.sp, color = OpalPalette.TextSecondary)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            OpalText(text = if (isZh) "全局自定义 DPI" else "Global Custom DPI", fontSize = 12.5.sp, color = OpalPalette.TextSecondary)
+            OpalStatusBadge(
+                label = if (curGlobalDpi > 0) "$curGlobalDpi DPI" else (if (isZh) "自动" else "Auto"),
+                color = if (curGlobalDpi > 0) OpalPalette.AccentBlue else OpalPalette.TextMuted,
+            )
+        }
         val customDpiPresets = listOf(0, 160, 200, 240, 280)
-        val customDpiIdx = customDpiPresets.indexOf(curGlobalDpi).let { if (it >= 0) it else 0 }
+        val customDpiIdx = customDpiPresets.indexOf(curGlobalDpi)
         OpalSegmentedRow(
             options = customDpiPresets.map { if (it == 0) (if (isZh) "自动" else "Auto") else "$it" },
-            selectedIndex = customDpiIdx,
+            selectedIndex = if (customDpiIdx >= 0) customDpiIdx else -1,
             onSelect = { idx -> bridge.setGlobalCustomDpiAsync(ctx, customDpiPresets[idx]) },
+        )
+        io.github.lengsukq.opaldesk.ui.GlobalDpiManualInputRow(
+            currentDpi = curGlobalDpi,
+            onApplyDpi = { dpi -> bridge.setGlobalCustomDpiAsync(ctx, dpi) },
         )
 
         OpalText(text = if (isZh) "窗口渲染清晰度" else "Window Clarity", fontSize = 12.5.sp, color = OpalPalette.TextSecondary)
@@ -675,6 +689,9 @@ internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) 
             },
         )
     }
+
+    // Local physical display arrangement (extended desktop)
+    DexDisplayArrangementCard(isZh = isZh)
 
     // 2. Wireless Cast & Host Display Automation
     DexSettingsGroupCard(

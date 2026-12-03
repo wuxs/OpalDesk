@@ -34,6 +34,7 @@ internal object DisplayAndInputPrefs {
     private const val KEY_MOUSE_TARGET = "physical_mouse_target"
     private const val KEY_STYLUS_COMPAT = "stylus_mixed_input_compat_v1"
     private const val KEY_WIRED_STABILITY_COMPAT = "wired_stability_compat_v1"
+    private const val KEY_MOUSE_AUTO_EDGE = "physical_mouse_auto_edge_v1"
     private const val KEY_DOCK_VISIBLE = "dock_visible_v1"
     private const val KEY_TOP_BAR_VISIBLE = "top_bar_visible_v1"
     private const val KEY_DOCK_OPACITY = "dock_opacity_v1"
@@ -92,6 +93,14 @@ internal object DisplayAndInputPrefs {
         AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_STYLUS_COMPAT, enabled)?.apply()
         _stylusCompatibilityFlow.value = enabled
     }
+
+    /**
+     * Independent opt-in for the third mouse-target option ("自动切换"). Off by default; the stored
+     * [KEY_MOUSE_TARGET] value remains the last manual selection and is the fallback used whenever
+     * auto switching is off or cannot run.
+     */
+    private val _mouseAutoEdgeFlow = MutableStateFlow(false)
+    val mouseAutoEdgeFlow: StateFlow<Boolean> = _mouseAutoEdgeFlow.asStateFlow()
 
     private val _desktopShortcutsFlow = MutableStateFlow(DEFAULT_PINNED)
     val desktopShortcutsFlow: StateFlow<List<String>> = _desktopShortcutsFlow.asStateFlow()
@@ -173,6 +182,7 @@ internal object DisplayAndInputPrefs {
         _externalUiScaleFlow.value = p.getFloat(KEY_EXTERNAL_UI_SCALE, 1.25f).coerceIn(0.85f, 2.0f)
         _mouseTargetFlow.value = p.getInt(KEY_MOUSE_TARGET, AppPrefs.MOUSE_TARGET_EXTERNAL)
             .coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL)
+        _mouseAutoEdgeFlow.value = p.getBoolean(KEY_MOUSE_AUTO_EDGE, false)
         _desktopShortcutsFlow.value = loadPkgList(p, KEY_DESKTOP_SHORTCUTS, fallbackKey = KEY_PINNED_PKGS)
         _dockPinnedFlow.value = loadPkgList(p, KEY_DOCK_PINNED, fallbackKey = KEY_PINNED_PKGS)
             .take(AppPrefs.MAX_DOCK_PINNED)
@@ -469,6 +479,26 @@ internal object DisplayAndInputPrefs {
     fun setMouseTarget(ctx: Context?, mode: Int) {
         val clamped = mode.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL)
         AppPrefs.sharedPrefs(ctx)?.edit()?.putInt(KEY_MOUSE_TARGET, clamped)?.apply()
+        _mouseTargetFlow.value = clamped
+    }
+
+    fun isMouseAutoEdgeEnabled(ctx: Context?): Boolean {
+        AppPrefs.hydrateFlows(ctx)
+        return _mouseAutoEdgeFlow.value
+    }
+
+    /**
+     * One shared edit for both mouse-target prefs: a manual click must never expose an
+     * intermediate state where `auto=false` is visible while the manual side is still the old one.
+     * Writes both keys in a single `apply()` and emits both flows together.
+     */
+    fun setMouseTargetSelection(ctx: Context?, autoEnabled: Boolean, manualMode: Int) {
+        val clamped = manualMode.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL)
+        val editor = AppPrefs.sharedPrefs(ctx)?.edit()
+        editor?.putBoolean(KEY_MOUSE_AUTO_EDGE, autoEnabled)
+        editor?.putInt(KEY_MOUSE_TARGET, clamped)
+        editor?.apply()
+        _mouseAutoEdgeFlow.value = autoEnabled
         _mouseTargetFlow.value = clamped
     }
 

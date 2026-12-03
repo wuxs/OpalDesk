@@ -74,6 +74,7 @@ object ConsoleSectionKeys {
     // Tab 1: 显示与外设
     const val APPEARANCE = "tab1_appearance"
     const val FPS_DPI = "tab1_fps_dpi"
+    const val DISPLAY_ARRANGEMENT = "tab1_display_arrangement"
     const val EXTERNAL_DISPLAY = "tab1_external_display"
     const val CUSTOM_RESOLUTION = "tab1_custom_resolution"
     const val PER_APP_DPI = "tab1_per_app_dpi"
@@ -103,6 +104,7 @@ object ConsoleSectionKeys {
         SLOTS_QUICK,
         APPEARANCE,
         FPS_DPI,
+        DISPLAY_ARRANGEMENT,
         EXTERNAL_DISPLAY,
         CUSTOM_RESOLUTION,
         PER_APP_DPI,

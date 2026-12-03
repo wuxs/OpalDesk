@@ -280,6 +280,8 @@ class DesktopActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Idempotent: installs the shared auto-edge observer on this window exactly once.
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.install(this)
         if (BridgeClient.remoteStatusFlow.value.connected) {
             Toast.makeText(this, "投屏进行中，已锁定本机桌面", Toast.LENGTH_SHORT).show()
             BridgeClient.setLocalDesktopMousePinAsync(false)
@@ -323,6 +325,11 @@ class DesktopActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.uninstallForOwner(this)
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.detachWindow(
+            display?.displayId ?: android.view.Display.DEFAULT_DISPLAY,
+            "DesktopActivity destroyed",
+        )
         BridgeClient.setLocalDesktopMousePinAsync(false)
         BridgeClient.setDexImeSessionActive("local_desktop", false)
         if (BridgeClient.statusFlow.value.hostScreenOff) {

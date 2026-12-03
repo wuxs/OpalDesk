@@ -49,6 +49,93 @@ object BridgeClient {
     internal val ioExec = Executors.newCachedThreadPool { r ->
         Thread(r, "OpalClientIo").apply { isDaemon = true }
     }
+
+    /**
+     * Serial executor for the `SET_MOUSE_TARGET` family only.
+     *
+     * The cached [ioExec] is intentionally left untouched. All pin/release/SET transactions are
+     * serialized here so their relative order is preserved, but they use **independent** staleness
+     * domains:
+     * - manual target intents ([nextManualMouseTargetGeneration]) — UI selection + reconnect replay;
+     * - automatic edge-switch intents ([nextAutoMouseTargetGeneration]) — validated against the live
+     *   session/owner and never persisted as a replayable pending target;
+     * - pin lifecycle (PIN/UNPIN/RELEASE) — never dropped by a target intent.
+     * Sharing one generation previously let an `onPause` UNPIN cancel a queued SET (and vice versa),
+     * breaking both the manual lifecycle and the automatic switch.
+     */
+    internal val mouseTargetExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "OpalMouseTarget").apply { isDaemon = true }
+    }
+    private val manualTargetGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+    private val autoTargetGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    internal fun nextManualMouseTargetGeneration(): Long = manualTargetGeneration.incrementAndGet()
+
+    /** Read-only: replay must observe the live generation without invalidating a queued live manual. */
+    internal fun currentManualMouseTargetGeneration(): Long = manualTargetGeneration.get()
+
+    internal fun isCurrentManualMouseTargetGeneration(generation: Long): Boolean =
+        generation == manualTargetGeneration.get()
+
+    internal fun nextAutoMouseTargetGeneration(): Long = autoTargetGeneration.incrementAndGet()
+
+    internal fun isCurrentAutoMouseTargetGeneration(generation: Long): Boolean =
+        generation == autoTargetGeneration.get()
+
+    /** Drops every queued/not-yet-sent automatic switch; manual intents and replay are untouched. */
+    internal fun invalidateAutoMouseTargetIntents(): Long = autoTargetGeneration.incrementAndGet()
+
+    /**
+     * Validity of an automatic switch, checked in the worker **immediately before** the Binder call.
+     * Any teardown/session change between enqueue and send must not route a detached session, and a
+     * request that already timed out or was superseded (different [requestId]) must not execute.
+     */
+    internal class AutoEdgeValidity(
+        val ownerToken: Any?,
+        val externalDisplayId: Int,
+        val epoch: Long,
+        val requestId: Long,
+        /** Absolute uptime deadline: a queued command that has not started by then must not send. */
+        val deadlineUptimeMs: Long,
+        /** Current policy epoch provider; the worker refuses if it advanced since enqueue. */
+        val currentEpoch: () -> Long,
+    )
+
+    /** Target entry edge and logical destination coordinates for daemon cursor warping. */
+    internal data class AutoEdgeEntryTarget(
+        val entryEdgeCode: Int,
+        val entryX: Float,
+        val entryY: Float,
+        val targetWidthPx: Int,
+        val targetHeightPx: Int,
+    )
+
+    /**
+     * Binder whose manual replay has completed. Auto switches wait for it so a reconnect cannot
+     * replay the old manual fallback *after* an auto switch already ran on the new binder.
+     */
+    @Volatile
+    private var replayCompletedForBinder: IBinder? = null
+
+    internal fun markReplayCompleted(binder: IBinder) { replayCompletedForBinder = binder }
+
+    internal fun isReplayCompletedFor(binder: IBinder?): Boolean =
+        binder != null && replayCompletedForBinder === binder
+
+    /** Request id of the newest automatic switch; older queued ones are no longer allowed to send. */
+    private val autoRequestGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    internal fun beginAutoRequest(): Long = autoRequestGeneration.incrementAndGet()
+
+    internal fun isCurrentAutoRequest(requestId: Long): Boolean =
+        requestId == autoRequestGeneration.get()
+
+    /** Outcome of an automatic/manual `SET_MOUSE_TARGET`, so callers can tell "0 bound" from "no daemon". */
+    internal sealed interface MouseTargetResult {
+        data class Acknowledged(val boundMouseCount: Int) : MouseTargetResult
+        object Unavailable : MouseTargetResult
+        object Stale : MouseTargetResult
+    }
     internal val inputExec = Executors.newSingleThreadExecutor { r ->
         Thread(r, "OpalInputFast").apply {
             isDaemon = true
@@ -228,6 +315,7 @@ object BridgeClient {
             io.github.lengsukq.opaldesk.notifications.OpalCallControlBridge.pushCurrentStateToDaemon()
             io.github.lengsukq.opaldesk.cast.BleNearbyService.syncEnabledState(appContext)
             io.github.lengsukq.opaldesk.service.BaseOpalTileService.requestAllTilesUpdate(appContext)
+            BridgeService.requestExternalDisplayRescan(150L)
         }
         binderReadyListeners.forEach { mainHandler.post(it) }
     }
@@ -509,6 +597,10 @@ object BridgeClient {
         onDone: ((Boolean) -> Unit)? = null,
     ) = launchExternalDesktopOnDisplayAsyncImpl(displayId, isWireless, onDone)
 
+    fun enableConnectedExternalDisplaysAsync(
+        onDone: ((Int) -> Unit)? = null,
+    ) = enableConnectedExternalDisplaysAsyncImpl(onDone)
+
     fun setGlobalCustomDpiAsync(ctx: Context?, globalCustomDpi: Int) =
         setGlobalCustomDpiAsyncImpl(ctx, globalCustomDpi)
 
@@ -550,6 +642,37 @@ object BridgeClient {
         externalDisplayId: Int,
         onDone: ((Int) -> Unit)? = null,
     ) = setMouseTargetAsyncImpl(targetMode, externalDisplayId, onDone)
+
+    /**
+     * Auto-edge switching needs to distinguish "daemon acknowledged, 0 mice bound (legitimate for a
+     * local return)" from "no daemon / superseded / detached session", so it cannot use the manual
+     * callback — and it carries a validity token checked right before sending.
+     */
+    internal fun setAutoMouseTargetAsync(
+        targetMode: Int,
+        externalDisplayId: Int,
+        validity: AutoEdgeValidity,
+        entryTarget: AutoEdgeEntryTarget? = null,
+        onResult: ((MouseTargetResult) -> Unit)?,
+    ) = setAutoMouseTargetAsyncImpl(targetMode, externalDisplayId, validity, entryTarget, onResult)
+
+    /**
+     * Synchronizes global auto-edge configuration (reconciled display layout + optional hover seed)
+     * to the daemon so physical mouse edge crossing continues working on Display 0's Launcher and
+     * third-party apps. Callback reports whether daemon evdev monitoring is active.
+     */
+    internal fun syncMouseAutoEdgeConfigAsync(
+        enabled: Boolean,
+        externalDisplayId: Int,
+        layout: List<io.github.lengsukq.opaldesk.external.ArrangedDisplay>,
+        seedDisplayId: Int = -1,
+        seedX: Float = Float.NaN,
+        seedY: Float = Float.NaN,
+        onResult: ((Boolean) -> Unit)? = null,
+    ) = syncMouseAutoEdgeConfigAsyncImpl(enabled, externalDisplayId, layout, seedDisplayId, seedX, seedY, onResult)
+
+    /** Drops queued automatic switches (session teardown / manual selection). Manual is untouched. */
+    internal fun invalidateAutoMouseTargetIntentsNow(): Long = invalidateAutoMouseTargetIntents()
 
     fun setLocalDesktopMousePinAsync(pinned: Boolean) = setLocalDesktopMousePinAsyncImpl(pinned)
     fun releaseExternalMouseRoutingAsync() = releaseExternalMouseRoutingAsyncImpl()

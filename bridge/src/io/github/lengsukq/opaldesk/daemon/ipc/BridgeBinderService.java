@@ -13,6 +13,7 @@ import io.github.lengsukq.opaldesk.daemon.DaemonConfig;
 import io.github.lengsukq.opaldesk.daemon.WindowProfileStore;
 import io.github.lengsukq.opaldesk.daemon.compositor.CompositorEngine;
 import io.github.lengsukq.opaldesk.daemon.compositor.WindowSession;
+import io.github.lengsukq.opaldesk.daemon.input.DaemonMouseEdgePolicy;
 import io.github.lengsukq.opaldesk.daemon.input.DexImeManager;
 import io.github.lengsukq.opaldesk.daemon.input.ExternalMouseRouter;
 import io.github.lengsukq.opaldesk.daemon.input.PerDisplayInputRouter;
@@ -470,12 +471,65 @@ public final class BridgeBinderService extends Binder {
             case BridgeProtocol.TX_SET_MOUSE_TARGET: {
                 int targetMode = data.readInt();
                 int externalDisplayId = data.readInt();
+                boolean hasEntryPos = false;
+                int entryEdge = BridgeProtocol.MOUSE_ENTRY_EDGE_NONE;
+                float entryX = 0f;
+                float entryY = 0f;
+                int targetW = 0;
+                int targetH = 0;
+                if (data.dataAvail() >= 24) {
+                    hasEntryPos = data.readInt() != 0;
+                    entryEdge = data.readInt();
+                    entryX = data.readFloat();
+                    entryY = data.readFloat();
+                    targetW = data.readInt();
+                    targetH = data.readInt();
+                }
                 int boundCount = (mouseRouter != null)
-                        ? mouseRouter.setMouseTarget(targetMode, externalDisplayId)
+                        ? mouseRouter.setMouseTarget(
+                                targetMode, externalDisplayId, hasEntryPos, entryEdge, entryX, entryY, targetW, targetH)
                         : 0;
                 if (reply != null) {
                     reply.writeInt(1);
                     reply.writeInt(boundCount);
+                }
+                return true;
+            }
+            case BridgeProtocol.TX_SET_MOUSE_AUTO_EDGE_CONFIG: {
+                boolean enabled = data.readInt() != 0;
+                int externalDisplayId = data.readInt();
+                int count = Math.max(0, Math.min(6, data.readInt()));
+                java.util.ArrayList<DaemonMouseEdgePolicy.ArrangedDisplayRect> layout =
+                        new java.util.ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    int dId = data.readInt();
+                    int x = data.readInt();
+                    int y = data.readInt();
+                    int w = data.readInt();
+                    int h = data.readInt();
+                    layout.add(new DaemonMouseEdgePolicy.ArrangedDisplayRect(dId, x, y, w, h));
+                }
+                boolean hasSeed = false;
+                int seedDisplayId = -1;
+                float seedX = 0f;
+                float seedY = 0f;
+                if (data.dataAvail() >= 16) {
+                    hasSeed = data.readInt() != 0;
+                    seedDisplayId = data.readInt();
+                    seedX = data.readFloat();
+                    seedY = data.readFloat();
+                }
+                boolean active = mouseRouter != null && mouseRouter.configureAutoEdge(
+                        enabled, externalDisplayId, layout, hasSeed, seedDisplayId, seedX, seedY);
+                if (reply != null) {
+                    reply.writeInt(active ? 1 : 0);
+                }
+                return true;
+            }
+            case BridgeProtocol.TX_ENABLE_CONNECTED_EXTERNAL_DISPLAYS: {
+                int enabledCount = (services != null) ? services.enableDisabledConnectedExternalDisplays() : 0;
+                if (reply != null) {
+                    reply.writeInt(enabledCount);
                 }
                 return true;
             }

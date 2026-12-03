@@ -333,4 +333,16 @@ class ProfileConfigStoreTest {
         assertFalse(secondPass.slots[1].externalNative1To1)
         assertEquals(2560, secondPass.slots[1].customResolution?.width)
     }
+
+    @Test
+    fun parseManualDpiInputAcceptsValidRangeAndRejectsInvalidValues() {
+        assertEquals(120, ProfileConfigStore.parseManualDpiInput("120"))
+        assertEquals(275, ProfileConfigStore.parseManualDpiInput(" 275 "))
+        assertEquals(560, ProfileConfigStore.parseManualDpiInput("560"))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput("119"))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput("561"))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput(""))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput("abc"))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput(null))
+    }
 }

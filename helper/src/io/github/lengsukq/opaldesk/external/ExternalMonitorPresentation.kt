@@ -267,6 +267,7 @@ class ExternalMonitorPresentation(
                             )
                             OpalCompositorWorkspace(
                                 isExternalMonitor = true,
+                                activeDisplayId = activeDisplay.displayId,
                                 externalMonitorSummary = monitorSummary,
                                 imeActive = imeVisible,
                                 onToggleSoftKeyboard = {
@@ -334,14 +335,28 @@ class ExternalMonitorPresentation(
     override fun onStart() {
         super.onStart()
         ownLifecycle.onResume()
+        // Install here, not in onCreate: the Presentation is attached to its external display by the
+        // time onStart runs, so `display` is the real target. Installing earlier would risk labelling
+        // the window as Display 0 and mis-mapping raw coordinates. Observation must not depend on
+        // hasWindowFocus(): a Presentation is typically not focused.
+        display?.let { target ->
+            MouseEdgeAutoController.installOnWindow(
+                window = window,
+                ctx = context,
+                displayId = target.displayId,
+                hostTag = "ExternalMonitorPresentation",
+            )
+        }
     }
 
     override fun onStop() {
+        MouseEdgeAutoController.uninstallForOwner(this)
         ownLifecycle.onStop()
         super.onStop()
     }
 
     override fun dismiss() {
+        MouseEdgeAutoController.uninstallForOwner(this)
         rootContainer = null
         composeView = null
         ownLifecycle.onDestroy()

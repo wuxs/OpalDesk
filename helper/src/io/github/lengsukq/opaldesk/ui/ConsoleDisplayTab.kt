@@ -261,6 +261,13 @@ fun ConsoleDisplaySettingsTab(
 
         ConsoleSectionTitle(stringResource(R.string.display_detail_section))
 
+        // 2.5 Expanded by default: Windows-style Draggable Display Arrangement
+        ConsoleDisplayArrangementCard(
+            status = status,
+            extDisplay = extDisplay,
+            navController = navController,
+        )
+
         // 3. Collapsible: External Display & Wireless TV
         ConsoleExternalDisplayCard(
             status = status,

@@ -96,4 +96,96 @@ public class ExternalMouseRouterDebounceTest {
         assertEquals(Arrays.asList(true, false), kbdEvents);
         assertEquals(Collections.singletonList("5:" + BridgeProtocol.DISPLAY_IME_POLICY_LOCAL), policyCalls);
     }
+
+    @Test
+    public void staleExternalDisplayRescuesPhysicalMouseAndSweepsAssociations() throws Exception {
+        File tmpDir = Files.createTempDirectory("opal_mouse_rescue_test").toFile();
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        java.util.concurrent.atomic.AtomicBoolean displayLive = new java.util.concurrent.atomic.AtomicBoolean(true);
+        AtomicInteger unbindCalls = new AtomicInteger(0);
+        AtomicInteger sweepCalls = new AtomicInteger(0);
+
+        ExternalMouseEventSynthesizer fakeSynth = new ExternalMouseEventSynthesizer(null) {
+            @Override boolean isReady() { return true; }
+            @Override boolean isDisplayLiveAndValid(int displayId) {
+                return displayId != 5 || displayLive.get();
+            }
+            @Override String getDisplayUniqueId(int displayId) {
+                return displayId == 5 ? "local:hdmi-5" : (displayId == 0 ? "local:panel-0" : null);
+            }
+            @Override int getDisplayPhysicalPort(int displayId) { return displayId == 5 ? 1 : 0; }
+            @Override int detectHardwareInputFlags() { return 0; }
+            @Override CandidateScanResult scanCandidateDevices() {
+                LinkedHashMap<String, CandidateDevice> map = new LinkedHashMap<>();
+                map.put("mouse-desc-1", new CandidateDevice(
+                        "USB Optical Mouse", "mouse-desc-1", "usb-1",
+                        MouseRoutingPolicy.SOURCE_MOUSE, 0, true, true, false));
+                return new CandidateScanResult(map, true);
+            }
+            @Override int bindSingle(String descriptor, String location, String displayUniqueId, int displayPort) {
+                return 1;
+            }
+            @Override void unbindSingle(BoundMouse bm) { unbindCalls.incrementAndGet(); }
+            @Override void sweepClearConnectedDeviceAssociations() { sweepCalls.incrementAndGet(); }
+        };
+
+        ExternalMouseRouter router = new ExternalMouseRouter(null, cfg, null, fakeSynth, null);
+        assertEquals(1, router.setMouseTarget(BridgeProtocol.MOUSE_TARGET_EXTERNAL, 5));
+        assertEquals(1, router.getBoundMouseCount());
+        assertTrue(router.hasPhysicalExternalDisplay());
+
+        // External display powers off / becomes invalid while mouse was routed to it
+        displayLive.set(false);
+        router.resyncExternalDisplayImePolicy();
+
+        assertEquals(0, router.getBoundMouseCount());
+        assertFalse(router.hasPhysicalExternalDisplay());
+        assertTrue(unbindCalls.get() >= 1);
+        assertTrue(sweepCalls.get() >= 1);
+
+        // Manual switch to Display 0 with no external display always sweeps stale associations
+        int sweepsBefore = sweepCalls.get();
+        assertEquals(0, router.setMouseTarget(BridgeProtocol.MOUSE_TARGET_LOCAL, -1));
+        assertEquals(sweepsBefore + 1, sweepCalls.get());
+    }
+
+    @Test
+    public void automaticEdgeCrossingDoesNotPersistManualConfigPreference() throws Exception {
+        File tmpDir = Files.createTempDirectory("opal_mouse_auto_nopersist_test").toFile();
+        File mainConf = new File(tmpDir, "v2.conf");
+        DaemonConfig cfg = new DaemonConfig(mainConf, new File(tmpDir, "profiles.conf"));
+        cfg.setMouseTargetMode(BridgeProtocol.MOUSE_TARGET_LOCAL);
+
+        ExternalMouseEventSynthesizer fakeSynth = new ExternalMouseEventSynthesizer(null) {
+            @Override boolean isReady() { return true; }
+            @Override boolean isDisplayLiveAndValid(int displayId) { return displayId == 0 || displayId == 5; }
+            @Override String getDisplayUniqueId(int displayId) {
+                return displayId == 5 ? "local:hdmi-5" : (displayId == 0 ? "local:panel-0" : null);
+            }
+            @Override int getDisplayPhysicalPort(int displayId) { return displayId == 5 ? 1 : 0; }
+            @Override int detectHardwareInputFlags() { return 0; }
+            @Override CandidateScanResult scanCandidateDevices() {
+                LinkedHashMap<String, CandidateDevice> map = new LinkedHashMap<>();
+                map.put("mouse-desc-1", new CandidateDevice(
+                        "USB Optical Mouse", "mouse-desc-1", "usb-1",
+                        MouseRoutingPolicy.SOURCE_MOUSE, 0, true, true, false));
+                return new CandidateScanResult(map, true);
+            }
+            @Override int bindSingle(String descriptor, String location, String displayUniqueId, int displayPort) {
+                return 1;
+            }
+        };
+
+        ExternalMouseRouter router = new ExternalMouseRouter(null, cfg, null, fakeSynth, null);
+        // Automatic crossing (with entry target) routes to Display 5 without mutating persisted manual preference
+        int bound = router.setMouseTarget(
+                BridgeProtocol.MOUSE_TARGET_EXTERNAL, 5,
+                true, BridgeProtocol.MOUSE_ENTRY_EDGE_LEFT, 10f, 540f, 1920, 1080);
+        assertEquals(1, bound);
+        assertEquals(BridgeProtocol.MOUSE_TARGET_LOCAL, cfg.getMouseTargetMode());
+
+        // Manual switch DOES persist the manual target mode
+        assertEquals(1, router.setMouseTarget(BridgeProtocol.MOUSE_TARGET_EXTERNAL, 5));
+        assertEquals(BridgeProtocol.MOUSE_TARGET_EXTERNAL, cfg.getMouseTargetMode());
+    }
 }

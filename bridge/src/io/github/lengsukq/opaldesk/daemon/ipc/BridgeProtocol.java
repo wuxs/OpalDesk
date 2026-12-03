@@ -117,6 +117,8 @@ public final class BridgeProtocol {
     public static final int TX_INPUT_BINDING_CAPTURE = 57;
     public static final int TX_SET_FORCE_PHONE_SPEAKER = 58;
     public static final int TX_SET_WIRED_DISPLAY_ROTATION = 59;
+    public static final int TX_SET_MOUSE_AUTO_EDGE_CONFIG = 60;
+    public static final int TX_ENABLE_CONNECTED_EXTERNAL_DISPLAYS = 61;
     public static final int TX_SHUTDOWN = 99;
 
     // ---- Input Binding Capture Mode Ops (TX_INPUT_BINDING_CAPTURE) ----
@@ -164,6 +166,13 @@ public final class BridgeProtocol {
     public static final int MOUSE_TARGET_UNPIN_LOCAL_DISPLAY0 = 3;
     /** Releases active external/remote display routing back to Display 0 without overwriting saved user prefs. */
     public static final int MOUSE_TARGET_RELEASE_EXTERNAL = 4;
+
+    // ---- Target Entry Edge Constants for Cursor Warp on Auto-Edge Crossing ----
+    public static final int MOUSE_ENTRY_EDGE_NONE = 0;
+    public static final int MOUSE_ENTRY_EDGE_LEFT = 1;
+    public static final int MOUSE_ENTRY_EDGE_TOP = 2;
+    public static final int MOUSE_ENTRY_EDGE_RIGHT = 3;
+    public static final int MOUSE_ENTRY_EDGE_BOTTOM = 4;
 
     // ---- Standard AOSP Windowing Mode (the ONLY mode used per isolated VirtualDisplay) ----
     public static final int WINDOWING_MODE_FULLSCREEN = 1;
