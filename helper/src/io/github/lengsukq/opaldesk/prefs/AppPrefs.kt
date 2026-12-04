@@ -73,10 +73,17 @@ object AppPrefs {
     val preferLocalAudioFlow: StateFlow<Boolean> = CastAndCompanionPrefs.preferLocalAudioFlow
     val stylusCompatibilityFlow: StateFlow<Boolean> = DisplayAndInputPrefs.stylusCompatibilityFlow
     val wiredStabilityCompatibilityFlow: StateFlow<Boolean> = DisplayAndInputPrefs.wiredStabilityCompatibilityFlow
+    val excludeExternalAppsFromRecentsFlow: StateFlow<Boolean> = DisplayAndInputPrefs.excludeExternalAppsFromRecentsFlow
     fun setWiredStabilityCompatibility(ctx: Context?, enabled: Boolean) = DisplayAndInputPrefs.setWiredStabilityCompatibility(ctx, enabled)
     fun isWiredStabilityCompatibilityEnabled(ctx: Context?): Boolean {
         hydrateFlows(ctx)
         return wiredStabilityCompatibilityFlow.value
+    }
+    fun setExcludeExternalAppsFromRecents(ctx: Context?, enabled: Boolean) =
+        DisplayAndInputPrefs.setExcludeExternalAppsFromRecents(ctx, enabled)
+    fun isExcludeExternalAppsFromRecentsEnabled(ctx: Context?): Boolean {
+        hydrateFlows(ctx)
+        return excludeExternalAppsFromRecentsFlow.value
     }
     fun setStylusCompatibility(ctx: Context?, enabled: Boolean) = DisplayAndInputPrefs.setStylusCompatibility(ctx, enabled)
     fun setPreferLocalAudio(ctx: Context?, enabled: Boolean) = CastAndCompanionPrefs.setPreferLocalAudio(ctx, enabled)

@@ -573,11 +573,12 @@ private fun WorkspaceSpotlightHost(
                 pkg = app.pkg,
                 activityClass = app.activityClass,
                 label = app.label,
-                openCount = launchCounts[app.appKey] ?: if (app.userId == 0) (launchCounts[app.pkg] ?: 0) else 0,
+                openCount = launchCounts[app.appKey] ?: if (app.userId == 0 && !app.isShortcutInstance) (launchCounts[app.pkg] ?: 0) else 0,
                 isPinnedDesktop = desktopSet.contains(app.appKey),
                 isPinnedDock = dockSet.contains(app.appKey),
                 userId = app.userId,
                 profileType = app.profileType,
+                instanceKey = app.instanceKey,
             )
         }
     }
@@ -624,9 +625,9 @@ private fun WorkspaceSpotlightHost(
             if ((item.category == SpotlightCategory.RUNNING_WINDOW || item.category == SpotlightCategory.APP) &&
                 appKey.isNotBlank()
             ) {
-                val (p, u) = io.github.lengsukq.opaldesk.protocol.AppProfileKey.parse(appKey)
+                val (p, u, _) = io.github.lengsukq.opaldesk.protocol.AppProfileKey.parseFull(appKey)
                 val pType = appsByKey[appKey]?.profileType.orEmpty()
-                remember(appKey) { AppCatalogRepository.getAppIcon(ctx, p, u, pType) }
+                remember(appKey) { AppCatalogRepository.getAppIconByKey(ctx, appKey, p, u, pType) }
             } else {
                 null
             }
@@ -639,15 +640,19 @@ private fun WorkspaceSpotlightHost(
                 embedded = true,
                 onSelectApp = { item ->
                     val entry = appsByKey[item.appKey]
-                        ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType)
+                        ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType, item.instanceKey)
                     ui.showSpotlight = false
                     AppPrefs.recordAppLaunch(ctx, entry.appKey)
                     scope.launch(Dispatchers.IO) {
                         BridgeClient.openWindow(
-                            entry.pkg,
-                            entry.activityClass,
-                            io.github.lengsukq.opaldesk.protocol.BridgeProtocol.Profile.AUTO,
+                            pkg = entry.pkg,
+                            activityClass = entry.activityClass,
+                            profileCode = io.github.lengsukq.opaldesk.protocol.BridgeProtocol.Profile.AUTO,
                             userId = entry.userId,
+                            instanceKey = entry.instanceKey,
+                            intentAction = entry.intentAction,
+                            intentDataUri = entry.intentDataUri,
+                            customTitle = if (entry.isShortcutInstance) entry.label else "",
                         )
                     }
                 },

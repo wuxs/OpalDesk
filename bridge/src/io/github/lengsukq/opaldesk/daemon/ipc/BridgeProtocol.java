@@ -119,6 +119,7 @@ public final class BridgeProtocol {
     public static final int TX_SET_WIRED_DISPLAY_ROTATION = 59;
     public static final int TX_SET_MOUSE_AUTO_EDGE_CONFIG = 60;
     public static final int TX_ENABLE_CONNECTED_EXTERNAL_DISPLAYS = 61;
+    public static final int TX_SET_EXCLUDE_FROM_RECENTS = 62;
     public static final int TX_SHUTDOWN = 99;
 
     // ---- Input Binding Capture Mode Ops (TX_INPUT_BINDING_CAPTURE) ----

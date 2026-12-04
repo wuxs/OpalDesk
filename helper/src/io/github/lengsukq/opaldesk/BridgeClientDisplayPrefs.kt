@@ -177,6 +177,32 @@ internal fun BridgeClient.enableConnectedExternalDisplaysAsyncImpl(
     }
 }
 
+internal fun BridgeClient.setExcludeExternalAppsFromRecentsAsyncImpl(
+    ctx: Context?,
+    enabled: Boolean,
+    onDone: ((Boolean) -> Unit)?,
+) {
+    bindAppContext(ctx)
+    AppPrefs.setExcludeExternalAppsFromRecents(ctx ?: appContext, enabled)
+    ioExec.execute {
+        val svc = getService()
+        val ok = if (svc != null) {
+            transact(
+                svc,
+                BridgeProtocol.Tx.SET_EXCLUDE_FROM_RECENTS,
+                oneway = false,
+                writeArgs = { d -> d.writeInt(if (enabled) 1 else 0) },
+            ) { it.readInt() != 0 } ?: false
+        } else {
+            false
+        }
+        if (ok) {
+            refreshStatus()
+        }
+        if (onDone != null) mainHandler.post { onDone(ok) }
+    }
+}
+
 internal fun BridgeClient.setGlobalCustomDpiAsyncImpl(ctx: Context?, globalCustomDpi: Int) {
     bindAppContext(ctx)
     val updated = ProfileConfigStore.setWorkingGlobalCustomDpi(globalCustomDpi)

@@ -3,13 +3,16 @@ package io.github.lengsukq.opaldesk.compositor
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
@@ -30,9 +33,15 @@ data class InstalledAppEntry(
     val label: String,
     val userId: Int = 0,
     val profileType: String = AppProfileKey.PROFILE_PRIMARY,
+    val instanceKey: String = "",
+    val intentAction: String = "",
+    val intentDataUri: String = "",
+    val shortcutProviderAuthority: String = "",
+    val shortcutId: String = "",
 ) {
-    val appKey: String get() = AppProfileKey.format(pkg, userId)
+    val appKey: String get() = AppProfileKey.format(pkg, userId, instanceKey)
     val isSecondaryProfile: Boolean get() = userId > 0
+    val isShortcutInstance: Boolean get() = instanceKey.isNotEmpty()
 }
 
 /**
@@ -43,7 +52,14 @@ data class InstalledAppEntry(
  */
 object AppCatalogRepository {
     private const val TARGET_ICON_PX = 112
+    const val META_SHORTCUT_PROVIDER = "io.github.lengsukq.opaldesk.SHORTCUT_PROVIDER"
+    const val PROVIDER_METHOD_LIST_SHORTCUTS = "listShortcuts"
+    const val PROVIDER_METHOD_GET_SHORTCUT_ICON = "getShortcutIcon"
+    const val EXTRA_SHORTCUTS_JSON = "shortcutsJson"
+    const val EXTRA_ICON_PNG = "iconPng"
+
     private val iconCache = object : LruCache<String, ImageBitmap>(640) {}
+    private val shortcutEntriesByKey = java.util.concurrent.ConcurrentHashMap<String, InstalledAppEntry>()
 
     @Volatile
     private var cachedApps: List<InstalledAppEntry> = emptyList()
@@ -71,10 +87,11 @@ object AppCatalogRepository {
             val pm = appCtx.packageManager
             val selfPkg = appCtx.packageName
             val query = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-            val resolved = pm.queryIntentActivities(query, 0)
+            val resolved = pm.queryIntentActivities(query, PackageManager.GET_META_DATA)
             val collator = Collator.getInstance(Locale.getDefault())
             val seenKeys = HashSet<String>()
-            val out = ArrayList<InstalledAppEntry>(resolved.size + 16)
+            val out = ArrayList<InstalledAppEntry>(resolved.size + 24)
+            val discoveredShortcutProviders = LinkedHashMap<String, String>()
 
             for (ri in resolved) {
                 val ai = ri.activityInfo ?: continue
@@ -92,7 +109,28 @@ object AppCatalogRepository {
                         profileType = AppProfileKey.PROFILE_PRIMARY,
                     ),
                 )
+                val metaAuthority = ai.applicationInfo?.metaData?.getString(META_SHORTCUT_PROVIDER)?.trim()
+                    ?: runCatching {
+                        pm.getApplicationInfo(pkg, PackageManager.GET_META_DATA)
+                            .metaData?.getString(META_SHORTCUT_PROVIDER)?.trim()
+                    }.getOrNull()
+                if (!metaAuthority.isNullOrBlank()) {
+                    discoveredShortcutProviders[pkg] = metaAuthority
+                }
             }
+
+            // App-exposed multi-instance shortcuts (e.g. web-app managers declaring META_SHORTCUT_PROVIDER).
+            val freshShortcutMap = HashMap<String, InstalledAppEntry>()
+            for ((providerPkg, authority) in discoveredShortcutProviders) {
+                val shortcuts = queryShortcutProviderEntries(appCtx, providerPkg, authority)
+                for (sc in shortcuts) {
+                    if (!seenKeys.add(sc.appKey)) continue
+                    out.add(sc)
+                    freshShortcutMap[sc.appKey] = sc
+                }
+            }
+            shortcutEntriesByKey.clear()
+            shortcutEntriesByKey.putAll(freshShortcutMap)
 
             // Secondary profiles (Dual Apps user 999 / 95 / 128, Work Profile, Clone Profile, Private Space):
             // 1. Prefer shell daemon uid=2000 scan (sees OEM dual-app user 999 hidden from non-default launchers).
@@ -186,10 +224,49 @@ object AppCatalogRepository {
         return fromSerial.coerceAtLeast(0)
     }
 
+    private fun queryShortcutProviderEntries(
+        ctx: Context,
+        ownerPkg: String,
+        authority: String,
+    ): List<InstalledAppEntry> {
+        val bundle = runCatching {
+            ctx.contentResolver.call(
+                Uri.parse("content://$authority"),
+                PROVIDER_METHOD_LIST_SHORTCUTS,
+                null,
+                null,
+            )
+        }.getOrNull() ?: return emptyList()
+        val json = bundle.getString(EXTRA_SHORTCUTS_JSON).orEmpty()
+        if (json.isBlank()) return emptyList()
+        return AppProfileKey.parseAppShortcutsJson(json, ownerPkg, authority).map { rec ->
+            InstalledAppEntry(
+                pkg = rec.pkg,
+                activityClass = rec.activityClass,
+                label = rec.label,
+                userId = rec.userId,
+                profileType = AppProfileKey.PROFILE_PRIMARY,
+                instanceKey = rec.instanceKey,
+                intentAction = rec.intentAction,
+                intentDataUri = rec.intentDataUri,
+                shortcutProviderAuthority = rec.providerAuthority,
+                shortcutId = rec.shortcutId,
+            )
+        }
+    }
+
+    fun getShortcutEntryByKey(appKey: String): InstalledAppEntry? = shortcutEntriesByKey[appKey]
+
     /** O(1) non-blocking memory lookup safe to call directly during Compose scroll frames. */
     fun getCachedIcon(pkg: String, userId: Int = 0): ImageBitmap? {
         if (pkg.isEmpty()) return null
         return iconCache.get(AppProfileKey.format(pkg, userId))
+    }
+
+    /** O(1) non-blocking memory lookup keyed by full canonical [appKey] (supports multi-instance shortcuts). */
+    fun getCachedIconByKey(appKey: String): ImageBitmap? {
+        if (appKey.isEmpty()) return null
+        return iconCache.get(appKey)
     }
 
     /** Decodes and caches an app icon strictly on [Dispatchers.IO] without ever blocking UI frames. */
@@ -207,14 +284,69 @@ object AppCatalogRepository {
         }
     }
 
+    suspend fun loadAppIconByKeyAsync(
+        ctx: Context,
+        appKey: String,
+        pkg: String,
+        userId: Int = 0,
+        profileType: String = "",
+    ): ImageBitmap? {
+        val effectiveKey = appKey.ifBlank { AppProfileKey.format(pkg, userId) }
+        if (effectiveKey.isEmpty()) return null
+        iconCache.get(effectiveKey)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            getAppIconByKey(ctx, effectiveKey, pkg, userId, profileType)
+        }
+    }
+
     /** Background pre-warmer so opening & scrolling the App Drawer hits 100% RAM cache at 120fps. */
     suspend fun prewarmIcons(ctx: Context, apps: List<InstalledAppEntry>) = withContext(Dispatchers.IO) {
         val appCtx = ctx.applicationContext
         for (entry in apps) {
             if (iconCache.get(entry.appKey) == null) {
-                getAppIcon(appCtx, entry.pkg, entry.userId, entry.profileType)
+                getAppIconByKey(appCtx, entry.appKey, entry.pkg, entry.userId, entry.profileType)
             }
         }
+    }
+
+    fun getAppIconByKey(
+        ctx: Context,
+        appKey: String,
+        pkg: String = "",
+        userId: Int = 0,
+        profileType: String = "",
+    ): ImageBitmap? {
+        val effectiveKey = appKey.ifBlank { AppProfileKey.format(pkg, userId) }
+        if (effectiveKey.isEmpty()) return null
+        iconCache.get(effectiveKey)?.let { return it }
+        val shortcut = shortcutEntriesByKey[effectiveKey]
+        if (shortcut != null && shortcut.shortcutProviderAuthority.isNotBlank()) {
+            val bmp = loadShortcutProviderIcon(ctx.applicationContext, shortcut)
+            if (bmp != null) {
+                return bmp.asImageBitmap().also { iconCache.put(effectiveKey, it) }
+            }
+        }
+        val (parsedPkg, parsedUid, _) = AppProfileKey.parseFull(effectiveKey)
+        val targetPkg = pkg.ifBlank { parsedPkg }
+        val targetUid = if (userId > 0) userId else parsedUid
+        return getAppIcon(ctx, targetPkg, targetUid, profileType)
+    }
+
+    private fun loadShortcutProviderIcon(ctx: Context, entry: InstalledAppEntry): Bitmap? {
+        val bytes = runCatching {
+            val res = ctx.contentResolver.call(
+                Uri.parse("content://${entry.shortcutProviderAuthority}"),
+                PROVIDER_METHOD_GET_SHORTCUT_ICON,
+                entry.shortcutId.ifEmpty { entry.instanceKey },
+                null,
+            )
+            res?.getByteArray(EXTRA_ICON_PNG)
+        }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+            ?: return null
+        if (decoded.width <= TARGET_ICON_PX && decoded.height <= TARGET_ICON_PX) return decoded
+        return Bitmap.createScaledBitmap(decoded, TARGET_ICON_PX, TARGET_ICON_PX, true)
     }
 
     fun getAppIcon(

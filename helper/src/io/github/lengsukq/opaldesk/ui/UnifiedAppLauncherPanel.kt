@@ -69,8 +69,9 @@ data class UnifiedAppItem(
     val isPinnedDock: Boolean = false,
     val userId: Int = 0,
     val profileType: String = AppProfileKey.PROFILE_PRIMARY,
+    val instanceKey: String = "",
 ) {
-    val appKey: String get() = AppProfileKey.format(pkg, userId)
+    val appKey: String get() = AppProfileKey.format(pkg, userId, instanceKey)
     val isSecondaryProfile: Boolean get() = userId > 0
 }
 
@@ -322,11 +323,13 @@ fun UnifiedAppLauncherPanel(
                 ) {
                     items(sortedItems, key = { it.appKey }, contentType = { "app_tile" }) { app ->
                         var icon by remember(app.appKey) {
-                            mutableStateOf(AppCatalogRepository.getCachedIcon(app.pkg, app.userId))
+                            mutableStateOf(AppCatalogRepository.getCachedIconByKey(app.appKey))
                         }
                         LaunchedEffect(app.appKey) {
                             if (icon == null) {
-                                icon = AppCatalogRepository.loadAppIconAsync(ctx, app.pkg, app.userId, app.profileType)
+                                icon = AppCatalogRepository.loadAppIconByKeyAsync(
+                                    ctx, app.appKey, app.pkg, app.userId, app.profileType,
+                                )
                             }
                         }
                         val highlighted = app.isPinnedDesktop || app.isPinnedDock

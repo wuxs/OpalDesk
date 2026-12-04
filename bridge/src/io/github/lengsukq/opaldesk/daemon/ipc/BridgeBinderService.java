@@ -131,6 +131,7 @@ public final class BridgeBinderService extends Binder {
                     reply.writeInt(config.getAudioRouteMode());
                     reply.writeInt(config.getWindowSupersampleMode());
                     reply.writeInt(config.isForcePhoneSpeaker() ? 1 : 0);
+                    reply.writeInt(config.isExcludeExternalAppsFromRecents() ? 1 : 0);
                 }
                 return true;
             }
@@ -149,7 +150,13 @@ public final class BridgeBinderService extends Binder {
                 int right = data.readInt();
                 int bottom = data.readInt();
                 int userId = (data.dataAvail() >= 4) ? Math.max(0, data.readInt()) : 0;
-                int winId = compositor.openOrFocusWindow(pkg, cls, userId, profileCode, left, top, right, bottom);
+                String instanceKey = (data.dataAvail() > 0) ? data.readString() : "";
+                String intentAction = (data.dataAvail() > 0) ? data.readString() : "";
+                String intentDataUri = (data.dataAvail() > 0) ? data.readString() : "";
+                String customTitle = (data.dataAvail() > 0) ? data.readString() : "";
+                int winId = compositor.openOrFocusWindow(
+                        pkg, cls, userId, profileCode, left, top, right, bottom,
+                        instanceKey, intentAction, intentDataUri, customTitle);
                 if (reply != null) reply.writeInt(winId);
                 return true;
             }
@@ -881,6 +888,17 @@ public final class BridgeBinderService extends Binder {
                     }
                 }
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_SET_EXCLUDE_FROM_RECENTS: {
+                boolean enable = data.readInt() != 0;
+                config.setExcludeExternalAppsFromRecents(enable);
+                AndroidDisplayDriver drv = displayDriver;
+                if (drv != null) {
+                    drv.setExcludeAppsFromRecents(enable);
+                }
+                System.out.println("OPALDESK_EXCLUDE_FROM_RECENTS enabled=" + enable);
+                if (reply != null) reply.writeInt(1);
                 return true;
             }
             case BridgeProtocol.TX_SHUTDOWN: {

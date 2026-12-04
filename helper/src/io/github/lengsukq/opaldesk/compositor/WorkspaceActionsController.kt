@@ -127,14 +127,15 @@ internal fun launchOrToggleDockAppAction(
     pkg: String,
     cls: String,
     userId: Int,
+    instanceKey: String = "",
 ) {
-    val appKey = AppProfileKey.format(pkg, userId)
+    val appKey = AppProfileKey.format(pkg, userId, instanceKey)
     val nowMs = SystemClock.uptimeMillis()
     val prevTapMs = ui.dockLastTapMsByPkg[appKey] ?: 0L
     if (nowMs - prevTapMs < 280L) return
     ui.dockLastTapMsByPkg[appKey] = nowMs
     ui.dismissAllPopovers()
-    val candidates = scene.windows.filter { it.pkg == pkg && it.userId == userId }
+    val candidates = scene.windows.filter { it.appKey == appKey }
     val existing = candidates.firstOrNull { it.focused && !it.isMinimized } ?: candidates.firstOrNull { !it.isMinimized } ?: candidates.firstOrNull()
     if (existing != null && existing.focused && !existing.isMinimized) {
         LiveWindowPreviewRegistry.captureLivePreview(existing.windowId)
@@ -142,9 +143,19 @@ internal fun launchOrToggleDockAppAction(
     } else if (existing != null) {
         BridgeClient.sendWindowActionAsync(existing.windowId, BridgeProtocol.WinAction.FOCUS)
     } else {
+        val entry = ui.allApps.firstOrNull { it.appKey == appKey } ?: AppCatalogRepository.getShortcutEntryByKey(appKey)
         AppPrefs.recordAppLaunch(ctx, appKey)
         scope.launch(Dispatchers.IO) {
-            BridgeClient.openWindow(pkg, cls, BridgeProtocol.Profile.AUTO, userId = userId)
+            BridgeClient.openWindow(
+                pkg = pkg,
+                activityClass = entry?.activityClass?.ifEmpty { cls } ?: cls,
+                profileCode = BridgeProtocol.Profile.AUTO,
+                userId = userId,
+                instanceKey = entry?.instanceKey?.ifEmpty { instanceKey } ?: instanceKey,
+                intentAction = entry?.intentAction.orEmpty(),
+                intentDataUri = entry?.intentDataUri.orEmpty(),
+                customTitle = if (entry?.isShortcutInstance == true) entry.label else "",
+            )
         }
     }
 }
@@ -226,19 +237,23 @@ internal fun handleWorkspaceSpotlightSelection(
         }
         SpotlightCategory.APP -> {
             val appKey = chosen.payload.ifBlank { chosen.id.removePrefix("app:") }
-            val (pkg, userId) = AppProfileKey.parse(appKey)
-            val existing = scene.windows.firstOrNull { it.pkg == pkg && it.userId == userId }
+            val (pkg, userId, instKey) = AppProfileKey.parseFull(appKey)
+            val existing = scene.windows.firstOrNull { it.appKey == appKey }
             if (existing != null) {
                 BridgeClient.sendWindowActionAsync(existing.windowId, BridgeProtocol.WinAction.FOCUS)
             } else {
-                val entry = appsByKey[appKey]
+                val entry = appsByKey[appKey] ?: AppCatalogRepository.getShortcutEntryByKey(appKey)
                 AppPrefs.recordAppLaunch(ctx, appKey)
                 scope.launch(Dispatchers.IO) {
                     BridgeClient.openWindow(
-                        pkg,
-                        entry?.activityClass.orEmpty(),
-                        BridgeProtocol.Profile.AUTO,
+                        pkg = pkg,
+                        activityClass = entry?.activityClass.orEmpty(),
+                        profileCode = BridgeProtocol.Profile.AUTO,
                         userId = userId,
+                        instanceKey = entry?.instanceKey?.ifEmpty { instKey } ?: instKey,
+                        intentAction = entry?.intentAction.orEmpty(),
+                        intentDataUri = entry?.intentDataUri.orEmpty(),
+                        customTitle = if (entry?.isShortcutInstance == true) entry.label else "",
                     )
                 }
             }

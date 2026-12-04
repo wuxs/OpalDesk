@@ -3,6 +3,7 @@ package io.github.lengsukq.opaldesk.daemon.compositor;
 import io.github.lengsukq.opaldesk.daemon.DaemonConfig;
 import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
+import io.github.lengsukq.opaldesk.daemon.platform.TaskLaunchPolicy;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -19,6 +20,9 @@ final class CompositorTaskReconciler {
     interface ActionDispatcher {
         void markDirtyAndNotifyLocked();
         void performAction(int windowId, int action, boolean forceStopOnClose);
+        default void detachMovedToHostWindow(int windowId) {
+            performAction(windowId, BridgeProtocol.WIN_ACTION_CLOSE, false);
+        }
     }
 
     private final Object lock;
@@ -62,7 +66,7 @@ final class CompositorTaskReconciler {
         for (int[] item : candidates) {
             int winId = item[0];
             VirtualDisplayPool.RebindResult rebind;
-            String pkg, cls;
+            String pkg, cls, intentAction, intentDataUri;
             int userId, prevTaskId, newDisplayId;
             synchronized (lock) {
                 WindowSession ws = sessionsById.get(winId);
@@ -77,13 +81,16 @@ final class CompositorTaskReconciler {
                 ws.emptySinceMs = 0L;
                 pkg = ws.pkg;
                 cls = ws.activityClass;
+                intentAction = ws.intentAction;
+                intentDataUri = ws.intentDataUri;
                 userId = ws.userId;
                 prevTaskId = ws.taskId;
                 newDisplayId = rebind.newLease.displayId;
                 dispatcher.markDirtyAndNotifyLocked();
             }
             try {
-                int movedTid = runtimeBridge.launchOrMoveFullscreenApp(pkg, cls, userId, newDisplayId, prevTaskId);
+                int movedTid = runtimeBridge.launchOrMoveFullscreenApp(
+                        pkg, cls, userId, newDisplayId, prevTaskId, intentAction, intentDataUri);
                 if (movedTid > 0) {
                     synchronized (lock) {
                         WindowSession ws = sessionsById.get(winId);
@@ -133,6 +140,10 @@ final class CompositorTaskReconciler {
         if (stillRunningInBg) {
             System.out.println("OPALDESK_BACK_MOVED_TO_BG_MINIMIZE wid=" + windowId + " pkg=" + pkg);
             dispatcher.performAction(windowId, BridgeProtocol.WIN_ACTION_MINIMIZE, true);
+        } else if (taskId > 0
+                && TaskLaunchPolicy.isTaskMovedToHostDisplay(runtimeBridge.inspectTaskDisplayId(taskId), displayId)) {
+            System.out.println("OPALDESK_TASK_MOVED_TO_HOST_DETACH wid=" + windowId + " pkg=" + pkg + " tid=" + taskId);
+            dispatcher.detachMovedToHostWindow(windowId);
         } else {
             System.out.println("OPALDESK_BACK_EXITED_CLOSE wid=" + windowId + " pkg=" + pkg);
             dispatcher.performAction(windowId, BridgeProtocol.WIN_ACTION_CLOSE, false);
@@ -162,20 +173,30 @@ final class CompositorTaskReconciler {
         Set<Integer> aliveTids = runtimeBridge.collectAliveTaskIds();
         Map<Integer, Integer> discoveredVisibleTasks = new LinkedHashMap<>();
         Map<Integer, Boolean> stillRunningBg = new LinkedHashMap<>();
+        Map<Integer, Boolean> movedToHostDisplay = new LinkedHashMap<>();
         for (int i = 0; i < checkWindowIds.size(); i++) {
             int wid = checkWindowIds.get(i);
             int dId = checkDisplayIds.get(i);
+            int tid = checkTaskIds.get(i);
             int topVisibleTid = runtimeBridge.findTopVisibleTaskIdOnDisplay(
                     dId, checkPkgs.get(i), checkUserIds.get(i));
             if (topVisibleTid > 0) {
                 discoveredVisibleTasks.put(wid, topVisibleTid);
             } else {
-                stillRunningBg.put(wid, runtimeBridge.isTaskRunningWithActivities(checkTaskIds.get(i), dId));
+                boolean bgOnSameDisplay = runtimeBridge.isTaskRunningWithActivities(tid, dId);
+                stillRunningBg.put(wid, bgOnSameDisplay);
+                if (!bgOnSameDisplay && tid > 0) {
+                    int currentTaskDisp = runtimeBridge.inspectTaskDisplayId(tid);
+                    if (TaskLaunchPolicy.isTaskMovedToHostDisplay(currentTaskDisp, dId)) {
+                        movedToHostDisplay.put(wid, Boolean.TRUE);
+                    }
+                }
             }
         }
 
         List<Integer> toMinimize = new ArrayList<>();
         List<Integer> toClose = new ArrayList<>();
+        List<Integer> toDetachMovedToHost = new ArrayList<>();
         synchronized (lock) {
             boolean dirty = false;
             for (WindowSession ws : sessionsById.values()) {
@@ -193,6 +214,13 @@ final class CompositorTaskReconciler {
                     // Off-surface VirtualDisplay resize momentarily toggles Display.STATE_OFF and
                     // triggers Activity reconfiguration; never treat that transient as backgrounded.
                     continue;
+                } else if (Boolean.TRUE.equals(movedToHostDisplay.get(ws.windowId))
+                        && (now - ws.lastLaunchAtMs) > 2500L) {
+                    // User switched this app onto Display 0 (tablet); detach OpalDesk window
+                    // cleanly without calling removeTask so the Display 0 app stays alive.
+                    System.out.println("OPALDESK_TASK_MOVED_TO_HOST_DETACH wid=" + ws.windowId
+                            + " pkg=" + ws.pkg + " tid=" + ws.taskId);
+                    toDetachMovedToHost.add(ws.windowId);
                 } else if (ws.taskId > 0
                         && aliveTids != null
                         && !aliveTids.isEmpty()
@@ -253,6 +281,9 @@ final class CompositorTaskReconciler {
 
         for (int wid : toMinimize) {
             dispatcher.performAction(wid, BridgeProtocol.WIN_ACTION_MINIMIZE, true);
+        }
+        for (int wid : toDetachMovedToHost) {
+            dispatcher.detachMovedToHostWindow(wid);
         }
         for (int wid : toClose) {
             dispatcher.performAction(wid, BridgeProtocol.WIN_ACTION_CLOSE, false);

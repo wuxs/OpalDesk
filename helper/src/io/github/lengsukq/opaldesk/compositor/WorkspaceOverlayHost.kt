@@ -180,12 +180,19 @@ internal fun BoxScope.WorkspaceOverlayHost(
                 AppPrefs.recordAppLaunch(ctx, entry.appKey)
                 scope.launch(Dispatchers.IO) {
                     BridgeClient.openWindow(
-                        entry.pkg, entry.activityClass, profileCode, userId = entry.userId,
+                        pkg = entry.pkg,
+                        activityClass = entry.activityClass,
+                        profileCode = profileCode,
+                        userId = entry.userId,
+                        instanceKey = entry.instanceKey,
+                        intentAction = entry.intentAction,
+                        intentDataUri = entry.intentDataUri,
+                        customTitle = if (entry.isShortcutInstance) entry.label else "",
                     )
                 }
             },
             onContextApp = { entry, rootPos ->
-                val running = scene.windows.firstOrNull { it.pkg == entry.pkg && it.userId == entry.userId }
+                val running = scene.windows.firstOrNull { it.appKey == entry.appKey }
                 ui.contextMenuTarget = Triple(entry.appKey, running, rootPos)
             },
             modifier = Modifier

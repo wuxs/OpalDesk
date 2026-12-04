@@ -561,6 +561,7 @@ internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) 
     val autoBlackout by AppPrefs.autoBlackoutOnCastFlow.collectAsState()
     val autoTrackpad by AppPrefs.autoShowPhoneTrackpadFlow.collectAsState()
     val autoEnterDex by AppPrefs.autoEnterDexFlow.collectAsState()
+    val excludeExternalFromRecents by AppPrefs.excludeExternalAppsFromRecentsFlow.collectAsState()
     val castBitrateKbps by AppPrefs.castBitrateKbpsFlow.collectAsState()
 
     val curFps = if (status.connected) status.targetFps else profileState.workingConfig.targetFps
@@ -744,6 +745,18 @@ internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) 
             subtitle = "",
             checked = autoEnterDex,
             onCheckedChange = { AppPrefs.setAutoEnterDexEnabled(ctx, it) },
+        )
+        OpalSwitchRow(
+            title = if (isZh) "外接屏应用不显示在最近任务" else "Hide external apps from Recents",
+            subtitle = if (isZh) {
+                "减少平板切换任务时与外接屏冲突（仅对新打开的外接屏应用生效）"
+            } else {
+                "Avoid Recents conflicts with tablet tasks (applies to newly opened external apps)"
+            },
+            checked = excludeExternalFromRecents,
+            onCheckedChange = { enabled ->
+                bridge.setExcludeExternalAppsFromRecentsAsync(ctx, enabled)
+            },
         )
     }
 }

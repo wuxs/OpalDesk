@@ -127,7 +127,7 @@ fun CompositorWindowFrameNode(
     val borderColor = if (window.focused) OpalPalette.BorderFocused else OpalPalette.BorderHairline
     val headerBg = if (window.focused) OpalPalette.GlassHeaderFocused else OpalPalette.GlassHeaderUnfocused
     val appIcon = remember(window.appKey) {
-        AppCatalogRepository.getAppIcon(ctx, window.pkg, window.userId, window.profileType)
+        AppCatalogRepository.getAppIconByKey(ctx, window.appKey, window.pkg, window.userId, window.profileType)
     }
 
     val frameWidthDp = with(density) { activeFrame.width.coerceAtLeast(220).toDp() }

@@ -111,8 +111,9 @@ private data class TaskbarAppSlot(
     val label: String,
     val userId: Int,
     val profileType: String,
+    val instanceKey: String = "",
 ) {
-    val appKey: String get() = AppProfileKey.format(pkg, userId)
+    val appKey: String get() = AppProfileKey.format(pkg, userId, instanceKey)
 }
 
 /**
@@ -143,7 +144,7 @@ fun DexMacTaskbar(
     onToggleExpose: () -> Unit,
     onSendBackToFocused: () -> Unit,
     onShowDesktopToggle: () -> Unit,
-    onLaunchOrToggleApp: (String, String, Int) -> Unit,
+    onLaunchOrToggleApp: (String, String, Int, String) -> Unit,
     onContextApp: (String, CompositorWindow?, Offset) -> Unit,
     onCollapseToOrb: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
@@ -171,8 +172,11 @@ fun DexMacTaskbar(
         combined.map { key ->
             val info = installedByKey[key]
             val win = windows.firstOrNull { it.appKey == key && it.focused && !it.isMinimized } ?: windows.firstOrNull { it.appKey == key }
-            val (parsedPkg, parsedUid) = AppProfileKey.parse(key)
+            val (parsedPkg, parsedUid, parsedInst) = AppProfileKey.parseFull(key)
             val uid = info?.userId ?: win?.userId ?: parsedUid
+            val instKey = info?.instanceKey?.ifEmpty { win?.instanceKey.orEmpty() }
+                ?: win?.instanceKey?.ifEmpty { parsedInst }
+                ?: parsedInst
             val profileType = info?.profileType?.ifEmpty { win?.profileType.orEmpty() }
                 ?: win?.profileType.orEmpty()
             TaskbarAppSlot(
@@ -181,6 +185,7 @@ fun DexMacTaskbar(
                 label = info?.label ?: win?.title ?: parsedPkg,
                 userId = uid,
                 profileType = profileType,
+                instanceKey = instKey,
             )
         }
     }
@@ -568,13 +573,17 @@ private fun TaskbarAppEntryTile(
     iconCorner: Dp,
     clampedScale: Float,
     showRunningDots: Boolean,
-    onLaunchOrToggleApp: (String, String, Int) -> Unit,
+    onLaunchOrToggleApp: (String, String, Int, String) -> Unit,
     onContextApp: (String, CompositorWindow?, Offset) -> Unit,
 ) {
     val ctx = LocalContext.current
     val drag = LocalDockShortcutDrag.current
-    var icon by remember(slot.appKey) { mutableStateOf<ImageBitmap?>(AppCatalogRepository.getCachedIcon(slot.pkg, slot.userId)) }
-    LaunchedEffect(slot.appKey, slot.profileType) { if (icon == null) icon = AppCatalogRepository.loadAppIconAsync(ctx, slot.pkg, slot.userId, slot.profileType) }
+    var icon by remember(slot.appKey) { mutableStateOf<ImageBitmap?>(AppCatalogRepository.getCachedIconByKey(slot.appKey)) }
+    LaunchedEffect(slot.appKey, slot.profileType) {
+        if (icon == null) {
+            icon = AppCatalogRepository.loadAppIconByKeyAsync(ctx, slot.appKey, slot.pkg, slot.userId, slot.profileType)
+        }
+    }
     val runningWindows = windows.filter { it.appKey == slot.appKey }
     val runningWin = runningWindows.firstOrNull { it.focused && !it.isMinimized } ?: runningWindows.firstOrNull { !it.isMinimized } ?: runningWindows.firstOrNull()
     val interaction = remember { MutableInteractionSource() }
@@ -605,10 +614,10 @@ private fun TaskbarAppEntryTile(
             )
             .then(if (drag != null) Modifier.spotlightDragGesture(slot.appKey, slot.label, icon, drag,
                 onSecondaryTap = { rootPos -> onContextApp(slot.appKey, runningWin, rootPos) },
-                onTap = { onLaunchOrToggleApp(slot.pkg, slot.cls, slot.userId) },
+                onTap = { onLaunchOrToggleApp(slot.pkg, slot.cls, slot.userId, slot.instanceKey) },
             ) else Modifier.onTapOrContextAction(
                 slot.appKey, runningWin?.windowId, runningWin?.state, runningWin?.focused,
-                onPrimaryTap = { onLaunchOrToggleApp(slot.pkg, slot.cls, slot.userId) },
+                onPrimaryTap = { onLaunchOrToggleApp(slot.pkg, slot.cls, slot.userId, slot.instanceKey) },
                 onContextAction = { rootPos -> onContextApp(slot.appKey, runningWin, rootPos) },
             )),
     ) {
@@ -863,11 +872,12 @@ fun DexAppDrawerPopover(
                 pkg = app.pkg,
                 activityClass = app.activityClass,
                 label = app.label,
-                openCount = launchCounts[app.appKey] ?: if (app.userId == 0) (launchCounts[app.pkg] ?: 0) else 0,
+                openCount = launchCounts[app.appKey] ?: if (app.userId == 0 && !app.isShortcutInstance) (launchCounts[app.pkg] ?: 0) else 0,
                 isPinnedDesktop = desktopSet.contains(app.appKey),
                 isPinnedDock = dockSet.contains(app.appKey),
                 userId = app.userId,
                 profileType = app.profileType,
+                instanceKey = app.instanceKey,
             )
         }
     }
@@ -879,12 +889,12 @@ fun DexAppDrawerPopover(
         maxHeight = maxHeight,
         onSelectApp = { item ->
             val entry = byKey[item.appKey]
-                ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType)
+                ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType, item.instanceKey)
             onLaunch(entry, BridgeProtocol.Profile.AUTO)
         },
         onContextApp = { item, rootPos ->
             val entry = byKey[item.appKey]
-                ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType)
+                ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType, item.instanceKey)
             onContextApp(entry, rootPos)
         },
         modifier = modifier,

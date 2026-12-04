@@ -295,6 +295,10 @@ object BridgeClient {
                 }) { it.readInt() }
                 syncAudioPrefsOnConnectSync(next, ctx)
                 syncDexImeConfigSync(next, ctx)
+                val excludeRecents = io.github.lengsukq.opaldesk.prefs.AppPrefs.isExcludeExternalAppsFromRecentsEnabled(ctx)
+                transact(next, BridgeProtocol.Tx.SET_EXCLUDE_FROM_RECENTS, oneway = false, writeArgs = { d ->
+                    d.writeInt(if (excludeRecents) 1 else 0)
+                }) { it.readInt() }
             }
             if (activeDexSessionTags.isNotEmpty()) {
                 transact(next, BridgeProtocol.Tx.SET_DEX_IME_SESSION_ACTIVE, oneway = false, writeArgs = { d ->
@@ -491,6 +495,7 @@ object BridgeClient {
                 audioRouteMode = if (reply.dataAvail() >= 4) reply.readInt() else BridgeProtocol.AudioRoute.SPLIT_BY_APP,
                 windowSupersampleMode = if (reply.dataAvail() >= 4) reply.readInt() else BridgeProtocol.WindowSupersample.COMPAT,
                 forcePhoneSpeaker = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
+                excludeExternalAppsFromRecents = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
             )
         }?.also { st ->
             _statusFlow.value = st
@@ -701,6 +706,8 @@ object BridgeClient {
     ) = setDexImeConfigAsyncImpl(ctx, displayMode, lockedImeId, muteHostOnCast, showWithHardKbd, autoBridgeImeOnCast, onDone)
 
     fun setDexImeSessionActive(tag: String, active: Boolean) = setDexImeSessionActiveImpl(tag, active)
+    fun setExcludeExternalAppsFromRecentsAsync(ctx: Context?, enabled: Boolean, onDone: ((Boolean) -> Unit)? = null) =
+        setExcludeExternalAppsFromRecentsAsyncImpl(ctx, enabled, onDone)
     fun refreshDexImeState(): DexImeRuntimeState = refreshDexImeStateImpl()
     fun refreshDexImeStateAsync(onDone: ((DexImeRuntimeState) -> Unit)? = null) = refreshDexImeStateAsyncImpl(onDone)
 
@@ -731,7 +738,14 @@ object BridgeClient {
         right: Int = 0,
         bottom: Int = 0,
         userId: Int = 0,
-    ): Int = openWindowImpl(pkg, activityClass, profileCode, left, top, right, bottom, userId)
+        instanceKey: String = "",
+        intentAction: String = "",
+        intentDataUri: String = "",
+        customTitle: String = "",
+    ): Int = openWindowImpl(
+        pkg, activityClass, profileCode, left, top, right, bottom, userId,
+        instanceKey, intentAction, intentDataUri, customTitle,
+    )
 
     fun attachWindowSurface(
         windowId: Int,

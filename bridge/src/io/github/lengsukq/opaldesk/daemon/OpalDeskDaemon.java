@@ -101,6 +101,7 @@ public final class OpalDeskDaemon implements Runnable {
         }
         TaskApiAdapter taskApi = new TaskApiAdapter(services.iActivityTaskManager);
         this.displayDriver = new AndroidDisplayDriver(services, taskApi, config.getCompatBackupFile());
+        this.displayDriver.setExcludeAppsFromRecents(config.isExcludeExternalAppsFromRecents());
         this.inputRouter = new PerDisplayInputRouter(services, config);
         this.mouseRouter = new ExternalMouseRouter(services, config, mainHandler);
         this.inputRouter.setHostMouseAnchoredProvider(this.mouseRouter::isHostMouseDisplayAnchored);

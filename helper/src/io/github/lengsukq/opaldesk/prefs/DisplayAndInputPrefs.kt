@@ -34,6 +34,7 @@ internal object DisplayAndInputPrefs {
     private const val KEY_MOUSE_TARGET = "physical_mouse_target"
     private const val KEY_STYLUS_COMPAT = "stylus_mixed_input_compat_v1"
     private const val KEY_WIRED_STABILITY_COMPAT = "wired_stability_compat_v1"
+    private const val KEY_EXCLUDE_EXTERNAL_APPS_FROM_RECENTS = "exclude_external_apps_from_recents_v1"
     private const val KEY_MOUSE_AUTO_EDGE = "physical_mouse_auto_edge_v1"
     private const val KEY_DOCK_VISIBLE = "dock_visible_v1"
     private const val KEY_TOP_BAR_VISIBLE = "top_bar_visible_v1"
@@ -83,6 +84,13 @@ internal object DisplayAndInputPrefs {
     val stylusCompatibilityFlow: StateFlow<Boolean> = _stylusCompatibilityFlow.asStateFlow()
     private val _wiredStabilityCompatibilityFlow = MutableStateFlow(false)
     val wiredStabilityCompatibilityFlow: StateFlow<Boolean> = _wiredStabilityCompatibilityFlow.asStateFlow()
+    private val _excludeExternalAppsFromRecentsFlow = MutableStateFlow(false)
+    val excludeExternalAppsFromRecentsFlow: StateFlow<Boolean> = _excludeExternalAppsFromRecentsFlow.asStateFlow()
+
+    fun setExcludeExternalAppsFromRecents(ctx: Context?, enabled: Boolean) {
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_EXCLUDE_EXTERNAL_APPS_FROM_RECENTS, enabled)?.apply()
+        _excludeExternalAppsFromRecentsFlow.value = enabled
+    }
 
     fun setWiredStabilityCompatibility(ctx: Context?, enabled: Boolean) {
         AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_WIRED_STABILITY_COMPAT, enabled)?.apply()
@@ -173,6 +181,7 @@ internal object DisplayAndInputPrefs {
     fun hydrate(p: SharedPreferences) {
         _stylusCompatibilityFlow.value = p.getBoolean(KEY_STYLUS_COMPAT, false)
         _wiredStabilityCompatibilityFlow.value = p.getBoolean(KEY_WIRED_STABILITY_COMPAT, false)
+        _excludeExternalAppsFromRecentsFlow.value = p.getBoolean(KEY_EXCLUDE_EXTERNAL_APPS_FROM_RECENTS, false)
         _themeModeFlow.value = p.getInt(KEY_THEME_MODE, AppPrefs.THEME_LIGHT)
             .coerceIn(AppPrefs.THEME_LIGHT, AppPrefs.THEME_DARK)
         _wallpaperPresetFlow.value = p.getInt(KEY_WALLPAPER_PRESET, 0).coerceIn(0, 3)

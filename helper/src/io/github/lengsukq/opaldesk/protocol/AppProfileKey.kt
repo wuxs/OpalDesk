@@ -23,6 +23,20 @@ object AppProfileKey {
         val appKey: String get() = format(pkg, userId)
     }
 
+    data class AppShortcutRecord(
+        val pkg: String,
+        val shortcutId: String,
+        val instanceKey: String,
+        val activityClass: String,
+        val label: String,
+        val intentAction: String,
+        val intentDataUri: String,
+        val providerAuthority: String,
+        val userId: Int = 0,
+    ) {
+        val appKey: String get() = format(pkg, userId, instanceKey)
+    }
+
     /** Formats canonical app key: plain `pkg` for user 0, `pkg#u<userId>` for secondary profiles. */
     fun format(pkg: String, userId: Int): String {
         val clean = pkg.trim()
@@ -30,17 +44,52 @@ object AppProfileKey {
         return if (userId > 0) "$clean#u$userId" else clean
     }
 
-    /** Parses a canonical app key back into `(pkg, userId)`. */
-    fun parse(appKey: String): Pair<String, Int> {
-        val clean = appKey.trim()
-        val idx = clean.lastIndexOf("#u")
-        if (idx > 0 && idx + 2 < clean.length) {
-            val uid = clean.substring(idx + 2).toIntOrNull()
-            if (uid != null && uid > 0) {
-                return clean.substring(0, idx) to uid
+    /** Sanitizes an optional multi-instance key (e.g. web-app shortcut ID). */
+    fun sanitizeInstanceKey(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val trimmed = raw.trim()
+        val sb = StringBuilder(minOf(trimmed.length, 96))
+        for (ch in trimmed) {
+            if (sb.length >= 96) break
+            if ((ch in 'a'..'z') || (ch in 'A'..'Z') || (ch in '0'..'9') || ch == '-' || ch == '_' || ch == '.') {
+                sb.append(ch)
             }
         }
-        return clean to 0
+        return sb.toString()
+    }
+
+    /** Formats canonical app/instance key, appending `#i<instanceKey>` when [instanceKey] is non-empty. */
+    fun format(pkg: String, userId: Int, instanceKey: String): String {
+        val base = format(pkg, userId)
+        if (base.isEmpty()) return ""
+        val safeInst = sanitizeInstanceKey(instanceKey)
+        return if (safeInst.isEmpty()) base else "$base#i$safeInst"
+    }
+
+    /** Parses a canonical app key back into `(pkg, userId, instanceKey)`. */
+    fun parseFull(appKey: String): Triple<String, Int, String> {
+        val clean = appKey.trim()
+        val instIdx = clean.indexOf("#i")
+        val basePart = if (instIdx > 0) clean.substring(0, instIdx) else clean
+        val instKey = if (instIdx > 0 && instIdx + 2 < clean.length) {
+            sanitizeInstanceKey(clean.substring(instIdx + 2))
+        } else {
+            ""
+        }
+        val uidIdx = basePart.lastIndexOf("#u")
+        if (uidIdx > 0 && uidIdx + 2 < basePart.length) {
+            val uid = basePart.substring(uidIdx + 2).toIntOrNull()
+            if (uid != null && uid > 0) {
+                return Triple(basePart.substring(0, uidIdx), uid, instKey)
+            }
+        }
+        return Triple(basePart, 0, instKey)
+    }
+
+    /** Parses a canonical app key back into `(pkg, userId)`, ignoring any `#i<instanceKey>` suffix. */
+    fun parse(appKey: String): Pair<String, Int> {
+        val (pkg, uid, _) = parseFull(appKey)
+        return pkg to uid
     }
 
     fun normalizeProfileType(raw: String?, userId: Int): String {
@@ -94,6 +143,49 @@ object AppProfileKey {
             val label = strs["label"].orEmpty().trim().ifEmpty { pkg }
             val profileType = normalizeProfileType(strs["profileType"], userId)
             out.add(SecondaryAppRecord(pkg, cls, label, userId, profileType))
+        }
+        return out
+    }
+
+    /** Pure-JVM JSON array parser for app-exposed OpalDesk shortcut provider catalogs. */
+    fun parseAppShortcutsJson(
+        json: String?,
+        ownerPkg: String,
+        providerAuthority: String,
+    ): List<AppShortcutRecord> {
+        val cleanPkg = ownerPkg.trim()
+        if (json.isNullOrBlank() || cleanPkg.isEmpty()) return emptyList()
+        val objects = extractFlatObjects(json)
+        if (objects.isEmpty()) return emptyList()
+        val out = ArrayList<AppShortcutRecord>(objects.size)
+        val seen = HashSet<String>()
+        for (rawObj in objects) {
+            val strs = HashMap<String, String>()
+            strFieldRegex.findAll(rawObj).forEach { m ->
+                strs[m.groupValues[1]] = unescapeJson(m.groupValues[2])
+            }
+            val shortcutId = strs["id"].orEmpty().trim()
+            val rawInst = strs["instanceKey"].orEmpty().trim().ifEmpty { shortcutId }
+            val instanceKey = sanitizeInstanceKey(rawInst)
+            val cls = strs["cls"].orEmpty().trim()
+            val action = strs["action"].orEmpty().trim()
+            val dataUri = strs["dataUri"].orEmpty().trim()
+            val label = strs["label"].orEmpty().trim()
+            if (instanceKey.isEmpty() || cls.isEmpty() || label.isEmpty()) continue
+            val key = format(cleanPkg, 0, instanceKey)
+            if (!seen.add(key)) continue
+            out.add(
+                AppShortcutRecord(
+                    pkg = cleanPkg,
+                    shortcutId = shortcutId.ifEmpty { instanceKey },
+                    instanceKey = instanceKey,
+                    activityClass = cls,
+                    label = label,
+                    intentAction = action,
+                    intentDataUri = dataUri,
+                    providerAuthority = providerAuthority.trim(),
+                ),
+            )
         }
         return out
     }

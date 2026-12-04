@@ -257,10 +257,14 @@ internal fun WorkspaceContextMenusHost(
                     AppPrefs.recordAppLaunch(ctx, appKey)
                     scope.launch(Dispatchers.IO) {
                         BridgeClient.openWindow(
-                            targetPkg,
-                            appEntry?.activityClass.orEmpty(),
-                            BridgeProtocol.Profile.AUTO,
+                            pkg = targetPkg,
+                            activityClass = appEntry?.activityClass.orEmpty(),
+                            profileCode = BridgeProtocol.Profile.AUTO,
                             userId = targetUserId,
+                            instanceKey = appEntry?.instanceKey.orEmpty(),
+                            intentAction = appEntry?.intentAction.orEmpty(),
+                            intentDataUri = appEntry?.intentDataUri.orEmpty(),
+                            customTitle = if (appEntry?.isShortcutInstance == true) appEntry.label else "",
                         )
                     }
                 }

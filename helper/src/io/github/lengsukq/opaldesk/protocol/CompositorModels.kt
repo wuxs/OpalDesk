@@ -37,6 +37,7 @@ data class DaemonStatus(
     val audioRouteMode: Int = BridgeProtocol.AudioRoute.SPLIT_BY_APP,
     val windowSupersampleMode: Int = BridgeProtocol.WindowSupersample.COMPAT,
     val forcePhoneSpeaker: Boolean = false,
+    val excludeExternalAppsFromRecents: Boolean = false,
 ) {
     val injectBackendLabel: String
         get() = when {
@@ -371,6 +372,9 @@ data class CompositorWindow(
     val hasSnapshot: Boolean,
     val userId: Int = 0,
     val profileType: String = "",
+    val instanceKey: String = "",
+    val intentAction: String = "",
+    val intentDataUri: String = "",
 ) {
     val isLive: Boolean get() = state == BridgeProtocol.WinState.LIVE && displayId > 0
     val isHibernated: Boolean get() = state == BridgeProtocol.WinState.HIBERNATED
@@ -379,7 +383,7 @@ data class CompositorWindow(
     val isFullscreen: Boolean get() = presentation == BridgeProtocol.Presentation.FULLSCREEN
     val isPortraitProfile: Boolean get() = profileCode == BridgeProtocol.Profile.PORTRAIT
     val isSecondaryProfile: Boolean get() = userId > 0
-    val appKey: String get() = AppProfileKey.format(pkg, userId)
+    val appKey: String get() = AppProfileKey.format(pkg, userId, instanceKey)
 }
 
 data class CompositorScene(
@@ -465,6 +469,9 @@ object CompositorSceneParser {
                                 o.optString("profileType", ""),
                                 o.optInt("userId", 0).coerceAtLeast(0),
                             ),
+                            instanceKey = AppProfileKey.sanitizeInstanceKey(o.optString("instanceKey", "")),
+                            intentAction = o.optString("intentAction", ""),
+                            intentDataUri = o.optString("intentDataUri", ""),
                         ),
                     )
                 }

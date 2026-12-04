@@ -37,10 +37,16 @@ internal fun BridgeClient.openWindowImpl(
     right: Int,
     bottom: Int,
     userId: Int,
+    instanceKey: String = "",
+    intentAction: String = "",
+    intentDataUri: String = "",
+    customTitle: String = "",
 ): Int {
     val safeUserId = userId.coerceAtLeast(0)
+    val hasInstanceMeta = instanceKey.isNotEmpty() || intentAction.isNotEmpty()
+        || intentDataUri.isNotEmpty() || customTitle.isNotEmpty()
     val svc = getService() ?: run {
-        OpalLogStore.w("IPC", "openWindow($pkg, u=$safeUserId) aborted: daemon not connected")
+        OpalLogStore.w("IPC", "openWindow($pkg, u=$safeUserId, inst=$instanceKey) aborted: daemon not connected")
         return -1
     }
     val winId = transact(
@@ -55,16 +61,22 @@ internal fun BridgeClient.openWindowImpl(
             d.writeInt(top)
             d.writeInt(right)
             d.writeInt(bottom)
-            if (safeUserId > 0) {
+            if (safeUserId > 0 || hasInstanceMeta) {
                 d.writeInt(safeUserId)
+            }
+            if (hasInstanceMeta) {
+                d.writeString(instanceKey)
+                d.writeString(intentAction)
+                d.writeString(intentDataUri)
+                d.writeString(customTitle)
             }
         },
     ) { it.readInt() } ?: -1
     if (winId > 0) {
-        OpalLogStore.i("Window", "openWindow($pkg, u=$safeUserId) -> wid=$winId")
+        OpalLogStore.i("Window", "openWindow($pkg, u=$safeUserId, inst=$instanceKey) -> wid=$winId")
         scheduleWindowLifecycleLogSync(delaysMs = longArrayOf(400L), minIntervalMs = 2000L)
     } else {
-        OpalLogStore.w("Window", "openWindow($pkg, u=$safeUserId) failed (wid=$winId)")
+        OpalLogStore.w("Window", "openWindow($pkg, u=$safeUserId, inst=$instanceKey) failed (wid=$winId)")
     }
     return winId
 }
