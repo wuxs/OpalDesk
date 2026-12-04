@@ -22,6 +22,8 @@ public final class ConnectedDisplayEnablerPolicy {
     public static final int TYPE_OVERLAY = 4;
     public static final int TYPE_VIRTUAL = 5;
     public static final int STATE_OFF = 1;
+    /** Strict 1:1 Android logical density (`1dp = 1 physical pixel`) for physical external displays. */
+    public static final int EXTERNAL_SYSTEM_LOGICAL_1TO1_DPI = 160;
 
     public static final String DISPLAY_CATEGORY_ALL_INCLUDING_DISABLED =
             "android.hardware.display.category.ALL_INCLUDING_DISABLED";
@@ -73,6 +75,23 @@ public final class ConnectedDisplayEnablerPolicy {
         if (displayState != STATE_OFF) return false;
         if (isInternalOrVirtualName(name)) return false;
         return displayType == TYPE_EXTERNAL;
+    }
+
+    /**
+     * Returns {@code true} iff an active physical external display should have its Android system
+     * density normalized to {@link #EXTERNAL_SYSTEM_LOGICAL_1TO1_DPI} (160 dpi = 1dp per physical
+     * pixel), ensuring crisp system mouse cursors, resources, and 1:1 external desktop scaling
+     * across hotplugs and reboots regardless of anomalous EDID or OEM density overrides.
+     */
+    public static boolean shouldNormalizeExternalSystemDensity(
+            int displayId,
+            String name,
+            int displayType,
+            int currentDensityDpi) {
+        if (displayId <= 0) return false;
+        if (displayType != TYPE_EXTERNAL) return false;
+        if (isInternalOrVirtualName(name)) return false;
+        return currentDensityDpi != EXTERNAL_SYSTEM_LOGICAL_1TO1_DPI;
     }
 
     public static boolean isInternalOrVirtualName(String name) {

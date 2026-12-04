@@ -67,6 +67,7 @@ public final class AndroidServices {
     public final Method setForcedDisplaySizeMethod;
     public final Method clearForcedDisplaySizeMethod;
     public final Method setForcedDisplayScalingModeMethod;
+    public final Method setForcedDisplayDensityForUserMethod;
     private final Method getCursorPositionInLogicalDisplayMethod;
     private volatile boolean cursorPositionBinderBlocked = false;
 
@@ -133,6 +134,8 @@ public final class AndroidServices {
                 ? findMethodOrNull(iWindowManager.getClass(), "clearForcedDisplaySize", int.class) : null;
         this.setForcedDisplayScalingModeMethod = (iWindowManager != null)
                 ? findMethodOrNull(iWindowManager.getClass(), "setForcedDisplayScalingMode", int.class, int.class) : null;
+        this.setForcedDisplayDensityForUserMethod = (iWindowManager != null)
+                ? findMethodOrNull(iWindowManager.getClass(), "setForcedDisplayDensityForUser", int.class, int.class, int.class) : null;
         this.getCursorPositionInLogicalDisplayMethod = (iInputManager != null)
                 ? findMethodOrNull(iInputManager.getClass(), "getCursorPositionInLogicalDisplay", int.class) : null;
 
@@ -254,6 +257,14 @@ public final class AndroidServices {
     public boolean clearForcedExternalDisplaySize(int displayId) { return displayPowerHelper.clearForcedExternalDisplaySize(displayId); }
     public void clearAllForcedExternalDisplaySizes() { displayPowerHelper.clearAllForcedExternalDisplaySizes(); }
     public int enableDisabledConnectedExternalDisplays() { return displayPowerHelper.enableDisabledConnectedExternalDisplays(); }
+
+    public boolean ensureExternalDisplaySystemDensity160(int displayId) {
+        return displayPowerHelper.ensureExternalDisplaySystemDensity160(displayId);
+    }
+
+    public int ensureAllExternalDisplaysSystemDensity160() {
+        return displayPowerHelper.ensureAllExternalDisplaysSystemDensity160();
+    }
 
     public void configureCrashRecoveryBackups(File audioBackupFile, File extDisplayBackupFile) {
         configureCrashRecoveryBackups(audioBackupFile, extDisplayBackupFile, null);

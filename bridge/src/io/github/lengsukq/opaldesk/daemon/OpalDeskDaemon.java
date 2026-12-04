@@ -377,6 +377,11 @@ public final class OpalDeskDaemon implements Runnable {
             services.recoverHostBlackoutFromPreviousCrash();
             services.recoverHostAudioRouteFromPreviousCrash();
             services.recoverExternalDisplayOverridesFromPreviousCrash();
+            bgExec.execute(() -> {
+                if (!config.shuttingDown) {
+                    services.ensureAllExternalDisplaysSystemDensity160();
+                }
+            });
             services.observeHostAudioDevices(mainHandler, () -> {
                 if (!config.shuttingDown) bgExec.execute(() -> {
                     if (!config.shuttingDown && config.isForcePhoneSpeaker() && config.isPreferLocalAudio()

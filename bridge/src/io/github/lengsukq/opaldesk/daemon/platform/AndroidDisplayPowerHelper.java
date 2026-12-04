@@ -584,6 +584,7 @@ final class AndroidDisplayPowerHelper {
                 }
             }
             boolean forcedOk = setForcedExternalDisplaySize(displayId, aligned[0], aligned[1]);
+            ensureExternalDisplaySystemDensity160(displayId);
             System.out.println("OPALDESK_SET_DISP_MODE_FORCED id=" + displayId
                     + " req=" + width + "x" + height + "@" + fps
                     + " applied=" + aligned[0] + "x" + aligned[1] + " ok=" + forcedOk);
@@ -642,6 +643,7 @@ final class AndroidDisplayPowerHelper {
             }
         }
 
+        ensureExternalDisplaySystemDensity160(displayId);
         System.out.println("OPALDESK_RESET_DISP_MODE id=" + displayId
                 + " native=" + nativeW + "x" + nativeH
                 + " dpi=" + Math.round(extMetrics.xdpi) + "x" + Math.round(extMetrics.ydpi)
@@ -890,6 +892,84 @@ final class AndroidDisplayPowerHelper {
     }
 
     /**
+     * Sets Android's system-layer display density for a physical external display (e.g., 160 dpi
+     * for 1:1 logical density and crisp system mouse cursors). Uses direct Binder
+     * {@code IWindowManager.setForcedDisplayDensityForUser(displayId, dpi, USER_CURRENT)} with
+     * {@code cmd window density} fallback.
+     */
+    boolean setForcedExternalDisplayDensity(int displayId, int densityDpi) {
+        if (displayId <= 0 || densityDpi < 120 || densityDpi > 560) return false;
+        if (services.iWindowManager != null && services.setForcedDisplayDensityForUserMethod != null) {
+            try {
+                // UserHandle.USER_CURRENT == -2
+                services.setForcedDisplayDensityForUserMethod.invoke(
+                        services.iWindowManager, displayId, densityDpi, -2);
+                return true;
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                System.err.println("OPALDESK_FORCED_DENSITY_BINDER_WARN id=" + displayId
+                        + " dpi=" + densityDpi + ": " + AndroidServices.unwrapMessage(e));
+            }
+        }
+        ShellCommand.Result res = ShellCommand.runWithTimeout(
+                new String[]{
+                        "/system/bin/cmd", "window", "density",
+                        Integer.toString(densityDpi), "-d", Integer.toString(displayId)
+                }, 2500L);
+        return isCmdDisplaySuccess(res);
+    }
+
+    /**
+     * Ensures a single physical external display uses Android's 1:1 logical system density
+     * (160 dpi). Idempotent: returns {@code false} without touching WindowManager if already 160.
+     */
+    @SuppressWarnings("deprecation")
+    synchronized boolean ensureExternalDisplaySystemDensity160(int displayId) {
+        if (displayId <= 0 || services.displayManager == null) return false;
+        try {
+            Display disp = services.displayManager.getDisplay(displayId);
+            if (disp == null || !disp.isValid()) return false;
+            int type = queryDisplayTypeReflective(disp);
+            android.util.DisplayMetrics metrics = new android.util.DisplayMetrics();
+            disp.getRealMetrics(metrics);
+            if (!ConnectedDisplayEnablerPolicy.shouldNormalizeExternalSystemDensity(
+                    displayId, disp.getName(), type, metrics.densityDpi)) {
+                return false;
+            }
+            boolean ok = setForcedExternalDisplayDensity(
+                    displayId, ConnectedDisplayEnablerPolicy.EXTERNAL_SYSTEM_LOGICAL_1TO1_DPI);
+            if (ok) {
+                System.out.println("OPALDESK_EXT_SYSTEM_DENSITY id=" + displayId
+                        + " from=" + metrics.densityDpi
+                        + " to=" + ConnectedDisplayEnablerPolicy.EXTERNAL_SYSTEM_LOGICAL_1TO1_DPI);
+            }
+            return ok;
+        } catch (RuntimeException e) {
+            System.err.println("OPALDESK_EXT_SYSTEM_DENSITY_WARN id=" + displayId + ": "
+                    + AndroidServices.unwrapMessage(e));
+            return false;
+        }
+    }
+
+    /** Scans all live physical external displays and normalizes their system density to 160 dpi. */
+    synchronized int ensureAllExternalDisplaysSystemDensity160() {
+        if (services.displayManager == null) return 0;
+        int updated = 0;
+        try {
+            Display[] active = services.displayManager.getDisplays();
+            if (active != null) {
+                for (Display d : active) {
+                    if (d == null || d.getDisplayId() <= 0) continue;
+                    if (ensureExternalDisplaySystemDensity160(d.getDisplayId())) {
+                        updated++;
+                    }
+                }
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return updated;
+    }
+
+    /**
      * Discovers connected physical external displays left in the disabled state (for example on
      * Android 15–17 after dismissing or cancelling the system "Mirror display?" prompt) and
      * enables them via {@code IDisplayManager.enableConnectedDisplay} / {@code DisplayManager} /
@@ -1016,6 +1096,7 @@ final class AndroidDisplayPowerHelper {
                     + " standby=" + standbyPowerOffIds.size()
                     + " woken=" + enabledCount);
         }
+        ensureAllExternalDisplaysSystemDensity160();
         return enabledCount;
     }
 

@@ -204,8 +204,28 @@ public final class ExternalMouseRouter {
         if (displayId <= 0) return;
         String uid = synthesizer.getDisplayUniqueId(displayId);
         if (uid != null && uid.startsWith("virtual:")) return;
+        scheduleExternalDisplaySystemDensitySync(displayId);
         Runnable listener = this.externalDisplayAddedListener;
         if (listener != null) listener.run();
+    }
+
+    private void scheduleExternalDisplaySystemDensitySync(int displayId) {
+        if (displayId <= 0 || services == null) return;
+        Thread t = new Thread(() -> {
+            if (!listenersRegistered) return;
+            services.ensureExternalDisplaySystemDensity160(displayId);
+            try {
+                Thread.sleep(350L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (listenersRegistered) {
+                services.ensureExternalDisplaySystemDensity160(displayId);
+            }
+        }, "OpalExtDensity160");
+        t.setDaemon(true);
+        t.start();
     }
 
     void onExternalDisplayChanged(int displayId) {

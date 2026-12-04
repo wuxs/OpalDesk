@@ -72,4 +72,27 @@ public class ConnectedDisplayEnablerPolicyTest {
                 5, "OpalWin-1", ConnectedDisplayEnablerPolicy.TYPE_EXTERNAL,
                 ConnectedDisplayEnablerPolicy.STATE_OFF, true));
     }
+
+    @Test
+    public void normalizesPhysicalExternalDisplaySystemDensityTo160DpiOnlyWhenNeeded() {
+        // Anomalous low EDID (100dpi), HyperOS override (440dpi), and 2K (213dpi) all normalize to 160dpi
+        assertTrue(ConnectedDisplayEnablerPolicy.shouldNormalizeExternalSystemDensity(
+                2, "2489W1", ConnectedDisplayEnablerPolicy.TYPE_EXTERNAL, 100));
+        assertTrue(ConnectedDisplayEnablerPolicy.shouldNormalizeExternalSystemDensity(
+                2, "2489W1", ConnectedDisplayEnablerPolicy.TYPE_EXTERNAL, 440));
+        assertTrue(ConnectedDisplayEnablerPolicy.shouldNormalizeExternalSystemDensity(
+                3, "DELL U2723QE", ConnectedDisplayEnablerPolicy.TYPE_EXTERNAL, 213));
+        // Already 160dpi is idempotent (no redundant WindowManager call)
+        assertFalse(ConnectedDisplayEnablerPolicy.shouldNormalizeExternalSystemDensity(
+                2, "2489W1", ConnectedDisplayEnablerPolicy.TYPE_EXTERNAL, 160));
+        // Built-in Display 0 and virtual/internal/Wi-Fi displays are never touched
+        assertFalse(ConnectedDisplayEnablerPolicy.shouldNormalizeExternalSystemDensity(
+                0, "内置屏幕", ConnectedDisplayEnablerPolicy.TYPE_INTERNAL, 440));
+        assertFalse(ConnectedDisplayEnablerPolicy.shouldNormalizeExternalSystemDensity(
+                8, "OpalWin-1", ConnectedDisplayEnablerPolicy.TYPE_EXTERNAL, 220));
+        assertFalse(ConnectedDisplayEnablerPolicy.shouldNormalizeExternalSystemDensity(
+                9, "OpalDesk-Cast", ConnectedDisplayEnablerPolicy.TYPE_VIRTUAL, 240));
+        assertFalse(ConnectedDisplayEnablerPolicy.shouldNormalizeExternalSystemDensity(
+                10, "Living Room TV", ConnectedDisplayEnablerPolicy.TYPE_WIFI, 213));
+    }
 }
