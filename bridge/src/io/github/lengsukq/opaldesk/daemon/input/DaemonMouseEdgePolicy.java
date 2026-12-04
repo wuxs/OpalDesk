@@ -20,12 +20,25 @@ public final class DaemonMouseEdgePolicy {
     public static final int EV_SYN = 0x00;
     public static final int EV_KEY = 0x01;
     public static final int EV_REL = 0x02;
+    public static final int EV_ABS = 0x03;
     public static final int SYN_REPORT = 0x00;
     public static final int SYN_DROPPED = 0x03;
     public static final int REL_X = 0x00;
     public static final int REL_Y = 0x01;
+    public static final int ABS_X = 0x00;
+    public static final int ABS_Y = 0x01;
+    public static final int ABS_MT_SLOT = 0x2f;
+    public static final int ABS_MT_POSITION_X = 0x35;
+    public static final int ABS_MT_POSITION_Y = 0x36;
+    public static final int ABS_MT_TRACKING_ID = 0x39;
     public static final int BTN_MOUSE_FIRST = 0x110; // BTN_LEFT
     public static final int BTN_MOUSE_LAST = 0x117;  // BTN_TASK
+    public static final int BTN_TOOL_FINGER = 0x145;
+    public static final int BTN_TOOL_QUINTTAP = 0x148;
+    public static final int BTN_TOUCH = 0x14a;
+    public static final int BTN_TOOL_DOUBLETAP = 0x14d;
+    public static final int BTN_TOOL_TRIPLETAP = 0x14e;
+    public static final int BTN_TOOL_QUADTAP = 0x14f;
 
     public static final int DEFAULT_TRIGGER_BAND_PX = 1;
     public static final int DEFAULT_REARM_INWARD_PX = 28;
@@ -57,10 +70,20 @@ public final class DaemonMouseEdgePolicy {
     public static final class EvdevMouseSpec {
         public final String path;
         public final String name;
+        public final boolean isTouchpad;
+        public final int absDivX;
+        public final int absDivY;
 
         public EvdevMouseSpec(String path, String name) {
+            this(path, name, false, 1, 1);
+        }
+
+        public EvdevMouseSpec(String path, String name, boolean isTouchpad, int absDivX, int absDivY) {
             this.path = path;
             this.name = name;
+            this.isTouchpad = isTouchpad;
+            this.absDivX = Math.max(1, absDivX);
+            this.absDivY = Math.max(1, absDivY);
         }
     }
 
@@ -125,12 +148,53 @@ public final class DaemonMouseEdgePolicy {
         }
     }
 
-    /** Stateful parser accumulating Linux 64-bit {@code struct input_event}s until {@code SYN_REPORT}. */
+    /**
+     * Stateful parser accumulating Linux 64-bit {@code struct input_event}s until {@code SYN_REPORT}.
+     * Supports both relative mice ({@code EV_REL}) and multi-touch/single-touch hardware touchpads
+     * ({@code EV_ABS} with {@code INPUT_PROP_POINTER}), suppressing edge deltas during multi-finger
+     * gestures and resetting cleanly on finger lift so touch-down never jumps.
+     */
     public static final class EvdevMousePacketParser {
+        private final boolean isTouchpad;
+        private final int absDivX;
+        private final int absDivY;
+
         private int pendingDx = 0;
         private int pendingDy = 0;
         private int buttonMask = 0;
         private boolean buttonChanged = false;
+
+        // Touchpad EV_ABS single-finger tracking state
+        private int currentMtSlot = 0;
+        private int activeMtSlotMask = 0;
+        private int multiFingerToolMask = 0;
+        private boolean sawMtCoords = false;
+        private boolean hasFrameMt = false;
+        private boolean hasFrameLegacyAbs = false;
+        private boolean mtXUpdated = false;
+        private boolean mtYUpdated = false;
+        private boolean legacyXUpdated = false;
+        private boolean legacyYUpdated = false;
+        private int mtX = 0;
+        private int mtY = 0;
+        private int legacyAbsX = 0;
+        private int legacyAbsY = 0;
+        private boolean hasPrevAbs = false;
+        private int prevAbsX = 0;
+        private int prevAbsY = 0;
+        private int remX = 0;
+        private int remY = 0;
+        private boolean absLiftPending = false;
+
+        public EvdevMousePacketParser() {
+            this(false, 1, 1);
+        }
+
+        public EvdevMousePacketParser(boolean isTouchpad, int absDivX, int absDivY) {
+            this.isTouchpad = isTouchpad;
+            this.absDivX = Math.max(1, absDivX);
+            this.absDivY = Math.max(1, absDivY);
+        }
 
         public int getPressedButtonMask() {
             return buttonMask;
@@ -151,24 +215,87 @@ public final class DaemonMouseEdgePolicy {
                 else if (code == REL_Y) pendingDy += value;
                 return null;
             }
-            if (type == EV_KEY && code >= BTN_MOUSE_FIRST && code <= BTN_MOUSE_LAST) {
-                int bit = 1 << (code - BTN_MOUSE_FIRST);
-                int nextMask = (value != 0) ? (buttonMask | bit) : (buttonMask & ~bit);
-                if (nextMask != buttonMask) {
-                    buttonMask = nextMask;
-                    buttonChanged = true;
+            if (type == EV_ABS && isTouchpad) {
+                if (code == ABS_MT_SLOT) {
+                    currentMtSlot = value;
+                } else if (code == ABS_MT_TRACKING_ID) {
+                    if (currentMtSlot >= 0 && currentMtSlot < 16) {
+                        int bit = 1 << currentMtSlot;
+                        if (value >= 0) {
+                            activeMtSlotMask |= bit;
+                        } else {
+                            activeMtSlotMask &= ~bit;
+                        }
+                    }
+                    if (currentMtSlot == 0 && value < 0) {
+                        absLiftPending = true;
+                    }
+                } else if (code == ABS_MT_POSITION_X) {
+                    if (currentMtSlot == 0) {
+                        sawMtCoords = true;
+                        mtX = value;
+                        mtXUpdated = true;
+                        hasFrameMt = true;
+                    }
+                } else if (code == ABS_MT_POSITION_Y) {
+                    if (currentMtSlot == 0) {
+                        sawMtCoords = true;
+                        mtY = value;
+                        mtYUpdated = true;
+                        hasFrameMt = true;
+                    }
+                } else if (code == ABS_X) {
+                    legacyAbsX = value;
+                    legacyXUpdated = true;
+                    hasFrameLegacyAbs = true;
+                } else if (code == ABS_Y) {
+                    legacyAbsY = value;
+                    legacyYUpdated = true;
+                    hasFrameLegacyAbs = true;
+                }
+                return null;
+            }
+            if (type == EV_KEY) {
+                if (code >= BTN_MOUSE_FIRST && code <= BTN_MOUSE_LAST) {
+                    int bit = 1 << (code - BTN_MOUSE_FIRST);
+                    int nextMask = (value != 0) ? (buttonMask | bit) : (buttonMask & ~bit);
+                    if (nextMask != buttonMask) {
+                        buttonMask = nextMask;
+                        buttonChanged = true;
+                    }
+                    return null;
+                }
+                if (isTouchpad) {
+                    if (code == BTN_TOUCH || code == BTN_TOOL_FINGER) {
+                        if (value == 0) {
+                            absLiftPending = true;
+                        }
+                    } else if (code == BTN_TOOL_DOUBLETAP || code == BTN_TOOL_TRIPLETAP
+                            || code == BTN_TOOL_QUADTAP || code == BTN_TOOL_QUINTTAP) {
+                        int bit = (code == BTN_TOOL_DOUBLETAP) ? 1
+                                : (code == BTN_TOOL_TRIPLETAP) ? 2
+                                : (code == BTN_TOOL_QUADTAP) ? 4 : 8;
+                        if (value != 0) multiFingerToolMask |= bit;
+                        else multiFingerToolMask &= ~bit;
+                    }
                 }
                 return null;
             }
             if (type == EV_SYN && code == SYN_DROPPED) {
                 pendingDx = 0;
                 pendingDy = 0;
+                resetTouchpadTracking();
+                activeMtSlotMask = 0;
+                multiFingerToolMask = 0;
                 boolean hadButtons = buttonMask != 0;
                 buttonMask = 0;
                 buttonChanged = false;
                 return hadButtons ? new EvdevFrame(0, 0, 0) : null;
             }
             if (type == EV_SYN && code == SYN_REPORT) {
+                if (isTouchpad) {
+                    flushTouchpadFrame();
+                }
                 int dx = pendingDx;
                 int dy = pendingDy;
                 boolean btnChanged = buttonChanged;
@@ -181,14 +308,65 @@ public final class DaemonMouseEdgePolicy {
             }
             return null;
         }
+
+        private void flushTouchpadFrame() {
+            boolean multiFinger = (multiFingerToolMask != 0) || (Integer.bitCount(activeMtSlotMask) > 1);
+            if (multiFinger || absLiftPending) {
+                resetTouchpadTracking();
+                return;
+            }
+            boolean useMt = sawMtCoords && hasFrameMt;
+            boolean useLegacy = !sawMtCoords && hasFrameLegacyAbs;
+            if (useMt || useLegacy) {
+                int curX = useMt ? (mtXUpdated ? mtX : prevAbsX) : (legacyXUpdated ? legacyAbsX : prevAbsX);
+                int curY = useMt ? (mtYUpdated ? mtY : prevAbsY) : (legacyYUpdated ? legacyAbsY : prevAbsY);
+                if (!hasPrevAbs) {
+                    prevAbsX = curX;
+                    prevAbsY = curY;
+                    hasPrevAbs = true;
+                } else {
+                    int accX = remX + (curX - prevAbsX);
+                    int accY = remY + (curY - prevAbsY);
+                    prevAbsX = curX;
+                    prevAbsY = curY;
+                    pendingDx += accX / absDivX;
+                    pendingDy += accY / absDivY;
+                    remX = accX % absDivX;
+                    remY = accY % absDivY;
+                }
+            }
+            hasFrameMt = false;
+            hasFrameLegacyAbs = false;
+            mtXUpdated = false;
+            mtYUpdated = false;
+            legacyXUpdated = false;
+            legacyYUpdated = false;
+        }
+
+        private void resetTouchpadTracking() {
+            hasPrevAbs = false;
+            remX = 0;
+            remY = 0;
+            absLiftPending = false;
+            hasFrameMt = false;
+            hasFrameLegacyAbs = false;
+            mtXUpdated = false;
+            mtYUpdated = false;
+            legacyXUpdated = false;
+            legacyYUpdated = false;
+        }
     }
 
     private DaemonMouseEdgePolicy() {}
 
     /**
-     * Parses {@code getevent -p} output to discover real physical mouse evdev nodes (USB /
-     * Bluetooth / HID mice supporting {@code REL_X}, {@code REL_Y}, and {@code BTN_LEFT}),
-     * strictly excluding virtual / UHID / OpalDesk / stylus / auxiliary media devices.
+     * Parses {@code getevent -p} output to discover real physical pointer evdev nodes:
+     * <ul>
+     *   <li>USB / Bluetooth / HID relative mice ({@code REL_X}, {@code REL_Y}, {@code BTN_LEFT})</li>
+     *   <li>Built-in / Pogo-Pin / USB / Bluetooth hardware touchpads ({@code INPUT_PROP_POINTER}
+     *       without {@code INPUT_PROP_DIRECT}, {@code ABS_X/Y} or {@code ABS_MT_POSITION_X/Y})</li>
+     * </ul>
+     * Strictly excludes touchscreens, styluses, virtual / UHID / OpalDesk, and media sub-devices.
      */
     public static List<EvdevMouseSpec> parsePhysicalMouseDevicesFromDump(String dump, SysfsProbe sysfsProbe) {
         List<EvdevMouseSpec> out = new ArrayList<>();
@@ -202,12 +380,21 @@ public final class DaemonMouseEdgePolicy {
         boolean hasRelX = false;
         boolean hasRelY = false;
         boolean hasBtnMouse = false;
-        int section = 0; // 1=KEY, 2=REL
+        boolean hasBtnTouchOrFinger = false;
+        boolean hasAbsX = false;
+        boolean hasAbsY = false;
+        int absSpanX = 0;
+        int absSpanY = 0;
+        boolean hasPointerProp = false;
+        boolean hasDirectProp = false;
+        int section = 0; // 1=KEY, 2=REL, 3=ABS, 4=input props
 
         for (String raw : dump.split("\n")) {
             String line = raw.trim();
             if (line.startsWith("add device ")) {
-                maybeAddMouse(out, curPath, curName, curBus, curLoc, hasRelX, hasRelY, hasBtnMouse, probe);
+                maybeAddPointerDevice(out, curPath, curName, curBus, curLoc,
+                        hasRelX, hasRelY, hasBtnMouse, hasBtnTouchOrFinger,
+                        hasAbsX, hasAbsY, absSpanX, absSpanY, hasPointerProp, hasDirectProp, probe);
                 int colon = line.indexOf(':');
                 curPath = (colon > 0) ? line.substring(colon + 1).trim() : null;
                 curName = "";
@@ -216,6 +403,13 @@ public final class DaemonMouseEdgePolicy {
                 hasRelX = false;
                 hasRelY = false;
                 hasBtnMouse = false;
+                hasBtnTouchOrFinger = false;
+                hasAbsX = false;
+                hasAbsY = false;
+                absSpanX = 0;
+                absSpanY = 0;
+                hasPointerProp = false;
+                hasDirectProp = false;
                 section = 0;
             } else if (line.startsWith("name:")) {
                 curName = line.substring(5).trim().replace("\"", "");
@@ -228,26 +422,98 @@ public final class DaemonMouseEdgePolicy {
                 section = 0;
             } else if (line.startsWith("KEY (0001):")) {
                 section = 1;
-                if (containsHexToken(line.substring("KEY (0001):".length()), "0110")) hasBtnMouse = true;
+                String rest = line.substring("KEY (0001):".length());
+                if (containsHexToken(rest, "0110")) hasBtnMouse = true;
+                if (containsHexToken(rest, "0145") || containsHexToken(rest, "014a")) hasBtnTouchOrFinger = true;
             } else if (line.startsWith("REL (0002):")) {
                 section = 2;
                 String rest = line.substring("REL (0002):".length());
                 if (containsHexToken(rest, "0000")) hasRelX = true;
                 if (containsHexToken(rest, "0001")) hasRelY = true;
+            } else if (line.startsWith("ABS (0003):")) {
+                section = 3;
+                String rest = line.substring("ABS (0003):".length()).trim();
+                int[] parsed = parseAbsAxisLine(rest);
+                if (parsed != null) {
+                    if (parsed[0] == ABS_X || parsed[0] == ABS_MT_POSITION_X) {
+                        hasAbsX = true;
+                        if (parsed[1] > absSpanX) absSpanX = parsed[1];
+                    } else if (parsed[0] == ABS_Y || parsed[0] == ABS_MT_POSITION_Y) {
+                        hasAbsY = true;
+                        if (parsed[1] > absSpanY) absSpanY = parsed[1];
+                    }
+                }
+            } else if (line.startsWith("input props:")) {
+                section = 4;
             } else if (line.endsWith(":") || line.contains(" (00")) {
                 section = 0;
             } else if (section == 1) {
                 if (containsHexToken(line, "0110")) hasBtnMouse = true;
+                if (containsHexToken(line, "0145") || containsHexToken(line, "014a")) hasBtnTouchOrFinger = true;
             } else if (section == 2) {
                 if (containsHexToken(line, "0000")) hasRelX = true;
                 if (containsHexToken(line, "0001")) hasRelY = true;
+            } else if (section == 3) {
+                int[] parsed = parseAbsAxisLine(line);
+                if (parsed != null) {
+                    if (parsed[0] == ABS_X || parsed[0] == ABS_MT_POSITION_X) {
+                        hasAbsX = true;
+                        if (parsed[1] > absSpanX) absSpanX = parsed[1];
+                    } else if (parsed[0] == ABS_Y || parsed[0] == ABS_MT_POSITION_Y) {
+                        hasAbsY = true;
+                        if (parsed[1] > absSpanY) absSpanY = parsed[1];
+                    }
+                }
+            } else if (section == 4) {
+                if (line.contains("INPUT_PROP_POINTER")) hasPointerProp = true;
+                if (line.contains("INPUT_PROP_DIRECT")) hasDirectProp = true;
             }
         }
-        maybeAddMouse(out, curPath, curName, curBus, curLoc, hasRelX, hasRelY, hasBtnMouse, probe);
+        maybeAddPointerDevice(out, curPath, curName, curBus, curLoc,
+                hasRelX, hasRelY, hasBtnMouse, hasBtnTouchOrFinger,
+                hasAbsX, hasAbsY, absSpanX, absSpanY, hasPointerProp, hasDirectProp, probe);
         return out;
     }
 
-    private static void maybeAddMouse(
+    /** Parses one {@code ABS (0003)} axis line like {@code 0035 : value 0, min 0, max 3199, ...} -> {@code [code, span]}. */
+    private static int[] parseAbsAxisLine(String line) {
+        if (line == null || line.isEmpty()) return null;
+        int colon = line.indexOf(':');
+        String codeTok = ((colon >= 0) ? line.substring(0, colon) : line).trim();
+        int code;
+        if ("0000".equalsIgnoreCase(codeTok) || "ABS_X".equals(codeTok)) {
+            code = ABS_X;
+        } else if ("0001".equalsIgnoreCase(codeTok) || "ABS_Y".equals(codeTok)) {
+            code = ABS_Y;
+        } else if ("0035".equalsIgnoreCase(codeTok) || "ABS_MT_POSITION_X".equals(codeTok)) {
+            code = ABS_MT_POSITION_X;
+        } else if ("0036".equalsIgnoreCase(codeTok) || "ABS_MT_POSITION_Y".equals(codeTok)) {
+            code = ABS_MT_POSITION_Y;
+        } else {
+            return null;
+        }
+        int min = extractIntField(line, "min ");
+        int max = extractIntField(line, "max ");
+        int span = (max > min) ? (max - min) : 0;
+        return new int[]{code, span};
+    }
+
+    private static int extractIntField(String line, String prefix) {
+        int idx = line.indexOf(prefix);
+        if (idx < 0) return 0;
+        int start = idx + prefix.length();
+        int end = start;
+        if (end < line.length() && (line.charAt(end) == '-' || line.charAt(end) == '+')) end++;
+        while (end < line.length() && Character.isDigit(line.charAt(end))) end++;
+        if (end <= start) return 0;
+        try {
+            return Integer.parseInt(line.substring(start, end));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private static void maybeAddPointerDevice(
             List<EvdevMouseSpec> out,
             String path,
             String name,
@@ -256,9 +522,21 @@ public final class DaemonMouseEdgePolicy {
             boolean hasRelX,
             boolean hasRelY,
             boolean hasBtnMouse,
+            boolean hasBtnTouchOrFinger,
+            boolean hasAbsX,
+            boolean hasAbsY,
+            int absSpanX,
+            int absSpanY,
+            boolean hasPointerProp,
+            boolean hasDirectProp,
             SysfsProbe probe) {
         if (path == null || !path.startsWith("/dev/input/event")) return;
-        if (!hasRelX || !hasRelY || !hasBtnMouse) return;
+        boolean isRelativeMouse = hasRelX && hasRelY && hasBtnMouse;
+        boolean isTouchpad = !isRelativeMouse
+                && hasPointerProp && !hasDirectProp
+                && hasAbsX && hasAbsY
+                && (hasBtnTouchOrFinger || hasBtnMouse);
+        if (!isRelativeMouse && !isTouchpad) return;
 
         String safeName = (name != null) ? name : "";
         String lowerName = safeName.toLowerCase(Locale.ROOT);
@@ -275,11 +553,13 @@ public final class DaemonMouseEdgePolicy {
         if (sysfs == null) sysfs = SysfsInfo.EMPTY;
         String normSysBus = normalizeBus(sysfs.busType);
         String normDumpBus = normalizeBus(bus);
-        if (BUS_VIRTUAL.equals(normSysBus) || BUS_VIRTUAL.equals(normDumpBus)) return;
+        // Relative mice with BUS_VIRTUAL (0006) are virtual/UHID pointers; hardware Pogo-Pin
+        // touchpads (e.g. Xiaomi Touch) may report bus=0006 with a non-virtual sysfs path.
+        if (isRelativeMouse && (BUS_VIRTUAL.equals(normSysBus) || BUS_VIRTUAL.equals(normDumpBus))) return;
 
-        // Real Android Bluetooth HID mice use the kernel UHID backend (/devices/virtual/misc/uhid/...)
-        // with bus type 0005 (BUS_BLUETOOTH). Allow Bluetooth HID devices while still rejecting
-        // virtual/uinput/OpalDesk devices.
+        // Real Android Bluetooth HID mice/touchpads use the kernel UHID backend
+        // (/devices/virtual/misc/uhid/...) with bus type 0005 (BUS_BLUETOOTH). Allow Bluetooth HID
+        // devices while still rejecting virtual/uinput/OpalDesk devices.
         boolean isBluetoothBus = BUS_BLUETOOTH.equals(normSysBus) || BUS_BLUETOOTH.equals(normDumpBus);
         String lowerCanon = sysfs.canonicalPath.toLowerCase(Locale.ROOT);
         String lowerPhys = sysfs.phys.toLowerCase(Locale.ROOT);
@@ -293,7 +573,13 @@ public final class DaemonMouseEdgePolicy {
         if (!isBluetoothBus && (lowerCanon.contains("/virtual/") || lowerCanon.contains("uhid"))) {
             return;
         }
-        out.add(new EvdevMouseSpec(path, safeName));
+        if (isTouchpad) {
+            int divX = (absSpanX > 0) ? Math.max(1, Math.round(absSpanX / 400f)) : 4;
+            int divY = (absSpanY > 0) ? Math.max(1, Math.round(absSpanY / 300f)) : 4;
+            out.add(new EvdevMouseSpec(path, safeName, true, divX, divY));
+        } else {
+            out.add(new EvdevMouseSpec(path, safeName));
+        }
     }
 
     private static boolean containsHexToken(String line, String hex) {

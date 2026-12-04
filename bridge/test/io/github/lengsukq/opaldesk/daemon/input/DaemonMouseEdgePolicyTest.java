@@ -134,6 +134,110 @@ public class DaemonMouseEdgePolicyTest {
     }
 
     @Test
+    public void discoversHardwareTouchpadsAndExcludesDirectTouchscreens() {
+        String dump = ""
+                + "add device 1: /dev/input/event9\n"
+                + "  name:     \"Xiaomi Touch\"\n"
+                + "  events:\n"
+                + "    KEY (0001): 0110  0145  0148  014a  014d  014e  014f\n"
+                + "    ABS (0003): 0000  : value 2552, min 0, max 3199, fuzz 0, flat 0, resolution 34\n"
+                + "                0001  : value 1282, min 0, max 2135, fuzz 0, flat 0, resolution 51\n"
+                + "                0035  : value 0, min 0, max 3199, fuzz 0, flat 0, resolution 34\n"
+                + "                0036  : value 0, min 0, max 2135, fuzz 0, flat 0, resolution 51\n"
+                + "                0039  : value 0, min 0, max 65535, fuzz 0, flat 0, resolution 0\n"
+                + "  input props:\n"
+                + "    INPUT_PROP_POINTER\n"
+                + "add device 2: /dev/input/event11\n"
+                + "  name:     \"NVTCapacitiveTouchScreen\"\n"
+                + "  events:\n"
+                + "    KEY (0001): 0145  014a\n"
+                + "    ABS (0003): 0035  : value 0, min 0, max 213599, fuzz 0, flat 0, resolution 0\n"
+                + "                0036  : value 0, min 0, max 319999, fuzz 0, flat 0, resolution 0\n"
+                + "  input props:\n"
+                + "    INPUT_PROP_DIRECT\n"
+                + "add device 3: /dev/input/event18\n"
+                + "  bus:      0005\n"
+                + "  name:     \"Apple Magic Trackpad\"\n"
+                + "  events:\n"
+                + "    KEY (0001): 0110  0145  014a\n"
+                + "    ABS (0003): 0035  : value 0, min -2000, max 2000, fuzz 0, flat 0, resolution 40\n"
+                + "                0036  : value 0, min -1500, max 1500, fuzz 0, flat 0, resolution 40\n"
+                + "  input props:\n"
+                + "    INPUT_PROP_POINTER\n";
+
+        List<DaemonMouseEdgePolicy.EvdevMouseSpec> devs = DaemonMouseEdgePolicy.parsePhysicalMouseDevicesFromDump(
+                dump, path -> {
+                    if ("/dev/input/event9".equals(path)) {
+                        return new DaemonMouseEdgePolicy.SysfsInfo(
+                                "0006", "", "/sys/devices/0006:15D9:00A1.0003/input/input9");
+                    }
+                    if ("/dev/input/event18".equals(path)) {
+                        return new DaemonMouseEdgePolicy.SysfsInfo(
+                                "0005", "aa:bb:cc:dd:ee:ff",
+                                "/sys/devices/virtual/misc/uhid/0005:05AC:0265.0001/input/input20/event18");
+                    }
+                    return DaemonMouseEdgePolicy.SysfsInfo.EMPTY;
+                });
+        assertEquals(2, devs.size());
+        assertEquals("/dev/input/event9", devs.get(0).path);
+        assertTrue(devs.get(0).isTouchpad);
+        assertEquals(8, devs.get(0).absDivX);
+        assertEquals(7, devs.get(0).absDivY);
+        assertEquals("/dev/input/event18", devs.get(1).path);
+        assertTrue(devs.get(1).isTouchpad);
+    }
+
+    @Test
+    public void touchpadPacketParserEmitsRelativeDeltasResetsOnLiftAndSuppressesMultiFinger() {
+        DaemonMouseEdgePolicy.EvdevMousePacketParser parser =
+                new DaemonMouseEdgePolicy.EvdevMousePacketParser(true, 8, 8);
+
+        // 1. Initial finger touch-down establishes baseline without emitting a bogus jump
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_SLOT, 0);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_TRACKING_ID, 42);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_POSITION_X, 1000);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_POSITION_Y, 500);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_KEY, DaemonMouseEdgePolicy.BTN_TOUCH, 1);
+        assertNull(parser.feedEvent(DaemonMouseEdgePolicy.EV_SYN, DaemonMouseEdgePolicy.SYN_REPORT, 0));
+
+        // 2. Single-finger slide right by +80 units (+10 counts) and down by +16 (+2 counts)
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_POSITION_X, 1080);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_POSITION_Y, 516);
+        DaemonMouseEdgePolicy.EvdevFrame moveFrame = parser.feedEvent(
+                DaemonMouseEdgePolicy.EV_SYN, DaemonMouseEdgePolicy.SYN_REPORT, 0);
+        assertNotNull(moveFrame);
+        assertEquals(10, moveFrame.dx);
+        assertEquals(2, moveFrame.dy);
+        assertEquals(0, moveFrame.pressedButtonMask);
+
+        // 3. Two-finger gesture (scroll) must suppress edge-crossing deltas
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_KEY, DaemonMouseEdgePolicy.BTN_TOOL_DOUBLETAP, 1);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_POSITION_X, 1300);
+        assertNull(parser.feedEvent(DaemonMouseEdgePolicy.EV_SYN, DaemonMouseEdgePolicy.SYN_REPORT, 0));
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_KEY, DaemonMouseEdgePolicy.BTN_TOOL_DOUBLETAP, 0);
+
+        // 4. Finger lift and re-touch far away must NOT emit a huge jump
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_TRACKING_ID, -1);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_KEY, DaemonMouseEdgePolicy.BTN_TOUCH, 0);
+        assertNull(parser.feedEvent(DaemonMouseEdgePolicy.EV_SYN, DaemonMouseEdgePolicy.SYN_REPORT, 0));
+
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_TRACKING_ID, 43);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_POSITION_X, 200);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_POSITION_Y, 200);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_KEY, DaemonMouseEdgePolicy.BTN_TOUCH, 1);
+        assertNull(parser.feedEvent(DaemonMouseEdgePolicy.EV_SYN, DaemonMouseEdgePolicy.SYN_REPORT, 0));
+
+        // 5. Clickpad drag sets pressedButtonMask != 0
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_KEY, DaemonMouseEdgePolicy.BTN_MOUSE_FIRST, 1);
+        parser.feedEvent(DaemonMouseEdgePolicy.EV_ABS, DaemonMouseEdgePolicy.ABS_MT_POSITION_X, 240);
+        DaemonMouseEdgePolicy.EvdevFrame dragFrame = parser.feedEvent(
+                DaemonMouseEdgePolicy.EV_SYN, DaemonMouseEdgePolicy.SYN_REPORT, 0);
+        assertNotNull(dragFrame);
+        assertEquals(5, dragFrame.dx);
+        assertEquals(1, dragFrame.pressedButtonMask);
+    }
+
+    @Test
     public void parses64BitEvdevMouseEventsAndTracksButtonState() {
         DaemonMouseEdgePolicy.EvdevMousePacketParser parser = new DaemonMouseEdgePolicy.EvdevMousePacketParser();
         byte[] pkt = new byte[DaemonMouseEdgePolicy.INPUT_EVENT_SIZE_64 * 4];

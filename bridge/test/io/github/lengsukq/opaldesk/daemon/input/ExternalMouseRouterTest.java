@@ -653,6 +653,34 @@ public class ExternalMouseRouterTest {
                 false, true));
         assertTrue(MouseRoutingPolicy.isPhysicalMouse(
                 "BT5.0 Mouse", MouseRoutingPolicy.SOURCE_MOUSE, false, true));
+        // Built-in / Pogo-Pin tablet keyboard touchpads (isExternal=false, SOURCE_MOUSE|SOURCE_TOUCHPAD)
+        // must qualify for external display routing while touchscreens and virtual devices stay excluded
+        assertTrue(MouseRoutingPolicy.isPhysicalMouse(
+                "Xiaomi Touch",
+                MouseRoutingPolicy.SOURCE_MOUSE | MouseRoutingPolicy.SOURCE_TOUCHPAD,
+                false,
+                false));
+        assertTrue(MouseRoutingPolicy.isDedicatedPhysicalMouse(
+                "Xiaomi Touch",
+                MouseRoutingPolicy.SOURCE_MOUSE | MouseRoutingPolicy.SOURCE_TOUCHPAD,
+                0,
+                false,
+                false));
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse(
+                "NVTCapacitiveTouchScreen",
+                MouseRoutingPolicy.SOURCE_TOUCHSCREEN,
+                false,
+                false));
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse(
+                "Touchscreen With Mouse Flag",
+                MouseRoutingPolicy.SOURCE_MOUSE | MouseRoutingPolicy.SOURCE_TOUCHPAD | MouseRoutingPolicy.SOURCE_TOUCHSCREEN,
+                false,
+                false));
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse(
+                "Virtual Touchpad",
+                MouseRoutingPolicy.SOURCE_MOUSE | MouseRoutingPolicy.SOURCE_TOUCHPAD,
+                true,
+                false));
 
         // Repeated MOUSE_TARGET_PIN_LOCAL_DISPLAY0 (e.g. DesktopActivity onStart + onResume) must not churn
         File tmpDir = java.nio.file.Files.createTempDirectory("opal_mouse_pin_test").toFile();

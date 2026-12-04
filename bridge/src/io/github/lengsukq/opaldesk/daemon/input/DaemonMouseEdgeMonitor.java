@@ -277,7 +277,8 @@ final class DaemonMouseEdgeMonitor {
     }
 
     private void readLoop(int gen, DaemonMouseEdgePolicy.EvdevMouseSpec spec, FileInputStream fis) {
-        DaemonMouseEdgePolicy.EvdevMousePacketParser parser = new DaemonMouseEdgePolicy.EvdevMousePacketParser();
+        DaemonMouseEdgePolicy.EvdevMousePacketParser parser = new DaemonMouseEdgePolicy.EvdevMousePacketParser(
+                spec.isTouchpad, spec.absDivX, spec.absDivY);
         byte[] buf = new byte[DaemonMouseEdgePolicy.INPUT_EVENT_SIZE_64 * 16];
         try {
             while (!shutdown && enabled.get() && generation == gen) {
