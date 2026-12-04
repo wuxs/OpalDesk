@@ -560,7 +560,11 @@ class ExternalDesktopActivity : ComponentActivity() {
                     )
                     val baseDensity = LocalDensity.current
                     val effDensity = Density(
-                        density = (baseDensity.density * uiScale).coerceIn(0.85f, 3.5f),
+                        density = ExternalDisplayPolicy.resolveExternalDesktopDensity(
+                            baseDensity = baseDensity.density,
+                            uiScale = uiScale,
+                            isRemoteCastDisplay = curExtSession.isRemoteCastDisplay,
+                        ),
                         fontScale = baseDensity.fontScale,
                     )
                     val directCursor = if (dispatcher.showVirtualCursorState.value) {

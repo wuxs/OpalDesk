@@ -630,8 +630,8 @@ internal fun DexDisplayCastSettingsSection(bridge: BridgeClient, isZh: Boolean) 
             OpalStatusBadge(label = "${(externalUiScale * 100f).roundToInt()}%", color = OpalPalette.AccentCyan)
         }
         OpalGlassSlider(
-            value = externalUiScale.coerceIn(0.85f, 1.50f),
-            valueRange = 0.85f..1.50f,
+            value = externalUiScale.coerceIn(0.85f, 2.0f),
+            valueRange = 0.85f..2.0f,
             onValueChange = { AppPrefs.setExternalUiScale(ctx, it) },
             modifier = Modifier.fillMaxWidth(),
         )

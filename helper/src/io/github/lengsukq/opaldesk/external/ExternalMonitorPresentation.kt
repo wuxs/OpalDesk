@@ -241,7 +241,11 @@ class ExternalMonitorPresentation(
                     }
                     val baseDensity = LocalDensity.current
                     val effDensity = Density(
-                        density = (baseDensity.density * uiScale).coerceIn(0.85f, 3.5f),
+                        density = ExternalDisplayPolicy.resolveExternalDesktopDensity(
+                            baseDensity = baseDensity.density,
+                            uiScale = uiScale,
+                            isRemoteCastDisplay = false,
+                        ),
                         fontScale = baseDensity.fontScale,
                     )
                     CompositionLocalProvider(LocalDensity provides effDensity) {
