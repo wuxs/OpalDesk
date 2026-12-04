@@ -249,4 +249,7 @@ object SystemTopologySync {
         if (union.isEmpty) return null
         return SystemTopologyPreview(union, tiles)
     }
+
+    /** Non-Activity hosts (such as `ExternalMonitorPresentation`) require `FLAG_ACTIVITY_NEW_TASK`. */
+    fun needsNewTaskFlagForContext(isActivityContext: Boolean): Boolean = !isActivityContext
 }

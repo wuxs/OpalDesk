@@ -1,8 +1,6 @@
 package io.github.lengsukq.opaldesk.settings
 
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,7 +30,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.findViewTreeLifecycleOwner
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -408,21 +410,26 @@ private fun systemTopologyStatusText(isZh: Boolean, snapshot: SystemTopologySnap
 @Composable
 private fun SystemTopologySection(isZh: Boolean) {
     val ctx = LocalContext.current
+    val view = LocalView.current
     var snapshot by remember(ctx) { mutableStateOf(SystemDisplayTopology.read(ctx)) }
 
     DisposableEffect(ctx) {
         val handle = SystemDisplayTopology.observe(ctx) { next -> snapshot = next }
         onDispose { runCatching { handle?.close() } }
     }
-    val preview = remember(snapshot) { SystemTopologySync.preview(snapshot) }
-
-    // Refresh whenever the user returns from the settings page. This must not depend on the topology
-    // listener: an OEM may refuse the registration, and that page is where the arrangement changes.
-    val settingsLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult(),
-    ) {
-        snapshot = SystemDisplayTopology.read(ctx)
+    // Refresh whenever the host resumes (e.g., returning from the system display settings page)
+    // without requiring LocalActivityResultRegistryOwner, which ExternalMonitorPresentation lacks.
+    val lifecycleOwner = view.findViewTreeLifecycleOwner()
+    DisposableEffect(lifecycleOwner, ctx) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                snapshot = SystemDisplayTopology.read(ctx)
+            }
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
     }
+    val preview = remember(snapshot) { SystemTopologySync.preview(snapshot) }
     val noSettingsPage = if (isZh) "未找到系统显示设置页面" else "No system display settings page"
 
     Row(
@@ -461,11 +468,9 @@ private fun SystemTopologySection(isZh: Boolean) {
         filled = false,
         accent = OpalPalette.AccentEmerald,
         onClick = {
-            // Launch the documented page directly: a package-visibility-limited resolveActivity would
-            // report a false negative and suppress a settings page that actually works.
-            val launched = SystemDisplayTopology.openDisplaySettings { intent ->
-                settingsLauncher.launch(intent)
-            }
+            // Launch directly with Context-aware NEW_TASK handling so it works from both Activity
+            // hosts and ExternalMonitorPresentation on external displays.
+            val launched = SystemDisplayTopology.openDisplaySettings(ctx)
             if (!launched) {
                 Toast.makeText(ctx, noSettingsPage, Toast.LENGTH_SHORT).show()
             }

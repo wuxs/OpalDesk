@@ -1,6 +1,8 @@
 package io.github.lengsukq.opaldesk.external
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.RectF
 import android.hardware.display.DisplayManager
@@ -90,6 +92,30 @@ internal object SystemDisplayTopology {
             if (launched) return true
         }
         return false
+    }
+
+    /**
+     * Context-aware settings launcher safe for both `Activity` hosts and non-Activity hosts such as
+     * `ExternalMonitorPresentation` (whose context wraps a `DisplayContext` without an
+     * `ActivityResultRegistryOwner`, and therefore requires `FLAG_ACTIVITY_NEW_TASK`).
+     */
+    fun openDisplaySettings(ctx: Context): Boolean {
+        val needsNewTask = SystemTopologySync.needsNewTaskFlagForContext(isActivityContext(ctx))
+        return openDisplaySettings { intent ->
+            if (needsNewTask) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(intent)
+        }
+    }
+
+    private fun isActivityContext(ctx: Context): Boolean {
+        var current: Context? = ctx
+        while (current is ContextWrapper) {
+            if (current is Activity) return true
+            current = current.baseContext
+        }
+        return current is Activity
     }
 
     /** Public topology API requires Android 16 QPR2 (full SDK 36.1); see the class doc. */

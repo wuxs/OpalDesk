@@ -240,4 +240,10 @@ class SystemTopologySyncTest {
         )
         assertNull(SystemTopologySync.extentsDp(SystemTopologySync.available(emptyMap())))
     }
+
+    @Test
+    fun nonActivityPresentationContextRequiresNewTaskFlagForSettingsLaunch() {
+        assertTrue(SystemTopologySync.needsNewTaskFlagForContext(isActivityContext = false))
+        assertFalse(SystemTopologySync.needsNewTaskFlagForContext(isActivityContext = true))
+    }
 }
