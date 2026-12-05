@@ -17,6 +17,7 @@ import android.view.MotionEvent;
 
 import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil;
 import io.github.lengsukq.opaldesk.daemon.input.ImmsDumpInspector;
+import io.github.lengsukq.opaldesk.daemon.input.InputDumpInspector;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
 
 import java.io.File;
@@ -66,6 +67,9 @@ public final class AndroidServices {
     public final Method setForcedDisplaySizeMethod;
     public final Method clearForcedDisplaySizeMethod;
     public final Method setForcedDisplayScalingModeMethod;
+    public final Method setForcedDisplayDensityForUserMethod;
+    private final Method getCursorPositionInLogicalDisplayMethod;
+    private volatile boolean cursorPositionBinderBlocked = false;
 
     private final AndroidDisplayPowerHelper displayPowerHelper;
     private final AndroidImePolicyHelper imePolicyHelper;
@@ -130,6 +134,10 @@ public final class AndroidServices {
                 ? findMethodOrNull(iWindowManager.getClass(), "clearForcedDisplaySize", int.class) : null;
         this.setForcedDisplayScalingModeMethod = (iWindowManager != null)
                 ? findMethodOrNull(iWindowManager.getClass(), "setForcedDisplayScalingMode", int.class, int.class) : null;
+        this.setForcedDisplayDensityForUserMethod = (iWindowManager != null)
+                ? findMethodOrNull(iWindowManager.getClass(), "setForcedDisplayDensityForUser", int.class, int.class, int.class) : null;
+        this.getCursorPositionInLogicalDisplayMethod = (iInputManager != null)
+                ? findMethodOrNull(iInputManager.getClass(), "getCursorPositionInLogicalDisplay", int.class) : null;
 
         this.displayPowerHelper = new AndroidDisplayPowerHelper(this);
         this.imePolicyHelper = new AndroidImePolicyHelper(this);
@@ -248,6 +256,15 @@ public final class AndroidServices {
     public boolean setForcedExternalDisplaySize(int displayId, int width, int height) { return displayPowerHelper.setForcedExternalDisplaySize(displayId, width, height); }
     public boolean clearForcedExternalDisplaySize(int displayId) { return displayPowerHelper.clearForcedExternalDisplaySize(displayId); }
     public void clearAllForcedExternalDisplaySizes() { displayPowerHelper.clearAllForcedExternalDisplaySizes(); }
+    public int enableDisabledConnectedExternalDisplays() { return displayPowerHelper.enableDisabledConnectedExternalDisplays(); }
+
+    public boolean ensureExternalDisplaySystemDensity160(int displayId) {
+        return displayPowerHelper.ensureExternalDisplaySystemDensity160(displayId);
+    }
+
+    public int ensureAllExternalDisplaysSystemDensity160() {
+        return displayPowerHelper.ensureAllExternalDisplaysSystemDensity160();
+    }
 
     public void configureCrashRecoveryBackups(File audioBackupFile, File extDisplayBackupFile) {
         configureCrashRecoveryBackups(audioBackupFile, extDisplayBackupFile, null);
@@ -341,6 +358,29 @@ public final class AndroidServices {
         return AndroidActivityLauncher.callContentProviderExternal(authority, userId, method, arg, extras);
     }
 
+    /**
+     * Queries a read-only shortcut catalog exposed by an installed app's ContentProvider under
+     * {@code com.android.shell (uid=2000)}, bypassing OEM third-party AutoStart/ChainStart blocks
+     * when the target app process is currently stopped.
+     */
+    public String queryAppShortcutsJson(String authority) {
+        if (!TaskLaunchPolicy.isSafeProviderAuthority(authority)) return "";
+        Bundle res = callContentProviderExternal(authority.trim(), 0, "listShortcuts", null, null);
+        if (res == null) return "";
+        String json = res.getString("shortcutsJson");
+        return (json != null) ? json : "";
+    }
+
+    public byte[] queryAppShortcutIconPng(String authority, String shortcutId) {
+        if (!TaskLaunchPolicy.isSafeProviderAuthority(authority) || shortcutId == null || shortcutId.trim().isEmpty()) {
+            return new byte[0];
+        }
+        Bundle res = callContentProviderExternal(authority.trim(), 0, "getShortcutIcon", shortcutId.trim(), null);
+        if (res == null) return new byte[0];
+        byte[] bytes = res.getByteArray("iconPng");
+        return (bytes != null) ? bytes : new byte[0];
+    }
+
     public static void setActionButton(MotionEvent ev, int actionButton) {
         if (ev == null || actionButton == 0) return;
         if (!sSetActionButtonChecked) {
@@ -415,6 +455,25 @@ public final class AndroidServices {
         return new int[]{w, h, dpi, rotation};
     }
 
+    @SuppressWarnings("deprecation")
+    public int[] getDisplayLogicalExtent(int displayId) {
+        if (displayId < 0 || displayManager == null) return null;
+        try {
+            Display disp = displayManager.getDisplay(displayId);
+            if (disp == null) return null;
+            android.graphics.Point pt = new android.graphics.Point();
+            disp.getRealSize(pt);
+            if (pt.x <= 0 || pt.y <= 0) {
+                disp.getSize(pt);
+            }
+            if (pt.x > 0 && pt.y > 0) {
+                return new int[]{pt.x, pt.y};
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return null;
+    }
+
     public String getDisplayUniqueId(int displayId) {
         if (displayId < 0 || displayManager == null) return null;
         try {
@@ -470,6 +529,43 @@ public final class AndroidServices {
     public boolean setShowImeWithHardKeyboard(int value) { return AndroidClipboardAndImeHelper.setShowImeWithHardKeyboard(context, value); }
     public static ImmsDumpInspector.Snapshot inspectInputMethodService(int targetDisplayId) {
         return AndroidClipboardAndImeHelper.inspectInputMethodService(targetDisplayId);
+    }
+
+    public boolean hasDirectCursorPositionApi() {
+        return iInputManager != null
+                && getCursorPositionInLogicalDisplayMethod != null
+                && !cursorPositionBinderBlocked;
+    }
+
+    /**
+     * Reads the live mouse cursor coordinates on {@code displayId} directly over Binder via AOSP's
+     * {@code IInputManager.getCursorPositionInLogicalDisplay(int)} (~30us on Android 16/17).
+     * Returns {@code null} when unavailable on older Android releases or when no cursor exists on
+     * {@code displayId}.
+     */
+    public InputDumpInspector.PointerPosition getDirectCursorPosition(int displayId) {
+        if (displayId < 0 || !hasDirectCursorPositionApi()) return null;
+        try {
+            Object res = getCursorPositionInLogicalDisplayMethod.invoke(iInputManager, displayId);
+            if (res instanceof android.graphics.PointF) {
+                android.graphics.PointF pt = (android.graphics.PointF) res;
+                if (Float.isFinite(pt.x) && Float.isFinite(pt.y)) {
+                    return new InputDumpInspector.PointerPosition(displayId, pt.x, pt.y, 0, 0);
+                }
+            }
+        } catch (InvocationTargetException e) {
+            Throwable root = (e.getCause() != null) ? e.getCause() : e;
+            if (root instanceof SecurityException) {
+                cursorPositionBinderBlocked = true;
+                System.err.println("OPALDESK_CURSOR_POS_API_DENIED: " + root.getMessage());
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        return null;
+    }
+
+    public InputDumpInspector.Snapshot inspectInputPointerState() {
+        return AndroidInputDumpHelper.inspectInputPointerState();
     }
 
     public boolean hasSystemInputInjector() {

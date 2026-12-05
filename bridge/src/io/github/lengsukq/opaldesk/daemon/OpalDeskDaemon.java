@@ -101,6 +101,7 @@ public final class OpalDeskDaemon implements Runnable {
         }
         TaskApiAdapter taskApi = new TaskApiAdapter(services.iActivityTaskManager);
         this.displayDriver = new AndroidDisplayDriver(services, taskApi, config.getCompatBackupFile());
+        this.displayDriver.setExcludeAppsFromRecents(config.isExcludeExternalAppsFromRecents());
         this.inputRouter = new PerDisplayInputRouter(services, config);
         this.mouseRouter = new ExternalMouseRouter(services, config, mainHandler);
         this.inputRouter.setHostMouseAnchoredProvider(this.mouseRouter::isHostMouseDisplayAnchored);
@@ -377,6 +378,11 @@ public final class OpalDeskDaemon implements Runnable {
             services.recoverHostBlackoutFromPreviousCrash();
             services.recoverHostAudioRouteFromPreviousCrash();
             services.recoverExternalDisplayOverridesFromPreviousCrash();
+            bgExec.execute(() -> {
+                if (!config.shuttingDown) {
+                    services.ensureAllExternalDisplaysSystemDensity160();
+                }
+            });
             services.observeHostAudioDevices(mainHandler, () -> {
                 if (!config.shuttingDown) bgExec.execute(() -> {
                     if (!config.shuttingDown && config.isForcePhoneSpeaker() && config.isPreferLocalAudio()

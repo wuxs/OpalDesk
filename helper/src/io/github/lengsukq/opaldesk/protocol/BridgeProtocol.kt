@@ -106,6 +106,10 @@ object BridgeProtocol {
         const val INPUT_BINDING_CAPTURE = 57
         const val SET_FORCE_PHONE_SPEAKER = 58
         const val SET_WIRED_DISPLAY_ROTATION = 59
+        const val SET_MOUSE_AUTO_EDGE_CONFIG = 60
+        const val ENABLE_CONNECTED_EXTERNAL_DISPLAYS = 61
+        const val SET_EXCLUDE_FROM_RECENTS = 62
+        const val QUERY_APP_SHORTCUTS = 63
         const val SHUTDOWN = 99
     }
 
@@ -188,6 +192,14 @@ object BridgeProtocol {
         const val PIN_LOCAL_DISPLAY0 = 2
         const val UNPIN_LOCAL_DISPLAY0 = 3
         const val RELEASE_EXTERNAL = 4
+    }
+
+    object MouseEntryEdge {
+        const val NONE = 0
+        const val LEFT = 1
+        const val TOP = 2
+        const val RIGHT = 3
+        const val BOTTOM = 4
     }
 
     object Profile {

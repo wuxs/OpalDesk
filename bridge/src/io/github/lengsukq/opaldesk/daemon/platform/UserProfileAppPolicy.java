@@ -219,6 +219,34 @@ public final class UserProfileAppPolicy {
         return (userId > PRIMARY_USER_ID) ? (safePkg + "#u" + userId) : safePkg;
     }
 
+    /** Sanitizes an optional multi-instance window key (e.g. web-app shortcut ID). */
+    public static String sanitizeInstanceKey(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(Math.min(trimmed.length(), 96));
+        for (int i = 0; i < trimmed.length() && sb.length() < 96; i++) {
+            char c = trimmed.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '-' || c == '_' || c == '.') {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Formats the canonical app/instance identity key.
+     * Normal single-instance apps ({@code instanceKey == ""}) keep exact {@link #formatAppKey}
+     * output; multi-instance entries append {@code "#i" + sanitizedInstanceKey}.
+     */
+    public static String formatInstanceAppKey(String pkg, int userId, String instanceKey) {
+        String base = formatAppKey(pkg, userId);
+        if (base.isEmpty()) return "";
+        String safeInst = sanitizeInstanceKey(instanceKey);
+        return safeInst.isEmpty() ? base : (base + "#i" + safeInst);
+    }
+
     /**
      * Computes Android's multi-user Linux UID ({@code userId * 100000 + appId}) from a primary/base UID.
      * Returns {@code -1} if {@code baseUid < 0}.

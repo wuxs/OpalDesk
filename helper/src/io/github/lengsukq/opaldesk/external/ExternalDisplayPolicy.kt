@@ -754,4 +754,28 @@ object ExternalDisplayPolicy {
         if (displayName.orEmpty().startsWith("OpalDesk-")) return true
         return remote.hasActiveDesktopCast && remote.desktopDisplayId == displayId
     }
+
+    /**
+     * Resolves the Compose desktop density for an external display.
+     *
+     * Physical external monitors (1080p / 2K / 4K) often report unreliable EDID physical sizes
+     * (e.g., 100 dpi / `0.625f`, crushing Chinese UI text into 9px glyphs and clamping the UI
+     * scale slider to `0.85f`). Anchoring physical external displays to a `1.0f` (`160 dpi`,
+     * `1dp = 1 physical pixel`) baseline makes `100%` strict 1:1 logical density across 1080p, 2K,
+     * and 4K displays while letting `uiScale` scale predictably (`125% = 200dpi`, `150% = 240dpi`,
+     * `200% = 320dpi`). Remote/wireless cast virtual displays keep their stream's own base density.
+     */
+    fun resolveExternalDesktopDensity(
+        baseDensity: Float,
+        uiScale: Float,
+        isRemoteCastDisplay: Boolean = false,
+    ): Float {
+        val safeBase = if (isRemoteCastDisplay) {
+            if (baseDensity.isFinite() && baseDensity > 0f) baseDensity else 1.0f
+        } else {
+            1.0f
+        }
+        val safeScale = if (uiScale.isFinite() && uiScale > 0f) uiScale else 1.0f
+        return (safeBase * safeScale).coerceIn(0.85f, 3.5f)
+    }
 }

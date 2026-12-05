@@ -96,6 +96,7 @@
         <activity
             android:name=".ExternalDesktopActivity"
             android:exported="true"
+            android:excludeFromRecents="true"
             android:label="@string/activity_external_desktop_label"
             android:launchMode="singleInstance"
             android:taskAffinity="io.github.lengsukq.opaldesk.external"

@@ -340,7 +340,14 @@ internal fun BoxScope.WorkspaceWindowLayer(
                 AppPrefs.recordAppLaunch(ctx, entry.appKey)
                 scope.launch(Dispatchers.IO) {
                     BridgeClient.openWindow(
-                        entry.pkg, entry.activityClass, BridgeProtocol.Profile.AUTO, userId = entry.userId,
+                        pkg = entry.pkg,
+                        activityClass = entry.activityClass,
+                        profileCode = BridgeProtocol.Profile.AUTO,
+                        userId = entry.userId,
+                        instanceKey = entry.instanceKey,
+                        intentAction = entry.intentAction,
+                        intentDataUri = entry.intentDataUri,
+                        customTitle = if (entry.isShortcutInstance) entry.label else "",
                     )
                 }
             },
@@ -683,9 +690,9 @@ internal fun BoxScope.WorkspaceWindowLayer(
                     }
                 }
             },
-            onLaunchOrToggleApp = { pkg, cls, userId ->
+            onLaunchOrToggleApp = { pkg, cls, userId, instanceKey ->
                 ui.dexSettingsFocused = false
-                launchOrToggleDockAppAction(ctx, scope, ui, scene, pkg, cls, userId)
+                launchOrToggleDockAppAction(ctx, scope, ui, scene, pkg, cls, userId, instanceKey)
             },
             onContextApp = { appKey, win, rootPos ->
                 ui.dismissAllPopovers()

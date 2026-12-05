@@ -96,6 +96,35 @@ public class CompositorEngineTest {
             this.events = sharedEvents;
         }
 
+        final Map<Integer, Integer> taskDisplayOverride = new HashMap<>();
+        final List<String> launchedUris = new ArrayList<>();
+
+        @Override
+        public int launchOrMoveFullscreenApp(
+                String pkg, String cls, int userId, int displayId, int existingTaskId,
+                String intentAction, String intentDataUri) {
+            if (intentDataUri != null && !intentDataUri.isEmpty()) {
+                launchedUris.add(intentAction + "|" + intentDataUri + "@d" + displayId);
+            }
+            return launchOrMoveFullscreenApp(pkg, cls, displayId, existingTaskId);
+        }
+
+        @Override
+        public int relaunchFreshFullscreenApp(
+                String pkg, String cls, int userId, int displayId,
+                String intentAction, String intentDataUri) {
+            if (intentDataUri != null && !intentDataUri.isEmpty()) {
+                launchedUris.add("relaunch:" + intentAction + "|" + intentDataUri + "@d" + displayId);
+            }
+            return launchOrMoveFullscreenApp(pkg, cls, displayId, -1);
+        }
+
+        @Override
+        public int inspectTaskDisplayId(int taskId) {
+            Integer disp = taskDisplayOverride.get(taskId);
+            return disp != null ? disp : -1;
+        }
+
         @Override
         public String resolveAppLabel(String pkg) {
             return "Label:" + pkg;
@@ -940,5 +969,101 @@ public class CompositorEngineTest {
         }
         resizer.join(3000L);
         assertTrue(resizeResult.get());
+    }
+
+    @Test
+    public void testExcludeExternalAppsFromRecentsPersistenceAndHostMigrationDetach() throws Exception {
+        File confF = new File(tmpDir.getRoot(), "recents_main.conf");
+        File profF = new File(tmpDir.getRoot(), "recents_prof.conf");
+        DaemonConfig cfg = new DaemonConfig(confF, profF);
+        assertFalse(cfg.isExcludeExternalAppsFromRecents());
+        cfg.setExcludeExternalAppsFromRecents(true);
+
+        DaemonConfig reloaded = new DaemonConfig(confF, profF);
+        reloaded.loadAll();
+        assertTrue(reloaded.isExcludeExternalAppsFromRecents());
+
+        RecordingDriver driver = new RecordingDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 4, false);
+        FakeRuntime runtime = new FakeRuntime();
+        CompositorEngine engine = new CompositorEngine(reloaded, pool, runtime, null);
+
+        int w1 = engine.openOrFocusWindow("com.kasm.shell", "", BridgeProtocol.PROFILE_DESKTOP, 0, 0, 0, 0);
+        int d1 = engine.attachWindowSurface(w1, new Object(), 1200, 800, 160, 60f);
+        WindowSession ws = engine.getWindowSnapshot(w1);
+        int tid = ws.taskId;
+        long now = System.currentTimeMillis();
+        ws.lastLaunchAtMs = now - 10_000L;
+        ws.lastActiveAtMs = now - 5_000L;
+
+        // Simulate user switching this app back to Display 0 (tablet) from Recents/Launcher:
+        // task disappears from VirtualDisplay d1, is NOT running in bg on d1, and now lives on Display 0.
+        runtime.visibleTaskByDisplay.remove(d1);
+        runtime.topTaskByDisplay.remove(d1);
+        runtime.runningBgTasks.remove(tid);
+        runtime.taskDisplayOverride.put(tid, 0);
+
+        engine.reconcileWithSystemTasks(now);
+
+        assertNull("OpalDesk window should detach cleanly when task moves to host Display 0",
+                engine.getWindowSnapshot(w1));
+        assertFalse("Must NOT call removeTask on a task that moved to host Display 0",
+                runtime.removedTasks.contains(tid));
+        assertFalse("Must NOT forceStopPackage when task moved to host Display 0",
+                runtime.forceStoppedPackages.contains("com.kasm.shell"));
+        assertTrue("Task must remain alive on host Display 0", runtime.aliveTasks.contains(tid));
+    }
+
+    @Test
+    public void testMultiInstanceShortcutWindowsOpenIndependentlyWithoutSiblingForceStop() throws Exception {
+        File confF = new File(tmpDir.getRoot(), "multi_inst_main.conf");
+        File profF = new File(tmpDir.getRoot(), "multi_inst_prof.conf");
+        DaemonConfig cfg = new DaemonConfig(confF, profF);
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_AUTO, 6, 1920, 1080, 160);
+
+        RecordingDriver driver = new RecordingDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 6, false);
+        FakeRuntime runtime = new FakeRuntime();
+        CompositorEngine engine = new CompositorEngine(cfg, pool, runtime, null);
+
+        int wMgr = engine.openOrFocusWindow("com.kasm.shell", "com.kasm.shell.ManagerActivity",
+                0, BridgeProtocol.PROFILE_DESKTOP, 0, 0, 0, 0);
+        int wVscode = engine.openOrFocusWindow("com.kasm.shell", "com.kasm.shell.WebEntryActivity",
+                0, BridgeProtocol.PROFILE_DESKTOP, 0, 0, 0, 0,
+                "app-vscode", "com.kasm.shell.OPEN_APP", "kasmweb://app/vscode", "VS Code");
+        int wPaseo = engine.openOrFocusWindow("com.kasm.shell", "com.kasm.shell.WebEntryActivity",
+                0, BridgeProtocol.PROFILE_DESKTOP, 0, 0, 0, 0,
+                "app-paseo", "com.kasm.shell.OPEN_APP", "kasmweb://app/paseo", "Paseo");
+
+        assertTrue(wMgr != wVscode && wVscode != wPaseo && wMgr != wPaseo);
+        assertEquals(3, engine.getWindowCount());
+
+        // Re-opening vscode focuses existing vscode window rather than creating a 4th window
+        assertEquals(wVscode, engine.openOrFocusWindow("com.kasm.shell", "com.kasm.shell.WebEntryActivity",
+                0, BridgeProtocol.PROFILE_DESKTOP, 0, 0, 0, 0,
+                "app-vscode", "com.kasm.shell.OPEN_APP", "kasmweb://app/vscode", "VS Code"));
+
+        int dVscode = engine.attachWindowSurface(wVscode, new Object(), 1000, 700, 160, 60f);
+        int dPaseo = engine.attachWindowSurface(wPaseo, new Object(), 1000, 700, 160, 60f);
+        assertTrue(dVscode > 0 && dPaseo > 0 && dVscode != dPaseo);
+        assertEquals("VS Code", engine.getWindowSnapshot(wVscode).title);
+        assertEquals("com.kasm.shell#iapp-vscode", engine.getWindowSnapshot(wVscode).appKey());
+        assertEquals("com.kasm.shell#iapp-paseo", engine.getWindowSnapshot(wPaseo).appKey());
+        assertTrue(runtime.launchedUris.contains("com.kasm.shell.OPEN_APP|kasmweb://app/vscode@d" + dVscode));
+        assertTrue(runtime.launchedUris.contains("com.kasm.shell.OPEN_APP|kasmweb://app/paseo@d" + dPaseo));
+
+        String sceneJson = engine.toSceneJson();
+        assertTrue(sceneJson.contains("\"instanceKey\":\"app-vscode\""));
+        assertTrue(sceneJson.contains("\"intentDataUri\":\"kasmweb://app/paseo\""));
+
+        // Reloading one multi-instance window must NOT force-stop the shared package
+        assertTrue(engine.performWindowAction(wVscode, BridgeProtocol.WIN_ACTION_RELOAD_APP, null));
+        assertTrue(runtime.forceStoppedPackages.isEmpty());
+        assertTrue(runtime.launchedUris.contains("relaunch:com.kasm.shell.OPEN_APP|kasmweb://app/vscode@d" + dVscode));
+
+        // Closing one multi-instance window must NOT force-stop or close its sibling
+        assertTrue(engine.performWindowAction(wVscode, BridgeProtocol.WIN_ACTION_CLOSE, null));
+        assertTrue(runtime.forceStoppedPackages.isEmpty());
+        assertNotNull(engine.getWindowSnapshot(wPaseo));
     }
 }

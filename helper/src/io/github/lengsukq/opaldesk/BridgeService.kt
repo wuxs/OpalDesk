@@ -435,6 +435,9 @@ class BridgeService : Service() {
     }
 
     @Volatile
+    private var lastAutoEnableExternalAttemptMs = 0L
+
+    @Volatile
     private var foregroundPromoted = false
 
     internal fun refreshActiveSessionFromHost() {
@@ -473,6 +476,13 @@ class BridgeService : Service() {
                 if (BridgeClient.statusFlow.value.hostScreenOff) {
                     BridgeClient.setHostScreenPowerAsync(true)
                 }
+                // After host sleep -> wake, physical external monitors may remain in STATE_OFF
+                // until powered back on or re-projected; trigger a short debounced scan.
+                handler.postDelayed({
+                    if (!sUserStopping && activeInstance === this@BridgeService) {
+                        scanExternalDisplays(autoLaunchNew = true)
+                    }
+                }, 350L)
             }
         }
     }
@@ -494,9 +504,14 @@ class BridgeService : Service() {
             scanExternalDisplays(autoLaunchNew = false)
         }
         override fun onDisplayChanged(displayId: Int) {
-            val name = runCatching { displayManager?.getDisplay(displayId)?.name }.getOrNull()
-            if (ExternalDisplayPolicy.isInternalOpalDisplayName(name)) return
-            scanExternalDisplays(autoLaunchNew = false)
+            val disp = runCatching { displayManager?.getDisplay(displayId) }.getOrNull()
+            if (ExternalDisplayPolicy.isInternalOpalDisplayName(disp?.name)) return
+            val extWokeUp = displayId > Display.DEFAULT_DISPLAY &&
+                disp != null &&
+                disp.isValid &&
+                disp.state != Display.STATE_OFF &&
+                !ExternalTrackpadBridge.sessionFlow.value.isPhysicalActive
+            scanExternalDisplays(autoLaunchNew = extWokeUp)
             if (displayId > Display.DEFAULT_DISPLAY && pendingWiredAddScanRunnable != null) {
                 scheduleDebouncedExternalDisplayAutoScan()
             }
@@ -559,6 +574,9 @@ class BridgeService : Service() {
             io.github.lengsukq.opaldesk.notifications.OpalCallControlBridge.syncEnabledState(this)
             io.github.lengsukq.opaldesk.cast.BleNearbyService.syncEnabledState(this)
             scanExternalDisplays(autoLaunchNew = true)
+            runCatching {
+                io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.ensureInitialized(this)
+            }
         }
     }
 
@@ -713,6 +731,20 @@ class BridgeService : Service() {
                 runCatching { dm.getDisplay(activeSession.displayId)?.isValid == true }.getOrDefault(false)
             if (!activeDispStillValid) {
                 ExternalAutoLaunchState.tracker.onNoPrimaryExternalDisplay()
+            }
+            if (allInfos.isEmpty() && BridgeClient.statusFlow.value.connected) {
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                if (nowMs - lastAutoEnableExternalAttemptMs >= 4_000L) {
+                    lastAutoEnableExternalAttemptMs = nowMs
+                    BridgeClient.enableConnectedExternalDisplaysAsync { enabledCount ->
+                        if (enabledCount > 0) {
+                            OpalLogStore.i(
+                                "OpalExtDesktop",
+                                "Auto-enabled $enabledCount disabled connected external display(s)",
+                            )
+                        }
+                    }
+                }
             }
             return
         }

@@ -120,7 +120,7 @@ final class AndroidActivityLauncher {
         }
         String[] cmd = TaskLaunchPolicy.buildAmStartArgs(
                 cn.flattenToShortString(), displayId, BridgeProtocol.WINDOWING_MODE_FULLSCREEN,
-                flags, extraMap, safeUserId);
+                flags, extraMap, safeUserId, intent.getAction(), intent.getDataString());
         ShellCommand.Result res = ShellCommand.runWithTimeout(cmd, ShellCommand.DEFAULT_TIMEOUT_MS);
         if (!TaskLaunchPolicy.isAmStartResultSuccessful(res.exitCode, res.timedOut, res.output)) {
             System.err.println("OPALDESK_AM_START_FALLBACK_ERR user=" + safeUserId

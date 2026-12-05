@@ -1,5 +1,6 @@
 package io.github.lengsukq.opaldesk.compositor
 
+import android.view.Display
 import android.widget.Toast
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
@@ -23,6 +24,7 @@ import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadPolicy
+import io.github.lengsukq.opaldesk.external.WorkspaceEdgeTarget
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
 import io.github.lengsukq.opaldesk.protocol.CompositorGeometry
@@ -54,6 +56,7 @@ import kotlin.math.roundToInt
 @Composable
 fun OpalCompositorWorkspace(
     isExternalMonitor: Boolean,
+    activeDisplayId: Int = Display.DEFAULT_DISPLAY,
     externalMonitorSummary: String = "",
     suppressFullscreenExitOverlay: Boolean = false,
     virtualCursorPx: Offset? = null,
@@ -80,6 +83,8 @@ fun OpalCompositorWorkspace(
     val ui = remember { WorkspaceUiState(WorkstationKeyDispatcher.spotlightTogglePulseFlow.value) }
     val spotlightController = rememberOpalSpotlightController()
     val trayInfo = rememberWorkspaceSystemTrayInfo(ctx)
+    // Opt-in prototype: observes foreground pointer events only; `Disabled` adds no modifier at all.
+    val edgeHint = rememberWorkspaceEdgeHint(activeDisplayId)
 
     LaunchedEffect(Unit) {
         io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.hydrate(ctx)
@@ -141,6 +146,15 @@ fun OpalCompositorWorkspace(
             scope.launch(Dispatchers.IO) { AppCatalogRepository.prewarmIcons(ctx, ui.allApps) }
         }
 
+        // Refresh app/shortcut catalog when opening App Drawer or Spotlight if stale or previously degraded
+        // (e.g. picks up newly added/renamed web apps or recovers immediately after daemon connects).
+        LaunchedEffect(ui.showAppDrawer, ui.showSpotlight) {
+            if ((ui.showAppDrawer || ui.showSpotlight) && AppCatalogRepository.shouldRefreshOnDrawerOpen()) {
+                ui.allApps = AppCatalogRepository.loadLaunchableApps(ctx, forceReload = true)
+                scope.launch(Dispatchers.IO) { AppCatalogRepository.prewarmIcons(ctx, ui.allApps) }
+            }
+        }
+
         // Keep hostScreenOff status indicator synced if the user wakes Display 0 via power button
         // (relaxed 5s interval halves idle Binder wakeups).
         LaunchedEffect(status.connected, status.hostScreenOff) {
@@ -172,7 +186,7 @@ fun OpalCompositorWorkspace(
             wallpaperPreset = wallpaperPreset,
             suspendBackdrop = hasFullscreenWindow,
         ) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().then(edgeHint.modifier)) {
                 WorkspaceCanvasContent(
                     ui = ui,
                     trayInfo = trayInfo,
@@ -187,6 +201,8 @@ fun OpalCompositorWorkspace(
                     onOpenConsole = onOpenConsole,
                     onOpenConsoleSection = onOpenConsoleSection,
                     onExitDesktop = onExitDesktop,
+                    edgeHintTarget = edgeHint.target,
+                    onEdgeHintHoverChanged = edgeHint.onBadgeHoverChanged,
                 )
             }
         }
@@ -208,6 +224,8 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
     onOpenConsole: () -> Unit,
     onOpenConsoleSection: ((tabIndex: Int, sectionKey: String) -> Unit)?,
     onExitDesktop: () -> Unit,
+    edgeHintTarget: WorkspaceEdgeTarget?,
+    onEdgeHintHoverChanged: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
@@ -444,6 +462,16 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
             onOpenConsoleSection = onOpenConsoleSection,
         )
     }
+
+    // Above live windows but below Dock/popovers; purely descriptive, adds no input interception.
+    edgeHintTarget?.let { target ->
+        WorkspaceEdgeHintBadge(
+            target = target,
+            canvasW = canvasW,
+            canvasH = canvasH,
+            onHoverChanged = onEdgeHintHoverChanged,
+        )
+    }
 }
 
 @Composable
@@ -554,11 +582,12 @@ private fun WorkspaceSpotlightHost(
                 pkg = app.pkg,
                 activityClass = app.activityClass,
                 label = app.label,
-                openCount = launchCounts[app.appKey] ?: if (app.userId == 0) (launchCounts[app.pkg] ?: 0) else 0,
+                openCount = launchCounts[app.appKey] ?: if (app.userId == 0 && !app.isShortcutInstance) (launchCounts[app.pkg] ?: 0) else 0,
                 isPinnedDesktop = desktopSet.contains(app.appKey),
                 isPinnedDock = dockSet.contains(app.appKey),
                 userId = app.userId,
                 profileType = app.profileType,
+                instanceKey = app.instanceKey,
             )
         }
     }
@@ -605,9 +634,9 @@ private fun WorkspaceSpotlightHost(
             if ((item.category == SpotlightCategory.RUNNING_WINDOW || item.category == SpotlightCategory.APP) &&
                 appKey.isNotBlank()
             ) {
-                val (p, u) = io.github.lengsukq.opaldesk.protocol.AppProfileKey.parse(appKey)
+                val (p, u, _) = io.github.lengsukq.opaldesk.protocol.AppProfileKey.parseFull(appKey)
                 val pType = appsByKey[appKey]?.profileType.orEmpty()
-                remember(appKey) { AppCatalogRepository.getAppIcon(ctx, p, u, pType) }
+                remember(appKey) { AppCatalogRepository.getAppIconByKey(ctx, appKey, p, u, pType) }
             } else {
                 null
             }
@@ -620,15 +649,19 @@ private fun WorkspaceSpotlightHost(
                 embedded = true,
                 onSelectApp = { item ->
                     val entry = appsByKey[item.appKey]
-                        ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType)
+                        ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType, item.instanceKey)
                     ui.showSpotlight = false
                     AppPrefs.recordAppLaunch(ctx, entry.appKey)
                     scope.launch(Dispatchers.IO) {
                         BridgeClient.openWindow(
-                            entry.pkg,
-                            entry.activityClass,
-                            io.github.lengsukq.opaldesk.protocol.BridgeProtocol.Profile.AUTO,
+                            pkg = entry.pkg,
+                            activityClass = entry.activityClass,
+                            profileCode = io.github.lengsukq.opaldesk.protocol.BridgeProtocol.Profile.AUTO,
                             userId = entry.userId,
+                            instanceKey = entry.instanceKey,
+                            intentAction = entry.intentAction,
+                            intentDataUri = entry.intentDataUri,
+                            customTitle = if (entry.isShortcutInstance) entry.label else "",
                         )
                     }
                 },

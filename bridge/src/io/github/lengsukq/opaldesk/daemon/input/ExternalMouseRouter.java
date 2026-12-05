@@ -18,8 +18,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Daemon-level physical mouse & keyboard display router ({@code uid=2000},
@@ -64,7 +66,9 @@ public final class ExternalMouseRouter {
     private final DelayScheduler delayScheduler;
     private final Object lock = new Object();
     private final Map<String, ExternalMouseEventSynthesizer.BoundMouse> boundByKey = new HashMap<>();
+    private final AtomicLong routingEpoch = new AtomicLong(0L);
 
+    private volatile int activeTargetMode = BridgeProtocol.MOUSE_TARGET_LOCAL;
     private volatile int activeExternalDisplayId = -1;
     private volatile String activeDisplayUniqueId = null;
     private volatile int activeDisplayPort = -1;
@@ -85,6 +89,8 @@ public final class ExternalMouseRouter {
     private volatile boolean listenersRegistered = false;
 
     private PlatformListeners platformListeners;
+    private final SystemCursorWarper cursorWarper;
+    private final DaemonMouseEdgeMonitor autoEdgeMonitor;
 
     public ExternalMouseRouter(AndroidServices services, DaemonConfig config, Handler mainHandler) {
         this(services, config, mainHandler, new ExternalMouseEventSynthesizer(services));
@@ -111,9 +117,16 @@ public final class ExternalMouseRouter {
             DelayScheduler delayScheduler) {
         this.services = services;
         this.config = config;
+        this.activeTargetMode = (config != null) ? config.getMouseTargetMode() : BridgeProtocol.MOUSE_TARGET_LOCAL;
         this.mainHandler = mainHandler;
         this.synthesizer = synthesizer;
         this.delayScheduler = delayScheduler;
+        this.cursorWarper = (services != null && services.inputManager != null)
+                ? new SystemCursorWarper(services)
+                : null;
+        this.autoEdgeMonitor = (services != null && services.inputManager != null)
+                ? new DaemonMouseEdgeMonitor(services, this.cursorWarper, this::handleDaemonAutoEdgeSwitch)
+                : null;
     }
 
     public void setPhysicalKeyboardListener(PhysicalKeyboardListener listener) { this.physicalKeyboardListener = listener; }
@@ -159,12 +172,16 @@ public final class ExternalMouseRouter {
     private void onExternalDisplayRemoved(int displayId) {
         if (displayId > 0 && (displayId == activeExternalDisplayId || displayId == observedExternalDisplayId)) {
             System.out.println("OPALDESK_MOUSE_EXT_DISPLAY_REMOVED id=" + displayId + " -> returning mouse to Display 0");
+            if (autoEdgeMonitor != null) autoEdgeMonitor.stop();
+            if (cursorWarper != null) cursorWarper.releaseAndClose();
             boolean prevPhysicalExt = hasPhysicalExternalDisplay();
             synchronized (lock) {
+                routingEpoch.incrementAndGet();
                 if (displayId == activeExternalDisplayId) {
                     activeExternalDisplayId = -1;
                     activeDisplayUniqueId = null;
                     activeDisplayPort = -1;
+                    activeTargetMode = BridgeProtocol.MOUSE_TARGET_LOCAL;
                 }
                 if (displayId == observedExternalDisplayId) {
                     observedExternalDisplayId = -1;
@@ -187,16 +204,65 @@ public final class ExternalMouseRouter {
         if (displayId <= 0) return;
         String uid = synthesizer.getDisplayUniqueId(displayId);
         if (uid != null && uid.startsWith("virtual:")) return;
+        scheduleExternalDisplaySystemDensitySync(displayId);
         Runnable listener = this.externalDisplayAddedListener;
         if (listener != null) listener.run();
     }
 
+    private void scheduleExternalDisplaySystemDensitySync(int displayId) {
+        if (displayId <= 0 || services == null) return;
+        Thread t = new Thread(() -> {
+            if (!listenersRegistered) return;
+            services.ensureExternalDisplaySystemDensity160(displayId);
+            try {
+                Thread.sleep(350L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (listenersRegistered) {
+                services.ensureExternalDisplaySystemDensity160(displayId);
+            }
+        }, "OpalExtDensity160");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    void onExternalDisplayChanged(int displayId) {
+        if (displayId <= 0) return;
+        if ((displayId == activeExternalDisplayId || displayId == observedExternalDisplayId)
+                && !synthesizer.isDisplayLiveAndValid(displayId)) {
+            onExternalDisplayRemoved(displayId);
+        }
+    }
+
+    private void onExternalDisplayConnectedDisabled(int displayId) {
+        if (displayId <= 0 || services == null) return;
+        System.out.println("OPALDESK_EXT_DISPLAY_CONNECTED_EVENT id=" + displayId + " -> scheduling enable check");
+        Thread t = new Thread(() -> {
+            try {
+                Thread.sleep(300L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (listenersRegistered) {
+                services.enableDisabledConnectedExternalDisplays();
+            }
+        }, "OpalEnableExtDisplay");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static final long INPUT_TOPOLOGY_DEBOUNCE_MS = 150L;
-    private final Runnable debouncedTopologyResync = () -> {
+    private final Runnable debouncedTopologyResync = this::runDebouncedTopologyResync;
+
+    private void runDebouncedTopologyResync() {
         if (!listenersRegistered) return;
         refreshPhysicalKeyboardState(true);
         resyncBindings();
-    };
+        if (autoEdgeMonitor != null) autoEdgeMonitor.onInputTopologyChanged();
+    }
 
     private void onInputTopologyChanged() {
         if (mainHandler != null) {
@@ -209,6 +275,7 @@ public final class ExternalMouseRouter {
     }
 
     public void shutdown() {
+        routingEpoch.incrementAndGet();
         if (mainHandler != null) {
             mainHandler.removeCallbacks(debouncedTopologyResync);
         }
@@ -221,6 +288,8 @@ public final class ExternalMouseRouter {
         }
         localDesktopPinned = false;
         remoteDesktopActive = false;
+        if (autoEdgeMonitor != null) autoEdgeMonitor.shutdown();
+        if (cursorWarper != null) cursorWarper.shutdown();
         unbindAllInternal(true, true);
         if (services != null && !remoteDesktopActive) {
             services.restoreDefaultDisplayTopFocus();
@@ -239,6 +308,7 @@ public final class ExternalMouseRouter {
         private final Handler mainHandler;
         private InputManager.InputDeviceListener inputListener;
         private DisplayManager.DisplayListener displayListener;
+        private DisplayManager.DisplayListener connectionDisplayListener;
 
         PlatformListeners(ExternalMouseRouter owner, AndroidServices services, Handler mainHandler) {
             this.owner = owner;
@@ -249,9 +319,15 @@ public final class ExternalMouseRouter {
         void register() {
             if (services.inputManager != null) {
                 inputListener = new InputManager.InputDeviceListener() {
-                    @Override public void onInputDeviceAdded(int deviceId) { owner.onInputTopologyChanged(); }
-                    @Override public void onInputDeviceRemoved(int deviceId) { owner.onInputTopologyChanged(); }
-                    @Override public void onInputDeviceChanged(int deviceId) { owner.onInputTopologyChanged(); }
+                    @Override public void onInputDeviceAdded(int deviceId) {
+                        if (!isInternalOpalVirtualDevice(deviceId)) owner.onInputTopologyChanged();
+                    }
+                    @Override public void onInputDeviceRemoved(int deviceId) {
+                        owner.onInputTopologyChanged();
+                    }
+                    @Override public void onInputDeviceChanged(int deviceId) {
+                        if (!isInternalOpalVirtualDevice(deviceId)) owner.onInputTopologyChanged();
+                    }
                 };
                 try {
                     services.inputManager.registerInputDeviceListener(inputListener, mainHandler);
@@ -262,7 +338,7 @@ public final class ExternalMouseRouter {
             if (services.displayManager != null) {
                 displayListener = new DisplayManager.DisplayListener() {
                     @Override public void onDisplayAdded(int displayId) { owner.onExternalDisplayAdded(displayId); }
-                    @Override public void onDisplayChanged(int displayId) {}
+                    @Override public void onDisplayChanged(int displayId) { owner.onExternalDisplayChanged(displayId); }
                     @Override public void onDisplayRemoved(int displayId) { owner.onExternalDisplayRemoved(displayId); }
                 };
                 try {
@@ -270,6 +346,72 @@ public final class ExternalMouseRouter {
                 } catch (RuntimeException e) {
                     System.err.println("OPALDESK_MOUSE_DISP_LISTENER_WARN: " + e.getMessage());
                 }
+                registerConnectionChangedListenerReflectively();
+            }
+        }
+
+        private boolean isInternalOpalVirtualDevice(int deviceId) {
+            if (services.inputManager == null || deviceId < 0) return false;
+            try {
+                android.view.InputDevice dev = services.inputManager.getInputDevice(deviceId);
+                if (dev == null) return false;
+                String name = dev.getName();
+                return name != null && name.startsWith("OpalDesk Virtual");
+            } catch (RuntimeException ignored) {
+                return false;
+            }
+        }
+
+        private void registerConnectionChangedListenerReflectively() {
+            try {
+                java.lang.reflect.Field flagField =
+                        DisplayManager.class.getField("EVENT_FLAG_DISPLAY_CONNECTION_CHANGED");
+                long connFlag = flagField.getLong(null);
+                if (connFlag == 0L) return;
+                java.lang.reflect.Method regMethod = null;
+                boolean executorFirst = false;
+                try {
+                    regMethod = DisplayManager.class.getMethod(
+                            "registerDisplayListener",
+                            DisplayManager.DisplayListener.class,
+                            Handler.class,
+                            long.class);
+                } catch (NoSuchMethodException ignored) {
+                    try {
+                        regMethod = DisplayManager.class.getMethod(
+                                "registerDisplayListener",
+                                java.util.concurrent.Executor.class,
+                                long.class,
+                                DisplayManager.DisplayListener.class);
+                        executorFirst = true;
+                    } catch (NoSuchMethodException ignored2) {
+                        return;
+                    }
+                }
+                DisplayManager.DisplayListener proxy = (DisplayManager.DisplayListener)
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                DisplayManager.DisplayListener.class.getClassLoader(),
+                                new Class<?>[]{DisplayManager.DisplayListener.class},
+                                (p, method, args) -> {
+                                    String name = method.getName();
+                                    if ("onDisplayConnected".equals(name)
+                                            && args != null && args.length >= 1 && args[0] instanceof Integer) {
+                                        int dispId = (Integer) args[0];
+                                        owner.onExternalDisplayConnectedDisabled(dispId);
+                                    }
+                                    return null;
+                                });
+                if (executorFirst) {
+                    java.util.concurrent.Executor exec = r -> {
+                        if (mainHandler != null) mainHandler.post(r);
+                        else r.run();
+                    };
+                    regMethod.invoke(services.displayManager, exec, connFlag, proxy);
+                } else {
+                    regMethod.invoke(services.displayManager, proxy, mainHandler, connFlag);
+                }
+                connectionDisplayListener = proxy;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
             }
         }
 
@@ -280,10 +422,27 @@ public final class ExternalMouseRouter {
             if (services.displayManager != null && displayListener != null) {
                 try { services.displayManager.unregisterDisplayListener(displayListener); } catch (RuntimeException ignored) {}
             }
+            if (services.displayManager != null && connectionDisplayListener != null) {
+                try { services.displayManager.unregisterDisplayListener(connectionDisplayListener); } catch (RuntimeException ignored) {}
+                connectionDisplayListener = null;
+            }
         }
     }
 
     public int setMouseTarget(int targetMode, int externalDisplayId) {
+        return setMouseTarget(
+                targetMode, externalDisplayId, false, BridgeProtocol.MOUSE_ENTRY_EDGE_NONE, 0f, 0f, 0, 0);
+    }
+
+    public int setMouseTarget(
+            int targetMode,
+            int externalDisplayId,
+            boolean hasEntryPos,
+            int entryEdge,
+            float entryX,
+            float entryY,
+            int targetWidthPx,
+            int targetHeightPx) {
         if (targetMode == BridgeProtocol.MOUSE_TARGET_PIN_LOCAL_DISPLAY0) {
             localDesktopPinned = true;
             refreshPhysicalKeyboardState(true);
@@ -304,37 +463,93 @@ public final class ExternalMouseRouter {
             return 0;
         }
 
-        config.setMouseTargetMode(targetMode);
+        final boolean isAutoCrossing = hasEntryPos;
+        final long startEpoch;
+        if (!isAutoCrossing) {
+            startEpoch = routingEpoch.incrementAndGet();
+            if (cursorWarper != null) {
+                cursorWarper.cancelPending();
+            }
+            config.setMouseTargetMode(targetMode);
+        } else {
+            startEpoch = routingEpoch.get();
+            if (remoteDesktopActive) {
+                return getBoundMouseCount();
+            }
+        }
+
         String uniqueId = (externalDisplayId > 0) ? synthesizer.getDisplayUniqueId(externalDisplayId) : null;
         int physPort = (externalDisplayId > 0) ? synthesizer.getDisplayPhysicalPort(externalDisplayId) : -1;
         boolean prevPhysicalExt = hasPhysicalExternalDisplay();
 
         synchronized (lock) {
-            if (externalDisplayId > 0) {
+            if (!isAutoCrossing) {
+                if (externalDisplayId > 0) {
+                    observedExternalDisplayId = externalDisplayId;
+                    observedExternalDisplayUniqueId = uniqueId;
+                } else {
+                    observedExternalDisplayId = -1;
+                    observedExternalDisplayUniqueId = null;
+                }
+            } else if (externalDisplayId > 0 && observedExternalDisplayId <= 0) {
                 observedExternalDisplayId = externalDisplayId;
                 observedExternalDisplayUniqueId = uniqueId;
-            } else {
-                observedExternalDisplayId = -1;
-                observedExternalDisplayUniqueId = null;
             }
         }
         refreshPhysicalKeyboardState(true);
 
         if (targetMode != BridgeProtocol.MOUSE_TARGET_EXTERNAL || externalDisplayId <= 0) {
+            String localUid = synthesizer.getDisplayUniqueId(android.view.Display.DEFAULT_DISPLAY);
+            int localPort = synthesizer.getDisplayPhysicalPort(android.view.Display.DEFAULT_DISPLAY);
+            int[] localDim = isAutoCrossing
+                    ? resolveWarpTargetExtent(android.view.Display.DEFAULT_DISPLAY, targetWidthPx, targetHeightPx)
+                    : null;
+            SystemCursorWarper.WarpResult warp = (isAutoCrossing && localDim != null && cursorWarper != null)
+                    ? cursorWarper.prePositionBeforeRebindSync(
+                            android.view.Display.DEFAULT_DISPLAY,
+                            localUid, localPort, entryEdge,
+                            entryX, entryY, localDim[0], localDim[1])
+                    : null;
             synchronized (lock) {
+                if (isAutoCrossing && (routingEpoch.get() != startEpoch || remoteDesktopActive)) {
+                    return getBoundMouseCount();
+                }
+                activeTargetMode = BridgeProtocol.MOUSE_TARGET_LOCAL;
                 activeExternalDisplayId = -1;
                 activeDisplayUniqueId = null;
                 activeDisplayPort = -1;
                 syncExternalDisplayImePolicyLocked();
             }
             int bound = resyncBindings(true);
+            if (!isAutoCrossing && !localDesktopPinned && externalDisplayId <= 0) {
+                synthesizer.sweepClearConnectedDeviceAssociations();
+            }
             if (prevPhysicalExt != hasPhysicalExternalDisplay()) notifyExternalImeContextChanged();
             if (services != null && !localDesktopPinned) services.restoreDefaultDisplayTopFocus();
+            if (isAutoCrossing && localDim != null) {
+                if (autoEdgeMonitor != null) {
+                    if (warp != null && warp.converged) {
+                        autoEdgeMonitor.onWarpSettled(
+                                android.view.Display.DEFAULT_DISPLAY, warp.finalX, warp.finalY, localDim[0], localDim[1]);
+                    } else {
+                        autoEdgeMonitor.onExternalSideChanged(android.view.Display.DEFAULT_DISPLAY);
+                    }
+                }
+                if (cursorWarper != null) {
+                    cursorWarper.rearmOppositeAsync(uniqueId, physPort);
+                }
+            } else if (autoEdgeMonitor != null) {
+                autoEdgeMonitor.onExternalSideChanged(android.view.Display.DEFAULT_DISPLAY);
+            }
             return bound;
         }
         if ((uniqueId == null || uniqueId.isEmpty()) && physPort < 0) {
             System.err.println("OPALDESK_MOUSE_ROUTE_SKIP no uniqueId/port for displayId=" + externalDisplayId);
             synchronized (lock) {
+                if (isAutoCrossing && routingEpoch.get() != startEpoch) {
+                    return getBoundMouseCount();
+                }
+                activeTargetMode = BridgeProtocol.MOUSE_TARGET_LOCAL;
                 activeExternalDisplayId = -1;
                 activeDisplayUniqueId = null;
                 activeDisplayPort = -1;
@@ -344,7 +559,24 @@ public final class ExternalMouseRouter {
             if (prevPhysicalExt != hasPhysicalExternalDisplay()) notifyExternalImeContextChanged();
             return bound;
         }
+        String localUid = synthesizer.getDisplayUniqueId(android.view.Display.DEFAULT_DISPLAY);
+        int localPort = synthesizer.getDisplayPhysicalPort(android.view.Display.DEFAULT_DISPLAY);
+        int[] extDim = isAutoCrossing
+                ? resolveWarpTargetExtent(externalDisplayId, targetWidthPx, targetHeightPx)
+                : null;
+        SystemCursorWarper.WarpResult warp = (isAutoCrossing && extDim != null && cursorWarper != null)
+                ? cursorWarper.prePositionBeforeRebindSync(
+                        externalDisplayId, uniqueId, physPort, entryEdge,
+                        entryX, entryY, extDim[0], extDim[1])
+                : null;
         synchronized (lock) {
+            if (isAutoCrossing
+                    && (routingEpoch.get() != startEpoch
+                            || remoteDesktopActive
+                            || !synthesizer.isDisplayLiveAndValid(externalDisplayId))) {
+                return getBoundMouseCount();
+            }
+            activeTargetMode = BridgeProtocol.MOUSE_TARGET_EXTERNAL;
             activeExternalDisplayId = externalDisplayId;
             activeDisplayUniqueId = uniqueId;
             activeDisplayPort = physPort;
@@ -352,13 +584,116 @@ public final class ExternalMouseRouter {
         }
         int bound = resyncBindings(true);
         if (prevPhysicalExt != hasPhysicalExternalDisplay()) notifyExternalImeContextChanged();
+        if (isAutoCrossing && extDim != null) {
+            if (bound <= 0) {
+                // Physical mouse failed to bind to the external display: keep state machine honest on Display 0.
+                synchronized (lock) {
+                    if (routingEpoch.get() == startEpoch) {
+                        activeTargetMode = BridgeProtocol.MOUSE_TARGET_LOCAL;
+                        activeExternalDisplayId = -1;
+                        activeDisplayUniqueId = null;
+                        activeDisplayPort = -1;
+                        syncExternalDisplayImePolicyLocked();
+                    }
+                }
+                resyncBindings(true);
+                if (autoEdgeMonitor != null) {
+                    autoEdgeMonitor.onExternalSideChanged(android.view.Display.DEFAULT_DISPLAY);
+                }
+                return 0;
+            }
+            if (autoEdgeMonitor != null) {
+                if (warp != null && warp.converged) {
+                    autoEdgeMonitor.onWarpSettled(externalDisplayId, warp.finalX, warp.finalY, extDim[0], extDim[1]);
+                } else {
+                    autoEdgeMonitor.onExternalSideChanged(externalDisplayId);
+                }
+            }
+            if (cursorWarper != null) {
+                cursorWarper.rearmOppositeAsync(localUid, localPort);
+            }
+        } else if (autoEdgeMonitor != null) {
+            autoEdgeMonitor.onExternalSideChanged(bound > 0 ? externalDisplayId : android.view.Display.DEFAULT_DISPLAY);
+        }
         return bound;
     }
 
+    /**
+     * Configures daemon-side global physical mouse edge monitoring (active even on Display 0's
+     * Home Screen / Launcher). Returns {@code true} when daemon evdev monitoring is active.
+     */
+    public boolean configureAutoEdge(
+            boolean enabled,
+            int externalDisplayId,
+            List<DaemonMouseEdgePolicy.ArrangedDisplayRect> layout,
+            boolean hasSeed,
+            int seedDisplayId,
+            float seedX,
+            float seedY) {
+        if (autoEdgeMonitor == null) return false;
+        if (!enabled || remoteDesktopActive || externalDisplayId <= 0 || layout == null || layout.size() < 2) {
+            autoEdgeMonitor.stop();
+            if (cursorWarper != null) cursorWarper.releaseAndClose();
+            if (activeExternalDisplayId > 0 && !synthesizer.isDisplayLiveAndValid(activeExternalDisplayId)) {
+                releaseToLocal();
+            }
+            return false;
+        }
+        int currentSide = (activeExternalDisplayId > 0)
+                ? activeExternalDisplayId
+                : android.view.Display.DEFAULT_DISPLAY;
+        if (cursorWarper != null) {
+            // Pre-warm UhidWarpMouse on the OPPOSITE (next-target) display so its
+            // MousePointerController stays alive and ready for instant <0.5ms pre-warp!
+            int oppositeSide = (currentSide == android.view.Display.DEFAULT_DISPLAY)
+                    ? externalDisplayId
+                    : android.view.Display.DEFAULT_DISPLAY;
+            String oppUid = synthesizer.getDisplayUniqueId(oppositeSide);
+            int oppPort = synthesizer.getDisplayPhysicalPort(oppositeSide);
+            cursorWarper.prewarmAsync(oppUid, oppPort);
+        }
+        return autoEdgeMonitor.configure(
+                true, externalDisplayId, layout, currentSide, hasSeed, seedDisplayId, seedX, seedY);
+    }
+
+    private void handleDaemonAutoEdgeSwitch(DaemonMouseEdgePolicy.SwitchDecision decision) {
+        if (decision == null || remoteDesktopActive) return;
+        boolean toExternal = decision.toDisplayId > android.view.Display.DEFAULT_DISPLAY;
+        int mode = toExternal ? BridgeProtocol.MOUSE_TARGET_EXTERNAL : BridgeProtocol.MOUSE_TARGET_LOCAL;
+        int extDisplayId = toExternal ? decision.toDisplayId : decision.fromDisplayId;
+        if (extDisplayId <= android.view.Display.DEFAULT_DISPLAY) return;
+        setMouseTarget(
+                mode,
+                extDisplayId,
+                true,
+                decision.targetEntryEdge,
+                decision.targetX,
+                decision.targetY,
+                decision.targetLogicalWidth,
+                decision.targetLogicalHeight);
+    }
+
+    private int[] resolveWarpTargetExtent(int targetDisplayId, int targetWidthPx, int targetHeightPx) {
+        int effW = targetWidthPx;
+        int effH = targetHeightPx;
+        if ((effW <= 0 || effH <= 0) && services != null) {
+            int[] extent = services.getDisplayLogicalExtent(targetDisplayId);
+            if (extent != null && extent[0] > 0 && extent[1] > 0) {
+                effW = extent[0];
+                effH = extent[1];
+            }
+        }
+        return (effW > 0 && effH > 0) ? new int[]{effW, effH} : null;
+    }
+
     public void releaseToLocal() {
+        routingEpoch.incrementAndGet();
+        if (autoEdgeMonitor != null) autoEdgeMonitor.stop();
+        if (cursorWarper != null) cursorWarper.releaseAndClose();
         boolean prevPhysicalExt = hasPhysicalExternalDisplay();
         localDesktopPinned = false;
         synchronized (lock) {
+            activeTargetMode = BridgeProtocol.MOUSE_TARGET_LOCAL;
             activeExternalDisplayId = -1;
             activeDisplayUniqueId = null;
             activeDisplayPort = -1;
@@ -377,6 +712,11 @@ public final class ExternalMouseRouter {
         synchronized (lock) {
             changed = (remoteDesktopActive != active);
             remoteDesktopActive = active;
+            if (active) routingEpoch.incrementAndGet();
+        }
+        if (active) {
+            if (autoEdgeMonitor != null) autoEdgeMonitor.stop();
+            if (cursorWarper != null) cursorWarper.releaseAndClose();
         }
         if (changed) resyncBindings();
     }
@@ -440,6 +780,7 @@ public final class ExternalMouseRouter {
         if (!synthesizer.isReady()) return 0;
         int boundMouseCount;
         boolean prevComboOuter, nextComboOuter;
+        boolean rescuedStaleDisplay = false;
         synchronized (lock) {
             prevComboOuter = comboKeyboardBoundToOuter;
             int outerDisplayId = -1;
@@ -447,9 +788,27 @@ public final class ExternalMouseRouter {
             int outerPort = -1;
 
             boolean routeExternal = MouseRoutingPolicy.shouldRoutePhysicalPeripheralsToDisplay(
-                    config.getMouseTargetMode(), activeExternalDisplayId, activeDisplayUniqueId, activeDisplayPort);
+                    activeTargetMode, activeExternalDisplayId, activeDisplayUniqueId, activeDisplayPort);
+            if (routeExternal && !synthesizer.isDisplayLiveAndValid(activeExternalDisplayId)) {
+                int staleId = activeExternalDisplayId;
+                System.out.println("OPALDESK_MOUSE_RESCUE_STALE_DISPLAY id=" + staleId
+                        + " -> releasing physical mouse back to Display 0");
+                activeTargetMode = BridgeProtocol.MOUSE_TARGET_LOCAL;
+                activeExternalDisplayId = -1;
+                activeDisplayUniqueId = null;
+                activeDisplayPort = -1;
+                if (observedExternalDisplayId == staleId
+                        || (observedExternalDisplayId > 0 && !synthesizer.isDisplayLiveAndValid(observedExternalDisplayId))) {
+                    observedExternalDisplayId = -1;
+                    observedExternalDisplayUniqueId = null;
+                }
+                unbindLocked();
+                synthesizer.sweepClearConnectedDeviceAssociations();
+                routeExternal = false;
+                rescuedStaleDisplay = true;
+            }
             boolean pinDisplay0 = !routeExternal && MouseRoutingPolicy.shouldPinPhysicalMiceToDisplay0(
-                    localDesktopPinned, remoteDesktopActive, observedExternalDisplayId > 0, config.getMouseTargetMode());
+                    localDesktopPinned, remoteDesktopActive, observedExternalDisplayId > 0, activeTargetMode);
             if (routeExternal) {
                 outerDisplayId = activeExternalDisplayId;
                 outerUniqueId = activeDisplayUniqueId;
@@ -529,6 +888,10 @@ public final class ExternalMouseRouter {
                 nextComboOuter = sawComboKbdOnOuter;
                 boundMouseCount = getBoundMouseCount();
             }
+        }
+        if (rescuedStaleDisplay) {
+            if (autoEdgeMonitor != null) autoEdgeMonitor.stop();
+            if (cursorWarper != null) cursorWarper.releaseAndClose();
         }
         if (prevComboOuter != nextComboOuter) {
             Runnable listener = this.comboKeyboardStateListener;

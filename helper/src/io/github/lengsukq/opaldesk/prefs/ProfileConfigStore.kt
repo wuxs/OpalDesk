@@ -652,6 +652,15 @@ object ProfileConfigStore {
         }
     }
 
+    /**
+     * Parses a user-entered manual DPI string and returns the integer value only if it lies within
+     * the supported `[MIN_DPI, MAX_DPI]` range (`120..560`), or `null` otherwise.
+     */
+    fun parseManualDpiInput(raw: String?): Int? {
+        val value = raw?.trim()?.toIntOrNull() ?: return null
+        return value.takeIf { it in MIN_DPI..MAX_DPI }
+    }
+
     fun toJson(state: ProfileStoreState): String = ProfileConfigCodec.toJson(state)
 
     fun fromJson(raw: String?): ProfileStoreState? = ProfileConfigCodec.fromJson(raw)

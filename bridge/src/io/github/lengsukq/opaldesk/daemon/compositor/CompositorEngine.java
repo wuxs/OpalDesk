@@ -52,11 +52,21 @@ public final class CompositorEngine {
         default int launchOrMoveFullscreenApp(String pkg, String cls, int userId, int displayId, int existingTaskId) {
             return launchOrMoveFullscreenApp(pkg, cls, displayId, existingTaskId);
         }
+        default int launchOrMoveFullscreenApp(
+                String pkg, String cls, int userId, int displayId, int existingTaskId,
+                String intentAction, String intentDataUri) {
+            return launchOrMoveFullscreenApp(pkg, cls, userId, displayId, existingTaskId);
+        }
         default int relaunchFreshFullscreenApp(String pkg, String cls, int displayId) {
             return launchOrMoveFullscreenApp(pkg, cls, displayId, -1);
         }
         default int relaunchFreshFullscreenApp(String pkg, String cls, int userId, int displayId) {
             return relaunchFreshFullscreenApp(pkg, cls, displayId);
+        }
+        default int relaunchFreshFullscreenApp(
+                String pkg, String cls, int userId, int displayId,
+                String intentAction, String intentDataUri) {
+            return relaunchFreshFullscreenApp(pkg, cls, userId, displayId);
         }
         int findTopTaskIdOnDisplay(int displayId, String expectedPkg);
         default int findTopTaskIdOnDisplay(int displayId, String expectedPkg, int userId) {
@@ -73,6 +83,7 @@ public final class CompositorEngine {
             Set<Integer> alive = collectAliveTaskIds();
             return alive != null && alive.contains(taskId);
         }
+        default int inspectTaskDisplayId(int taskId) { return -1; }
         Set<Integer> collectAliveTaskIds();
         void removeTask(int taskId);
         void forceStopPackage(String pkg);
@@ -83,6 +94,11 @@ public final class CompositorEngine {
         }
         default int launchExplicitActivityOnDisplay(String pkg, String cls, int userId, int displayId) {
             return launchExplicitActivityOnDisplay(pkg, cls, displayId);
+        }
+        default int launchExplicitActivityOnDisplay(
+                String pkg, String cls, int userId, int displayId,
+                String intentAction, String intentDataUri) {
+            return launchExplicitActivityOnDisplay(pkg, cls, userId, displayId);
         }
         default void onAllClientSurfacesDetached() {}
         void onDisplayReleased(int displayId);
@@ -124,6 +140,9 @@ public final class CompositorEngine {
                     @Override public void markDirtyAndNotifyLocked() { CompositorEngine.this.markDirtyAndNotifyLocked(); }
                     @Override public void performAction(int windowId, int action, boolean forceStopOnClose) {
                         performWindowActionInternal(windowId, action, null, forceStopOnClose);
+                    }
+                    @Override public void detachMovedToHostWindow(int windowId) {
+                        detachWindowMovedToHostInternal(windowId);
                     }
                 });
     }
@@ -194,16 +213,28 @@ public final class CompositorEngine {
     public int openOrFocusWindow(
             String pkg, String activityClass, int userId, int requestedProfileCode,
             int reqLeft, int reqTop, int reqRight, int reqBottom) {
+        return openOrFocusWindow(pkg, activityClass, userId, requestedProfileCode,
+                reqLeft, reqTop, reqRight, reqBottom, "", "", "", "");
+    }
+
+    public int openOrFocusWindow(
+            String pkg, String activityClass, int userId, int requestedProfileCode,
+            int reqLeft, int reqTop, int reqRight, int reqBottom,
+            String instanceKey, String intentAction, String intentDataUri, String customTitle) {
         if (PackagePolicy.isBlockedWindowPkg(pkg)) return -1;
         int safeUserId = Math.max(0, userId);
         String safeCls = PackagePolicy.isValidClassName(activityClass) ? activityClass : "";
+        String safeInstanceKey = UserProfileAppPolicy.sanitizeInstanceKey(instanceKey);
+        String safeAction = (intentAction != null) ? intentAction.trim() : "";
+        String safeDataUri = (intentDataUri != null) ? intentDataUri.trim() : "";
+        String safeTitle = (customTitle != null) ? customTitle.trim() : "";
         long now = System.currentTimeMillis();
 
         int existingWinId = -1;
         int liveSwitchDisplayId = -1;
         List<CompositorLayoutManager.PendingDisplayResize> pendingResizes = new ArrayList<>(1);
         synchronized (lock) {
-            WindowSession existing = findByPackageAndUserLocked(pkg, safeUserId);
+            WindowSession existing = findByAppInstanceLocked(pkg, safeUserId, safeInstanceKey);
             if (existing != null) {
                 boolean wasHidden = existing.isMinimized() || existing.isHibernated();
                 boolean clsChanged = !safeCls.isEmpty() && !safeCls.equals(existing.activityClass);
@@ -234,7 +265,8 @@ public final class CompositorEngine {
             flushPendingResizes(pendingResizes);
             notifySceneDirty();
             if (liveSwitchDisplayId > 0) {
-                int tid = runtimeBridge.launchExplicitActivityOnDisplay(pkg, safeCls, safeUserId, liveSwitchDisplayId);
+                int tid = runtimeBridge.launchExplicitActivityOnDisplay(
+                        pkg, safeCls, safeUserId, liveSwitchDisplayId, safeAction, safeDataUri);
                 synchronized (lock) {
                     WindowSession cur = sessionsById.get(existingWinId);
                     if (cur != null && tid > 0) cur.taskId = tid;
@@ -284,14 +316,14 @@ public final class CompositorEngine {
 
             int[] spec = layoutManager.computeWindowSpecLocked(initialFrame, false, profile, pkg);
             int winId = nextWindowId.getAndIncrement();
-            String label = runtimeBridge.resolveAppLabel(pkg, safeUserId);
+            String label = !safeTitle.isEmpty() ? safeTitle : runtimeBridge.resolveAppLabel(pkg, safeUserId);
             String profileType = (safeUserId > 0)
                     ? runtimeBridge.resolveProfileType(safeUserId)
                     : UserProfileAppPolicy.PROFILE_PRIMARY;
 
             WindowSession created = new WindowSession(
                     winId, pkg, safeUserId, profileType, safeCls, label, profile, initialFrame,
-                    spec[0], spec[1], spec[2], now);
+                    spec[0], spec[1], spec[2], now, safeInstanceKey, safeAction, safeDataUri);
             created.presentation = initialPres;
             if (!BridgeProtocol.PRES_FLOATING.equals(initialPres)) {
                 DaemonConfig.SavedWindowBounds remembered = config.getSavedWindowBounds(pkg);
@@ -309,7 +341,7 @@ public final class CompositorEngine {
     public int attachWindowSurface(
             int windowId, Object surface, int reqContentW, int reqContentH, int reqDpi, float fps) {
         if (surface == null) return -1;
-        String pkgToLaunch, clsToLaunch;
+        String pkgToLaunch, clsToLaunch, actionToLaunch, dataUriToLaunch;
         int userIdToLaunch, prevTaskId, assignedDisplayId;
         boolean reusedExistingLease, forceExplicitLaunch;
 
@@ -356,6 +388,8 @@ public final class CompositorEngine {
 
             pkgToLaunch = ws.pkg;
             clsToLaunch = ws.activityClass;
+            actionToLaunch = ws.intentAction;
+            dataUriToLaunch = ws.intentDataUri;
             userIdToLaunch = ws.userId;
             prevTaskId = ws.taskId;
             assignedDisplayId = lease.displayId;
@@ -368,12 +402,15 @@ public final class CompositorEngine {
                 ? runtimeBridge.findTopVisibleTaskIdOnDisplay(assignedDisplayId, pkgToLaunch, userIdToLaunch) : -1;
         int launchedTid;
         if (forceExplicitLaunch && !clsToLaunch.isEmpty()) {
-            launchedTid = runtimeBridge.launchExplicitActivityOnDisplay(pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId);
+            launchedTid = runtimeBridge.launchExplicitActivityOnDisplay(
+                    pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId, actionToLaunch, dataUriToLaunch);
         } else if (existingTopTid > 0) {
             runtimeBridge.focusDisplay(assignedDisplayId);
             launchedTid = existingTopTid;
         } else {
-            launchedTid = runtimeBridge.launchOrMoveFullscreenApp(pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId, prevTaskId);
+            launchedTid = runtimeBridge.launchOrMoveFullscreenApp(
+                    pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId, prevTaskId,
+                    actionToLaunch, dataUriToLaunch);
         }
         if (launchedTid > 0) {
             synchronized (lock) {
@@ -475,12 +512,43 @@ public final class CompositorEngine {
         return performWindowActionInternal(windowId, action, optionalPreMinimizeSnapshot, true);
     }
 
+    /**
+     * Detaches an OpalDesk window session and releases its VirtualDisplay without removing or
+     * force-stopping the underlying Android task, used when the task has migrated back to host
+     * Display 0 (e.g. user switched to the app on the tablet).
+     */
+    private void detachWindowMovedToHostInternal(int windowId) {
+        int displayToRelease = -1;
+        boolean allSurfacesNowDetached;
+        synchronized (lock) {
+            WindowSession ws = sessionsById.get(windowId);
+            if (ws == null) return;
+            long now = System.currentTimeMillis();
+            layoutManager.rememberWindowBoundsLocked(ws);
+            sessionsById.remove(windowId);
+            Object closeSurf = attachedSurfaces.remove(windowId);
+            if (closeSurf != null) runtimeBridge.releaseSurfaceHandle(closeSurf);
+            if (ws.displayId > 0) {
+                vdPool.detachSurfaceOnly(windowId);
+                displayToRelease = ws.displayId;
+            }
+            layoutManager.promoteTopVisibleFocusLocked(sessionsById.values(), now);
+            allSurfacesNowDetached = attachedSurfaces.isEmpty();
+            markDirtyAndNotifyLocked();
+        }
+        if (displayToRelease > 0) {
+            vdPool.releaseLease(windowId);
+            runtimeBridge.onDisplayReleased(displayToRelease);
+        }
+        if (allSurfacesNowDetached) runtimeBridge.onAllClientSurfacesDetached();
+    }
+
     private boolean performWindowActionInternal(
             int windowId, int action, byte[] optionalPreMinimizeSnapshot, boolean forceStopOnClose) {
         int taskToRemove = -1, displayToRelease = -1, closeUserId = 0;
-        String pkgToClose = null, pkgToReload = null, reloadCls = "";
+        String pkgToClose = null, pkgToReload = null, reloadCls = "", reloadAction = "", reloadDataUri = "";
         int reloadUserId = 0, reloadOldTaskId = -1, reloadDisplayId = -1;
-        boolean shouldForceStopPkg = false, allSurfacesNowDetached = false;
+        boolean shouldForceStopPkg = false, reloadForceStopPkg = true, allSurfacesNowDetached = false;
         boolean notifyDirtyAfterResize = false;
         List<CompositorLayoutManager.PendingDisplayResize> pendingResizes = new ArrayList<>(1);
 
@@ -535,7 +603,7 @@ public final class CompositorEngine {
                         pkgToClose = ws.pkg;
                         closeUserId = ws.userId;
                     }
-                    if (forceStopOnClose && ws.pkg != null && !ws.pkg.isEmpty()
+                    if (forceStopOnClose && !ws.hasInstanceKey() && ws.pkg != null && !ws.pkg.isEmpty()
                             && !PackagePolicy.shouldSkipForceStopOnClose(ws.pkg)) {
                         boolean hasOther = false;
                         for (WindowSession other : sessionsById.values()) {
@@ -568,6 +636,8 @@ public final class CompositorEngine {
                     break;
                 case BridgeProtocol.WIN_ACTION_RELOAD_APP:
                     pkgToReload = ws.pkg; reloadUserId = ws.userId; reloadCls = ws.activityClass;
+                    reloadAction = ws.intentAction; reloadDataUri = ws.intentDataUri;
+                    reloadForceStopPkg = !ws.hasInstanceKey();
                     reloadDisplayId = ws.displayId; reloadOldTaskId = ws.taskId;
                     ws.taskId = -1; ws.lastLaunchAtMs = now; ws.lastActiveAtMs = now;
                     ws.emptyDisplayTicks = 0; ws.emptySinceMs = 0L;
@@ -610,9 +680,10 @@ public final class CompositorEngine {
         if (allSurfacesNowDetached) runtimeBridge.onAllClientSurfacesDetached();
         if (pkgToReload != null && !pkgToReload.isEmpty()) {
             if (reloadOldTaskId > 0) runtimeBridge.removeTask(reloadOldTaskId);
-            runtimeBridge.forceStopPackage(pkgToReload, reloadUserId);
+            if (reloadForceStopPkg) runtimeBridge.forceStopPackage(pkgToReload, reloadUserId);
             if (reloadDisplayId > 0) {
-                int newTid = runtimeBridge.relaunchFreshFullscreenApp(pkgToReload, reloadCls, reloadUserId, reloadDisplayId);
+                int newTid = runtimeBridge.relaunchFreshFullscreenApp(
+                        pkgToReload, reloadCls, reloadUserId, reloadDisplayId, reloadAction, reloadDataUri);
                 long relaunchedAt = System.currentTimeMillis();
                 synchronized (lock) {
                     WindowSession ws = sessionsById.get(windowId);
@@ -778,10 +849,11 @@ public final class CompositorEngine {
         if (oldDisplayId > 0) runtimeBridge.onDisplayReleased(oldDisplayId);
     }
 
-    private WindowSession findByPackageAndUserLocked(String pkg, int userId) {
+    private WindowSession findByAppInstanceLocked(String pkg, int userId, String instanceKey) {
         int safeUserId = Math.max(0, userId);
+        String safeInst = UserProfileAppPolicy.sanitizeInstanceKey(instanceKey);
         for (WindowSession ws : sessionsById.values()) {
-            if (ws.matchesApp(pkg, safeUserId)) return ws;
+            if (ws.matchesApp(pkg, safeUserId, safeInst)) return ws;
         }
         return null;
     }

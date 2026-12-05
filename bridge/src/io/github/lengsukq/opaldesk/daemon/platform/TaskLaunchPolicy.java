@@ -24,6 +24,8 @@ import java.util.Map;
 public final class TaskLaunchPolicy {
     public static final int WINDOWING_MODE_UNDEFINED = 0;
     public static final int WINDOWING_MODE_FULLSCREEN = 1;
+    /** Mirror of {@code Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS} for pure-JVM policy tests. */
+    public static final int FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS = 0x00800000;
 
     /** Minimum standalone horizontal left offset (px) when parent task width is unavailable. */
     private static final int MIN_STANDALONE_LEFT_INSET_PX = 200;
@@ -110,6 +112,98 @@ public final class TaskLaunchPolicy {
     }
 
     /**
+     * Applies {@code FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS} when the user opted into hiding
+     * external-screen apps from the host Recents carousel.
+     */
+    public static int applyRecentsExclusionFlag(int baseFlags, boolean excludeFromRecents) {
+        return excludeFromRecents ? (baseFlags | FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) : baseFlags;
+    }
+
+    /**
+     * Returns {@code true} when Recents exclusion is enabled and a pre-existing Display-0 task
+     * lacks {@code FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS} (Android cannot retrofit that flag onto an
+     * already-created task moved via {@code moveRootTaskToDisplay}, so a clean cold launch is
+     * required to keep it out of Recents).
+     */
+    public static boolean shouldCleanLaunchForRecentsExclusion(
+            boolean excludeFromRecents,
+            int existingTaskId,
+            boolean isExplicitSubActivity,
+            int candidateTaskId,
+            int existingOnTarget,
+            int candidateDisplayId,
+            boolean candidateAlreadyExcluded) {
+        return excludeFromRecents
+                && !candidateAlreadyExcluded
+                && existingTaskId <= 0
+                && !isExplicitSubActivity
+                && candidateTaskId > 0
+                && candidateTaskId != existingOnTarget
+                && candidateDisplayId <= 0;
+    }
+
+    /**
+     * Returns {@code true} when a managed window's Android task has migrated back onto host
+     * {@code Display.DEFAULT_DISPLAY (0)} (for example because the user tapped the app on the
+     * tablet launcher or Recents). In that case the compositor must detach its VirtualDisplay
+     * cleanly without calling {@code removeTask} or {@code forceStopPackage}.
+     */
+    public static boolean isTaskMovedToHostDisplay(int currentTaskDisplayId, int windowVirtualDisplayId) {
+        return currentTaskDisplayId == 0 && windowVirtualDisplayId > 0;
+    }
+
+    /** Validates a ContentProvider authority used for app-exposed OpalDesk shortcut queries. */
+    public static boolean isSafeProviderAuthority(String authority) {
+        if (authority == null) return false;
+        String s = authority.trim();
+        if (s.length() < 3 || s.length() > 160) return false;
+        if (s.startsWith(".") || s.endsWith(".") || !s.contains(".")) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /** Validates an optional custom Intent action passed for shortcut/multi-instance launches. */
+    public static boolean isSafeLaunchAction(String action) {
+        if (action == null) return false;
+        String s = action.trim();
+        if (s.length() < 3 || s.length() > 160) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    /** Validates an optional Intent data URI (e.g. {@code kasmweb://app/<id>}, {@code https://...}). */
+    public static boolean isSafeLaunchDataUri(String uri) {
+        if (uri == null) return false;
+        String s = uri.trim();
+        if (s.length() < 4 || s.length() > 512) return false;
+        int colon = s.indexOf(':');
+        if (colon <= 0 || colon > 32) return false;
+        for (int i = 0; i < colon; i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (i > 0 && ((c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'));
+            if (!ok) return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7F || c == '"' || c == '\'' || c == '\\' || c == ';') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * Decides whether launching {@code ExternalDesktopActivity} on a secondary display should
      * elevate that display to global top-focused status via {@code moveDisplayToTop}.
      *
@@ -151,6 +245,23 @@ public final class TaskLaunchPolicy {
             int flags,
             Map<String, Object> extras,
             int userId) {
+        return buildAmStartArgs(flattenedComponent, displayId, windowingMode, flags, extras, userId, "", "");
+    }
+
+    /**
+     * Multi-user + shortcut/document-URI overload of {@link #buildAmStartArgs}: includes
+     * {@code -a <action>} and {@code -d <dataUri>} whenever provided so shortcut launches work
+     * identically even via {@code am start} shell fallback.
+     */
+    public static String[] buildAmStartArgs(
+            String flattenedComponent,
+            int displayId,
+            int windowingMode,
+            int flags,
+            Map<String, Object> extras,
+            int userId,
+            String action,
+            String dataUri) {
         List<String> args = new ArrayList<>();
         args.add("am");
         args.add("start");
@@ -165,6 +276,14 @@ public final class TaskLaunchPolicy {
         if (flags != 0) {
             args.add("-f");
             args.add("0x" + Integer.toHexString(flags));
+        }
+        if (isSafeLaunchAction(action)) {
+            args.add("-a");
+            args.add(action.trim());
+        }
+        if (isSafeLaunchDataUri(dataUri)) {
+            args.add("-d");
+            args.add(dataUri.trim());
         }
         args.add("-n");
         args.add(flattenedComponent);

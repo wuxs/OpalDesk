@@ -79,6 +79,22 @@ class ExternalMouseEventSynthesizer {
         return services != null && services.inputManager != null;
     }
 
+    /**
+     * Returns {@code true} when {@code displayId} is currently present, valid, and not powered off
+     * in {@code DisplayManager}. Returns {@code true} when {@code displayManager} is unavailable
+     * (e.g. JVM unit tests without a platform service).
+     */
+    boolean isDisplayLiveAndValid(int displayId) {
+        if (displayId < 0) return false;
+        if (services == null || services.displayManager == null) return true;
+        try {
+            android.view.Display disp = services.displayManager.getDisplay(displayId);
+            return disp != null && disp.isValid() && disp.getState() != android.view.Display.STATE_OFF;
+        } catch (RuntimeException ignored) {
+            return true;
+        }
+    }
+
     String getDisplayUniqueId(int displayId) {
         return (displayId >= 0 && services != null) ? services.getDisplayUniqueId(displayId) : null;
     }

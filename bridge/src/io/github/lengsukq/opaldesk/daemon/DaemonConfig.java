@@ -185,6 +185,7 @@ public final class DaemonConfig {
     private int audioRouteMode = BridgeProtocol.AUDIO_ROUTE_SPLIT_BY_APP;
     private boolean forcePhoneSpeaker = false;
     private boolean preferLocalAudio = false;
+    private boolean excludeExternalAppsFromRecents = false;
     private int dexImeDisplayMode = BridgeProtocol.DEX_IME_DISPLAY_AUTO;
     private String dexLockedImeId = "";
     private boolean muteHostImeOnCast = false;
@@ -621,6 +622,17 @@ public final class DaemonConfig {
         saveMainConf();
     }
 
+    public boolean isExcludeExternalAppsFromRecents() {
+        synchronized (lock) { return excludeExternalAppsFromRecents; }
+    }
+
+    public void setExcludeExternalAppsFromRecents(boolean enabled) {
+        synchronized (lock) {
+            this.excludeExternalAppsFromRecents = enabled;
+        }
+        saveMainConf();
+    }
+
     public void markRootEnhanced(boolean enhanced, boolean secureCapture) {
         synchronized (lock) {
             this.rootEnhanced = enhanced;
@@ -772,6 +784,9 @@ public final class DaemonConfig {
                 if (parts.length >= 15) {
                     preferLocalAudio = Integer.parseInt(parts[14].trim()) != 0;
                 }
+                if (parts.length >= 16) {
+                    excludeExternalAppsFromRecents = Integer.parseInt(parts[15].trim()) != 0;
+                }
             }
         } catch (IOException | NumberFormatException e) {
             System.err.println("OPALDESK_CONF_LOAD_WARN: " + e.getMessage());
@@ -790,7 +805,9 @@ public final class DaemonConfig {
                         + (remoteCameraEnabled ? 1 : 0) + ","
                         + audioRouteMode + ","
                         + windowSupersampleMode + ","
-                        + (forcePhoneSpeaker ? 1 : 0) + "," + (preferLocalAudio ? 1 : 0) + "\n";
+                        + (forcePhoneSpeaker ? 1 : 0) + ","
+                        + (preferLocalAudio ? 1 : 0) + ","
+                        + (excludeExternalAppsFromRecents ? 1 : 0) + "\n";
             }
             try {
                 AtomicFiles.writeAtomicUtf8(confFile, content, AtomicFiles.MODE_OWNER_RW);

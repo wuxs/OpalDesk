@@ -625,6 +625,13 @@ private fun GlobalDpiControlCard(
                     )
                 }
             }
+            GlobalDpiManualInputRow(
+                currentDpi = draftGlobalDpi,
+                onApplyDpi = { dpi ->
+                    draftGlobalDpi = dpi
+                    onCommitDpi(dpi)
+                },
+            )
         }
     }
 }

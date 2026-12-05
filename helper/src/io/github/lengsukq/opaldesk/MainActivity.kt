@@ -167,6 +167,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        // Symmetric teardown of the auto-edge observer installed in onResume.
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.uninstallForOwner(this)
+        super.onDestroy()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -198,6 +204,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Idempotent: Display 0 console windows participate in automatic edge switching.
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.install(this)
         BridgeClient.requestBinder(this)
         io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.refreshAccessState(this)
         io.github.lengsukq.opaldesk.notifications.OpalCallControlBridge.syncEnabledState(this)

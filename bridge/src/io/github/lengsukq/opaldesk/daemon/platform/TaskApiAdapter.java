@@ -100,16 +100,91 @@ public final class TaskApiAdapter {
         public final int taskId;
         public final int displayId;
         public final String cleanLaunchReason;
+        public final boolean excludedFromRecents;
 
         public TaskCandidate(int taskId, int displayId, String cleanLaunchReason) {
+            this(taskId, displayId, cleanLaunchReason, false);
+        }
+
+        public TaskCandidate(
+                int taskId, int displayId, String cleanLaunchReason, boolean excludedFromRecents) {
             this.taskId = taskId;
             this.displayId = displayId;
             this.cleanLaunchReason = cleanLaunchReason;
+            this.excludedFromRecents = excludedFromRecents;
         }
 
         public boolean needsCleanLaunch() {
             return cleanLaunchReason != null && !cleanLaunchReason.isEmpty();
         }
+    }
+
+    public static boolean isTaskExcludedFromRecents(Object taskInfo) {
+        if (taskInfo == null) return false;
+        Object bi = readObjField(taskInfo, "baseIntent");
+        if (bi instanceof Intent) {
+            return (((Intent) bi).getFlags() & Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0;
+        }
+        return false;
+    }
+
+    public static String extractTaskDataUri(Object taskInfo) {
+        if (taskInfo == null) return "";
+        Object bi = readObjField(taskInfo, "baseIntent");
+        if (bi instanceof Intent) {
+            String ds = ((Intent) bi).getDataString();
+            return ds != null ? ds.trim() : "";
+        }
+        return "";
+    }
+
+    /**
+     * Finds a running or recent task matching {@code (pkg, userId)} and, when {@code expectedDataUri}
+     * is non-empty, requiring an exact {@code baseIntent.dataString} match so multi-document apps
+     * (e.g. web-app shortcuts) never collide across sibling tasks of the same package.
+     */
+    public TaskCandidate findTaskCandidateForTarget(String pkg, int userId, String expectedDataUri) {
+        String cleanUri = (expectedDataUri != null) ? expectedDataUri.trim() : "";
+        if (cleanUri.isEmpty()) {
+            return findTaskCandidateForPackage(pkg, userId);
+        }
+        if (pkg == null || pkg.isEmpty()) return null;
+        int safeUserId = Math.max(0, userId);
+        List<?> running = getTasks();
+        if (running != null) {
+            for (Object t : running) {
+                if (pkg.equals(extractTaskPkg(t))
+                        && extractTaskUserId(t) == safeUserId
+                        && cleanUri.equals(extractTaskDataUri(t))) {
+                    int tid = extractTaskId(t);
+                    if (tid > 0) {
+                        return new TaskCandidate(
+                                tid,
+                                readIntField(t, "displayId", 0),
+                                TaskLaunchPolicy.describeCleanLaunchReason(t),
+                                isTaskExcludedFromRecents(t));
+                    }
+                }
+            }
+        }
+        List<?> recents = getRecentTasks(safeUserId);
+        if (recents != null) {
+            for (Object t : recents) {
+                if (pkg.equals(extractTaskPkg(t))
+                        && extractTaskUserId(t) == safeUserId
+                        && cleanUri.equals(extractTaskDataUri(t))) {
+                    int tid = extractTaskId(t);
+                    if (tid > 0) {
+                        return new TaskCandidate(
+                                tid,
+                                readIntField(t, "displayId", 0),
+                                TaskLaunchPolicy.describeCleanLaunchReason(t),
+                                isTaskExcludedFromRecents(t));
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     public int findRunningOrRecentTaskForPackage(String pkg) {
@@ -137,7 +212,8 @@ public final class TaskApiAdapter {
                         return new TaskCandidate(
                                 tid,
                                 readIntField(t, "displayId", 0),
-                                TaskLaunchPolicy.describeCleanLaunchReason(t));
+                                TaskLaunchPolicy.describeCleanLaunchReason(t),
+                                isTaskExcludedFromRecents(t));
                     }
                 }
             }
@@ -151,7 +227,8 @@ public final class TaskApiAdapter {
                         return new TaskCandidate(
                                 tid,
                                 readIntField(t, "displayId", 0),
-                                TaskLaunchPolicy.describeCleanLaunchReason(t));
+                                TaskLaunchPolicy.describeCleanLaunchReason(t),
+                                isTaskExcludedFromRecents(t));
                     }
                 }
             }
@@ -169,7 +246,8 @@ public final class TaskApiAdapter {
                 return new TaskCandidate(
                         taskId,
                         readIntField(t, "displayId", -1),
-                        TaskLaunchPolicy.describeCleanLaunchReason(t));
+                        TaskLaunchPolicy.describeCleanLaunchReason(t),
+                        isTaskExcludedFromRecents(t));
             }
         }
         return null;
@@ -522,7 +600,9 @@ public final class TaskApiAdapter {
                     else if (pt.length == 3) res = m.invoke(atm, maxNum, false, true);
                     else if (pt.length == 4) res = m.invoke(atm, maxNum, false, true, -1);
                 } else if ("getRecentTasks".equals(name) && pt.length == 3) {
-                    res = m.invoke(atm, maxNum, 0, Math.max(0, userId));
+                    // Pass RECENT_WITH_EXCLUDED (0x1) so the daemon continues tracking tasks
+                    // launched with FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS while host Recents hides them.
+                    res = m.invoke(atm, maxNum, 1, Math.max(0, userId));
                 }
                 if (res instanceof List<?>) return (List<?>) res;
                 if (res != null) {

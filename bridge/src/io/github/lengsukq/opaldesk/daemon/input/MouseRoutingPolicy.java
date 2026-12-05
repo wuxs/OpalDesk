@@ -210,11 +210,18 @@ public final class MouseRoutingPolicy {
     }
 
     public static boolean isPhysicalMouse(String name, int sources, boolean isVirtual, boolean isExternal) {
-        if (isVirtual || !isExternal) return false;
+        if (isVirtual) return false;
         if (name != null && name.startsWith("OpalDesk Virtual")) return false;
         if (isAuxiliaryKeyboardMediaSubDevice(name)) return false;
         if (isStylusCompanionMouseDevice(name)) return false;
-        return (sources & SOURCE_MOUSE) == SOURCE_MOUSE;
+        boolean hasMouse = (sources & SOURCE_MOUSE) == SOURCE_MOUSE;
+        if (!hasMouse) return false;
+        if (isExternal) return true;
+        // Built-in / Pogo-Pin / folio hardware touchpads (e.g. "Xiaomi Touch") report
+        // isExternal == false alongside SOURCE_MOUSE | SOURCE_TOUCHPAD (never SOURCE_TOUCHSCREEN).
+        boolean hasTouchpad = (sources & SOURCE_TOUCHPAD) == SOURCE_TOUCHPAD;
+        boolean hasTouchscreen = (sources & SOURCE_TOUCHSCREEN) == SOURCE_TOUCHSCREEN;
+        return hasTouchpad && !hasTouchscreen;
     }
 
     /**

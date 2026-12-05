@@ -318,6 +318,17 @@ object ConsoleSearchCatalog {
             pinned = true,
         ),
         SpotlightItem(
+            id = "section_${ConsoleSectionKeys.DISPLAY_ARRANGEMENT}",
+            category = SpotlightCategory.CONSOLE_SECTION,
+            title = "多屏位置排列（拖动设置）",
+            subtitle = "像 Windows 一样拖动调整主屏与外接屏相对位置，支持鼠标跨屏穿越与唤醒外接屏",
+            badge = "排列",
+            keywords = listOf("arrangement", "layout", "drag", "multi-display", "屏幕位置", "显示器排列", "拖动", "双屏", "跨屏", "外接屏位置", "唤醒"),
+            pinyinInitials = "dpwzpl,xsqpl,pmwz,td,kp",
+            tabIndex = 1,
+            sectionKey = ConsoleSectionKeys.DISPLAY_ARRANGEMENT,
+        ),
+        SpotlightItem(
             id = "section_${ConsoleSectionKeys.EXTERNAL_DISPLAY}",
             category = SpotlightCategory.CONSOLE_SECTION,
             title = "外接屏与无线投电视",

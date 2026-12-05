@@ -28,6 +28,43 @@ internal fun BridgeClient.fetchSecondaryUserAppsJsonImpl(): String {
     }?.takeIf { it.isNotBlank() } ?: "[]"
 }
 
+internal fun BridgeClient.fetchAppShortcutsJsonImpl(authority: String): String? {
+    val cleanAuth = authority.trim()
+    if (cleanAuth.isEmpty()) return null
+    val svc = getService() ?: return null
+    return transact(
+        svc,
+        BridgeProtocol.Tx.QUERY_APP_SHORTCUTS,
+        oneway = false,
+        writeArgs = { d ->
+            d.writeString(cleanAuth)
+            d.writeString("listShortcuts")
+            d.writeString("")
+        },
+    ) { reply ->
+        reply.readString()?.takeIf { it.isNotBlank() }
+    }
+}
+
+internal fun BridgeClient.fetchAppShortcutIconPngImpl(authority: String, shortcutId: String): ByteArray? {
+    val cleanAuth = authority.trim()
+    val cleanId = shortcutId.trim()
+    if (cleanAuth.isEmpty() || cleanId.isEmpty()) return null
+    val svc = getService() ?: return null
+    return transact(
+        svc,
+        BridgeProtocol.Tx.QUERY_APP_SHORTCUTS,
+        oneway = false,
+        writeArgs = { d ->
+            d.writeString(cleanAuth)
+            d.writeString("getShortcutIcon")
+            d.writeString(cleanId)
+        },
+    ) { reply ->
+        reply.createByteArray()?.takeIf { it.isNotEmpty() }
+    }
+}
+
 internal fun BridgeClient.openWindowImpl(
     pkg: String,
     activityClass: String,
@@ -37,10 +74,16 @@ internal fun BridgeClient.openWindowImpl(
     right: Int,
     bottom: Int,
     userId: Int,
+    instanceKey: String = "",
+    intentAction: String = "",
+    intentDataUri: String = "",
+    customTitle: String = "",
 ): Int {
     val safeUserId = userId.coerceAtLeast(0)
+    val hasInstanceMeta = instanceKey.isNotEmpty() || intentAction.isNotEmpty()
+        || intentDataUri.isNotEmpty() || customTitle.isNotEmpty()
     val svc = getService() ?: run {
-        OpalLogStore.w("IPC", "openWindow($pkg, u=$safeUserId) aborted: daemon not connected")
+        OpalLogStore.w("IPC", "openWindow($pkg, u=$safeUserId, inst=$instanceKey) aborted: daemon not connected")
         return -1
     }
     val winId = transact(
@@ -55,16 +98,22 @@ internal fun BridgeClient.openWindowImpl(
             d.writeInt(top)
             d.writeInt(right)
             d.writeInt(bottom)
-            if (safeUserId > 0) {
+            if (safeUserId > 0 || hasInstanceMeta) {
                 d.writeInt(safeUserId)
+            }
+            if (hasInstanceMeta) {
+                d.writeString(instanceKey)
+                d.writeString(intentAction)
+                d.writeString(intentDataUri)
+                d.writeString(customTitle)
             }
         },
     ) { it.readInt() } ?: -1
     if (winId > 0) {
-        OpalLogStore.i("Window", "openWindow($pkg, u=$safeUserId) -> wid=$winId")
+        OpalLogStore.i("Window", "openWindow($pkg, u=$safeUserId, inst=$instanceKey) -> wid=$winId")
         scheduleWindowLifecycleLogSync(delaysMs = longArrayOf(400L), minIntervalMs = 2000L)
     } else {
-        OpalLogStore.w("Window", "openWindow($pkg, u=$safeUserId) failed (wid=$winId)")
+        OpalLogStore.w("Window", "openWindow($pkg, u=$safeUserId, inst=$instanceKey) failed (wid=$winId)")
     }
     return winId
 }

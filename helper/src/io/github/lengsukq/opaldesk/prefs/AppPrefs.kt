@@ -3,6 +3,7 @@ package io.github.lengsukq.opaldesk.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.lengsukq.opaldesk.diagnostics.FeedbackQuotaStorage
+import io.github.lengsukq.opaldesk.external.ArrangedDisplay
 import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
 import kotlinx.coroutines.flow.StateFlow
 
@@ -49,6 +50,7 @@ object AppPrefs {
     val trackpadSensitivityFlow: StateFlow<Float> = DisplayAndInputPrefs.trackpadSensitivityFlow
     val externalUiScaleFlow: StateFlow<Float> = DisplayAndInputPrefs.externalUiScaleFlow
     val mouseTargetFlow: StateFlow<Int> = DisplayAndInputPrefs.mouseTargetFlow
+    val mouseAutoEdgeFlow: StateFlow<Boolean> = DisplayAndInputPrefs.mouseAutoEdgeFlow
     val desktopShortcutsFlow: StateFlow<List<String>> = DisplayAndInputPrefs.desktopShortcutsFlow
     val dockPinnedFlow: StateFlow<List<String>> = DisplayAndInputPrefs.dockPinnedFlow
     val customWallpaperPathFlow: StateFlow<String> = DisplayAndInputPrefs.customWallpaperPathFlow
@@ -60,6 +62,8 @@ object AppPrefs {
     val autoEnterDexFlow: StateFlow<Boolean> = DisplayAndInputPrefs.autoEnterDexFlow
     val externalProjectionModeFlow: StateFlow<Int> = DisplayAndInputPrefs.externalProjectionModeFlow
     val externalOverscanPctFlow: StateFlow<Float> = DisplayAndInputPrefs.externalOverscanPctFlow
+    val displayArrangementFlow: StateFlow<List<ArrangedDisplay>> = DisplayArrangementPrefs.arrangementFlow
+    val workspaceEdgeHintEnabledFlow: StateFlow<Boolean> = DisplayArrangementPrefs.edgeHintEnabledFlow
     val externalRotationDegreesFlow: StateFlow<Int> = DisplayAndInputPrefs.externalRotationDegreesFlow
     val updateDownloadRouteFlow: StateFlow<Int> = CastAndCompanionPrefs.updateDownloadRouteFlow
     val remoteMicEnabledFlow: StateFlow<Boolean> = CastAndCompanionPrefs.remoteMicEnabledFlow
@@ -69,10 +73,17 @@ object AppPrefs {
     val preferLocalAudioFlow: StateFlow<Boolean> = CastAndCompanionPrefs.preferLocalAudioFlow
     val stylusCompatibilityFlow: StateFlow<Boolean> = DisplayAndInputPrefs.stylusCompatibilityFlow
     val wiredStabilityCompatibilityFlow: StateFlow<Boolean> = DisplayAndInputPrefs.wiredStabilityCompatibilityFlow
+    val excludeExternalAppsFromRecentsFlow: StateFlow<Boolean> = DisplayAndInputPrefs.excludeExternalAppsFromRecentsFlow
     fun setWiredStabilityCompatibility(ctx: Context?, enabled: Boolean) = DisplayAndInputPrefs.setWiredStabilityCompatibility(ctx, enabled)
     fun isWiredStabilityCompatibilityEnabled(ctx: Context?): Boolean {
         hydrateFlows(ctx)
         return wiredStabilityCompatibilityFlow.value
+    }
+    fun setExcludeExternalAppsFromRecents(ctx: Context?, enabled: Boolean) =
+        DisplayAndInputPrefs.setExcludeExternalAppsFromRecents(ctx, enabled)
+    fun isExcludeExternalAppsFromRecentsEnabled(ctx: Context?): Boolean {
+        hydrateFlows(ctx)
+        return excludeExternalAppsFromRecentsFlow.value
     }
     fun setStylusCompatibility(ctx: Context?, enabled: Boolean) = DisplayAndInputPrefs.setStylusCompatibility(ctx, enabled)
     fun setPreferLocalAudio(ctx: Context?, enabled: Boolean) = CastAndCompanionPrefs.setPreferLocalAudio(ctx, enabled)
@@ -107,6 +118,7 @@ object AppPrefs {
         flowsHydrated = true
         val p = sharedPrefs(ctx) ?: return
         DisplayAndInputPrefs.hydrate(p)
+        DisplayArrangementPrefs.hydrate(p)
         CastAndCompanionPrefs.hydrate(p)
     }
 
@@ -160,6 +172,15 @@ object AppPrefs {
 
     fun setExternalOverscanPct(ctx: Context?, pct: Float) =
         DisplayAndInputPrefs.setExternalOverscanPct(ctx, pct)
+
+    fun getDisplayArrangement(ctx: Context?): List<ArrangedDisplay> =
+        DisplayArrangementPrefs.getArrangement(ctx)
+
+    fun setDisplayArrangement(ctx: Context?, displays: List<ArrangedDisplay>) =
+        DisplayArrangementPrefs.setArrangement(ctx, displays)
+
+    fun setWorkspaceEdgeHintEnabled(ctx: Context?, enabled: Boolean) =
+        DisplayArrangementPrefs.setEdgeHintEnabled(ctx, enabled)
 
     fun isRemoteMicEnabled(ctx: Context?): Boolean =
         CastAndCompanionPrefs.isRemoteMicEnabled(ctx)
@@ -273,6 +294,13 @@ object AppPrefs {
 
     fun setMouseTarget(ctx: Context?, mode: Int) =
         DisplayAndInputPrefs.setMouseTarget(ctx, mode)
+
+    fun isMouseAutoEdgeEnabled(ctx: Context?): Boolean =
+        DisplayAndInputPrefs.isMouseAutoEdgeEnabled(ctx)
+
+    /** Single atomic edit for the three-state selector (auto flag + manual fallback together). */
+    fun setMouseTargetSelection(ctx: Context?, autoEnabled: Boolean, manualMode: Int) =
+        DisplayAndInputPrefs.setMouseTargetSelection(ctx, autoEnabled, manualMode)
 
     fun getOrCreatePeerClientId(ctx: Context?): String =
         CastAndCompanionPrefs.getOrCreatePeerClientId(ctx)

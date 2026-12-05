@@ -72,7 +72,9 @@ public final class UhidProtocol {
     public static final int REPORT_ID_KEYBOARD = 2;
     public static final int REPORT_ID_TOUCH = 1;
     public static final int REPORT_ID_TOUCH_FEATURE = 3;
+    public static final int REPORT_ID_MOUSE = 4;
     public static final int KEYBOARD_REPORT_SIZE = 9;
+    public static final int MOUSE_REPORT_SIZE = 4;
     public static final int MAX_TOUCH_CONTACTS = 10;
     public static final int TOUCH_CONTACT_BYTES = 6;
     public static final int TOUCH_REPORT_SIZE = 1 + (MAX_TOUCH_CONTACTS * TOUCH_CONTACT_BYTES) + 1;
@@ -83,6 +85,7 @@ public final class UhidProtocol {
     public static final int VENDOR_ID = 0x18D1;
     public static final int PRODUCT_ID_KEYBOARD = 0xEB02;
     public static final int PRODUCT_ID_TOUCH = 0xEB03;
+    public static final int PRODUCT_ID_MOUSE = 0xEB04;
     public static final int DEVICE_VERSION = 0x0001;
 
     // USB HID Modifier bits (Report ID 2, byte 1)
@@ -265,6 +268,45 @@ public final class UhidProtocol {
             (byte) 0xC0               // End Collection (Application)
     };
 
+    /**
+     * Standard 3-button, 8-bit signed relative X/Y USB HID mouse report descriptor (Report ID 4).
+     * Classified by Android's EventHub as {@code INPUT_DEVICE_CLASS_CURSOR}, so relative deltas
+     * emitted via {@code /dev/uhid} move the real system {@code PointerController} cursor on the
+     * associated display.
+     */
+    private static final byte[] MOUSE_REPORT_DESCRIPTOR = new byte[]{
+            0x05, 0x01,               // Usage Page (Generic Desktop)
+            0x09, 0x02,               // Usage (Mouse)
+            (byte) 0xA1, 0x01,        // Collection (Application)
+            0x09, 0x01,               //   Usage (Pointer)
+            (byte) 0xA1, 0x00,        //   Collection (Physical)
+            (byte) 0x85, REPORT_ID_MOUSE, // Report ID (4)
+            // 3 mouse buttons (required for INPUT_DEVICE_CLASS_CURSOR)
+            0x05, 0x09,               //     Usage Page (Button)
+            0x19, 0x01,               //     Usage Minimum (Button 1)
+            0x29, 0x03,               //     Usage Maximum (Button 3)
+            0x15, 0x00,               //     Logical Minimum (0)
+            0x25, 0x01,               //     Logical Maximum (1)
+            (byte) 0x95, 0x03,        //     Report Count (3)
+            0x75, 0x01,               //     Report Size (1)
+            (byte) 0x81, 0x02,        //     Input (Data, Variable, Absolute)
+            // 5 padding bits
+            (byte) 0x95, 0x01,        //     Report Count (1)
+            0x75, 0x05,               //     Report Size (5)
+            (byte) 0x81, 0x01,        //     Input (Constant)
+            // Relative X, Y (-127..127)
+            0x05, 0x01,               //     Usage Page (Generic Desktop)
+            0x09, 0x30,               //     Usage (X)
+            0x09, 0x31,               //     Usage (Y)
+            0x15, (byte) 0x81,        //     Logical Minimum (-127)
+            0x25, 0x7F,               //     Logical Maximum (127)
+            0x75, 0x08,               //     Report Size (8)
+            (byte) 0x95, 0x02,        //     Report Count (2)
+            (byte) 0x81, 0x06,        //     Input (Data, Variable, Relative)
+            (byte) 0xC0,              //   End Collection (Physical)
+            (byte) 0xC0               // End Collection (Application)
+    };
+
     private static final Map<Integer, Integer> KEYCODE_TO_HID = buildKeycodeMap();
 
     private UhidProtocol() {}
@@ -333,6 +375,24 @@ public final class UhidProtocol {
 
     public static byte[] getKeyboardReportDescriptor() {
         return KEYBOARD_REPORT_DESCRIPTOR.clone();
+    }
+
+    public static byte[] getMouseReportDescriptor() {
+        return MOUSE_REPORT_DESCRIPTOR.clone();
+    }
+
+    public static String warpMousePhys() {
+        return "opaldesk-uhid-warp";
+    }
+
+    /** Encodes one 4-byte relative HID mouse report ({@code [reportId, buttons, dx, dy]}). */
+    public static byte[] buildMouseReport(int buttonsMask, int dx, int dy) {
+        byte[] report = new byte[MOUSE_REPORT_SIZE];
+        report[0] = REPORT_ID_MOUSE;
+        report[1] = (byte) (buttonsMask & 0x07);
+        report[2] = (byte) Math.max(-127, Math.min(127, dx));
+        report[3] = (byte) Math.max(-127, Math.min(127, dy));
+        return report;
     }
 
     public static String touchPhysForDisplay(int displayId) {

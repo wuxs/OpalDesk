@@ -103,6 +103,7 @@ fun DexTrackpadScreen(
     val sensitivity by AppPrefs.trackpadSensitivityFlow.collectAsState()
     val wallpaperPreset by AppPrefs.wallpaperPresetFlow.collectAsState()
     val mouseTarget by AppPrefs.mouseTargetFlow.collectAsState()
+    val autoEdge by AppPrefs.mouseAutoEdgeFlow.collectAsState()
     var oledDimMode by remember { mutableStateOf(false) }
     var leftButtonHeld by remember { mutableStateOf(false) }
     var rightButtonHeld by remember { mutableStateOf(false) }
@@ -282,21 +283,30 @@ fun DexTrackpadScreen(
                     listOf(
                         AppPrefs.MOUSE_TARGET_LOCAL to stringResource(R.string.trackpad_target_local),
                         AppPrefs.MOUSE_TARGET_EXTERNAL to stringResource(R.string.trackpad_target_cast),
+                        MouseTargetSelectionPolicy.OPTION_AUTO to stringResource(R.string.trackpad_target_auto),
                     ).forEach { (mode, lbl) ->
-                        val active = mouseTarget == mode
+                        val active = MouseTargetSelectionPolicy.selectedIndex(autoEdge, mouseTarget) == mode
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(
                                     if (active) {
-                                        if (mode == AppPrefs.MOUSE_TARGET_EXTERNAL) OpalPalette.AccentEmerald else OpalPalette.AccentBlue
+                                        when (mode) {
+                                            AppPrefs.MOUSE_TARGET_EXTERNAL -> OpalPalette.AccentEmerald
+                                            MouseTargetSelectionPolicy.OPTION_AUTO -> OpalPalette.AccentAmber
+                                            else -> OpalPalette.AccentBlue
+                                        }
                                     } else {
                                         OpalPalette.ChipFill
                                     },
                                 )
                                 .clickable {
-                                    AppPrefs.setMouseTarget(ctx, mode)
-                                    BridgeClient.setMouseTargetAsync(mode, externalDisplayId)
+                                    applyMouseTargetSelection(
+                                        ctx = ctx,
+                                        clickedIndex = mode,
+                                        activeExternalDisplayId = externalDisplayId,
+                                        currentManualMode = mouseTarget,
+                                    )
                                 }
                                 .padding(horizontal = 9.dp, vertical = 4.dp),
                         ) {

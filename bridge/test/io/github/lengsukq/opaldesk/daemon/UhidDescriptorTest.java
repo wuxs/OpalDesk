@@ -103,6 +103,18 @@ public class UhidDescriptorTest {
         assertTrue(containsSequence(kbdRd, new byte[]{(byte) 0x85, 0x02}));
         assertTrue(containsSequence(kbdRd, new byte[]{0x19, (byte) 0xE0}));
         assertTrue(containsSequence(kbdRd, new byte[]{0x29, (byte) 0xE7}));
+
+        byte[] mouseRd = UhidProtocol.getMouseReportDescriptor();
+        assertTrue(mouseRd.length > 20 && mouseRd.length < UhidProtocol.HID_MAX_DESCRIPTOR_SIZE);
+        assertBalancedCollections(mouseRd);
+        assertTrue(containsSequence(mouseRd, new byte[]{0x05, 0x01, 0x09, 0x02}));
+        assertTrue(containsSequence(mouseRd, new byte[]{(byte) 0x85, UhidProtocol.REPORT_ID_MOUSE}));
+        byte[] mouseReport = UhidProtocol.buildMouseReport(0, 200, -200);
+        assertEquals(UhidProtocol.MOUSE_REPORT_SIZE, mouseReport.length);
+        assertEquals(UhidProtocol.REPORT_ID_MOUSE, mouseReport[0]);
+        assertEquals(0, mouseReport[1]);
+        assertEquals(127, mouseReport[2]);
+        assertEquals(-127, mouseReport[3]);
     }
 
     @Test

@@ -14,6 +14,9 @@ public final class WindowSession {
     public final String pkg;
     public final int userId;
     public final String profileType;
+    public final String instanceKey;
+    public final String intentAction;
+    public final String intentDataUri;
     public String activityClass;
     public boolean pendingActivitySwitch = false;
 
@@ -72,10 +75,33 @@ public final class WindowSession {
             int contentHeight,
             int contentDpi,
             long nowMs) {
+        this(windowId, pkg, userId, profileType, activityClass, title, profile, initialFrame,
+                contentWidth, contentHeight, contentDpi, nowMs, "", "", "");
+    }
+
+    public WindowSession(
+            int windowId,
+            String pkg,
+            int userId,
+            String profileType,
+            String activityClass,
+            String title,
+            WindowProfile profile,
+            IntRect initialFrame,
+            int contentWidth,
+            int contentHeight,
+            int contentDpi,
+            long nowMs,
+            String instanceKey,
+            String intentAction,
+            String intentDataUri) {
         this.windowId = windowId;
         this.pkg = pkg != null ? pkg : "";
         this.userId = Math.max(0, userId);
         this.profileType = UserProfileAppPolicy.normalizeProfileType(profileType, this.userId);
+        this.instanceKey = UserProfileAppPolicy.sanitizeInstanceKey(instanceKey);
+        this.intentAction = intentAction != null ? intentAction.trim() : "";
+        this.intentDataUri = intentDataUri != null ? intentDataUri.trim() : "";
         this.activityClass = activityClass != null ? activityClass : "";
         this.title = (title != null && !title.isEmpty()) ? title : this.pkg;
         this.profile = (profile != null) ? profile : WindowProfile.DESKTOP;
@@ -103,11 +129,23 @@ public final class WindowSession {
     }
 
     public boolean matchesApp(String targetPkg, int targetUserId) {
-        return targetPkg != null && targetPkg.equals(this.pkg) && this.userId == Math.max(0, targetUserId);
+        return matchesApp(targetPkg, targetUserId, "");
+    }
+
+    public boolean matchesApp(String targetPkg, int targetUserId, String targetInstanceKey) {
+        String safeInst = UserProfileAppPolicy.sanitizeInstanceKey(targetInstanceKey);
+        return targetPkg != null
+                && targetPkg.equals(this.pkg)
+                && this.userId == Math.max(0, targetUserId)
+                && this.instanceKey.equals(safeInst);
+    }
+
+    public boolean hasInstanceKey() {
+        return !instanceKey.isEmpty();
     }
 
     public String appKey() {
-        return UserProfileAppPolicy.formatAppKey(pkg, userId);
+        return UserProfileAppPolicy.formatInstanceAppKey(pkg, userId, instanceKey);
     }
 
     public boolean isLive() {
@@ -148,6 +186,15 @@ public final class WindowSession {
                 .put("hasSnapshot", hibernatedSnapshotBytes != null && hibernatedSnapshotBytes.length > 0);
         if (!profileType.isEmpty()) {
             b.put("profileType", profileType);
+        }
+        if (!instanceKey.isEmpty()) {
+            b.put("instanceKey", instanceKey);
+        }
+        if (!intentAction.isEmpty()) {
+            b.put("intentAction", intentAction);
+        }
+        if (!intentDataUri.isEmpty()) {
+            b.put("intentDataUri", intentDataUri);
         }
         return b.build();
     }

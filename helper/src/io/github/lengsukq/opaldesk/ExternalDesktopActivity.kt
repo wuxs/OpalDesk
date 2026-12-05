@@ -560,7 +560,11 @@ class ExternalDesktopActivity : ComponentActivity() {
                     )
                     val baseDensity = LocalDensity.current
                     val effDensity = Density(
-                        density = (baseDensity.density * uiScale).coerceIn(0.85f, 3.5f),
+                        density = ExternalDisplayPolicy.resolveExternalDesktopDensity(
+                            baseDensity = baseDensity.density,
+                            uiScale = uiScale,
+                            isRemoteCastDisplay = curExtSession.isRemoteCastDisplay,
+                        ),
                         fontScale = baseDensity.fontScale,
                     )
                     val directCursor = if (dispatcher.showVirtualCursorState.value) {
@@ -597,6 +601,7 @@ class ExternalDesktopActivity : ComponentActivity() {
                             )
                             OpalCompositorWorkspace(
                                 isExternalMonitor = true,
+                                activeDisplayId = targetDisplayId,
                                 externalMonitorSummary = directDisplaySummary,
                                 suppressFullscreenExitOverlay = curExtSession.isRemoteCastDisplay,
                                 imeActive = directImeVisible,
@@ -708,6 +713,9 @@ class ExternalDesktopActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Idempotent: covers both Direct Extended (this window on the external display) and the
+        // Display 0 trackpad/standby host, where real hardware hover must also be observed.
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.install(this)
         if (runningInPresentationMode) {
             val showTrackpad = presentationTrackpadState.syncForEntryOrResume(
                 AppPrefs.isAutoShowPhoneTrackpadEnabled(this),
@@ -746,6 +754,11 @@ class ExternalDesktopActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.uninstallForOwner(this)
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.detachWindow(
+            display?.displayId ?: Display.DEFAULT_DISPLAY,
+            "ExternalDesktopActivity destroyed",
+        )
         cancelPendingRecovery()
         if (runningInPresentationMode) {
             ExternalTrackpadBridge.setPhoneTrackpadVisible(false, presentationTrackpadCloser)
@@ -781,10 +794,18 @@ class ExternalDesktopActivity : ComponentActivity() {
     }
 
     private fun dismissPresentation() {
-        BridgeClient.releaseExternalMouseRoutingAsync()
-        syncExternalDesktopAudioRoute(this, entering = false)
         val p = presentation
         presentation = null
+        // Ownership guard by the real publisher token, not by displayId: a rebuilt host on the SAME
+        // external display publishes a new owner, and the old host must not release routing for it.
+        val ownsLiveSession = ExternalTrackpadBridge.isOwner(this)
+        val hasNewerHost = ExternalTrackpadBridge.sessionFlow.value.isPhysicalActive && !ownsLiveSession
+        val releaseRouting = io.github.lengsukq.opaldesk.external.MouseTargetQueuePolicy
+            .shouldReleaseOnTeardown(ownsLiveSession, hasNewerHost)
+        if (releaseRouting) {
+            BridgeClient.releaseExternalMouseRoutingAsync()
+            syncExternalDesktopAudioRoute(this, entering = false)
+        }
         if (p != null) {
             BridgeClient.setDexImeSessionActive("external_desktop", false)
             try {

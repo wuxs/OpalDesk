@@ -13,6 +13,7 @@ import io.github.lengsukq.opaldesk.daemon.DaemonConfig;
 import io.github.lengsukq.opaldesk.daemon.WindowProfileStore;
 import io.github.lengsukq.opaldesk.daemon.compositor.CompositorEngine;
 import io.github.lengsukq.opaldesk.daemon.compositor.WindowSession;
+import io.github.lengsukq.opaldesk.daemon.input.DaemonMouseEdgePolicy;
 import io.github.lengsukq.opaldesk.daemon.input.DexImeManager;
 import io.github.lengsukq.opaldesk.daemon.input.ExternalMouseRouter;
 import io.github.lengsukq.opaldesk.daemon.input.PerDisplayInputRouter;
@@ -130,6 +131,7 @@ public final class BridgeBinderService extends Binder {
                     reply.writeInt(config.getAudioRouteMode());
                     reply.writeInt(config.getWindowSupersampleMode());
                     reply.writeInt(config.isForcePhoneSpeaker() ? 1 : 0);
+                    reply.writeInt(config.isExcludeExternalAppsFromRecents() ? 1 : 0);
                 }
                 return true;
             }
@@ -148,7 +150,13 @@ public final class BridgeBinderService extends Binder {
                 int right = data.readInt();
                 int bottom = data.readInt();
                 int userId = (data.dataAvail() >= 4) ? Math.max(0, data.readInt()) : 0;
-                int winId = compositor.openOrFocusWindow(pkg, cls, userId, profileCode, left, top, right, bottom);
+                String instanceKey = (data.dataAvail() > 0) ? data.readString() : "";
+                String intentAction = (data.dataAvail() > 0) ? data.readString() : "";
+                String intentDataUri = (data.dataAvail() > 0) ? data.readString() : "";
+                String customTitle = (data.dataAvail() > 0) ? data.readString() : "";
+                int winId = compositor.openOrFocusWindow(
+                        pkg, cls, userId, profileCode, left, top, right, bottom,
+                        instanceKey, intentAction, intentDataUri, customTitle);
                 if (reply != null) reply.writeInt(winId);
                 return true;
             }
@@ -470,12 +478,65 @@ public final class BridgeBinderService extends Binder {
             case BridgeProtocol.TX_SET_MOUSE_TARGET: {
                 int targetMode = data.readInt();
                 int externalDisplayId = data.readInt();
+                boolean hasEntryPos = false;
+                int entryEdge = BridgeProtocol.MOUSE_ENTRY_EDGE_NONE;
+                float entryX = 0f;
+                float entryY = 0f;
+                int targetW = 0;
+                int targetH = 0;
+                if (data.dataAvail() >= 24) {
+                    hasEntryPos = data.readInt() != 0;
+                    entryEdge = data.readInt();
+                    entryX = data.readFloat();
+                    entryY = data.readFloat();
+                    targetW = data.readInt();
+                    targetH = data.readInt();
+                }
                 int boundCount = (mouseRouter != null)
-                        ? mouseRouter.setMouseTarget(targetMode, externalDisplayId)
+                        ? mouseRouter.setMouseTarget(
+                                targetMode, externalDisplayId, hasEntryPos, entryEdge, entryX, entryY, targetW, targetH)
                         : 0;
                 if (reply != null) {
                     reply.writeInt(1);
                     reply.writeInt(boundCount);
+                }
+                return true;
+            }
+            case BridgeProtocol.TX_SET_MOUSE_AUTO_EDGE_CONFIG: {
+                boolean enabled = data.readInt() != 0;
+                int externalDisplayId = data.readInt();
+                int count = Math.max(0, Math.min(6, data.readInt()));
+                java.util.ArrayList<DaemonMouseEdgePolicy.ArrangedDisplayRect> layout =
+                        new java.util.ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    int dId = data.readInt();
+                    int x = data.readInt();
+                    int y = data.readInt();
+                    int w = data.readInt();
+                    int h = data.readInt();
+                    layout.add(new DaemonMouseEdgePolicy.ArrangedDisplayRect(dId, x, y, w, h));
+                }
+                boolean hasSeed = false;
+                int seedDisplayId = -1;
+                float seedX = 0f;
+                float seedY = 0f;
+                if (data.dataAvail() >= 16) {
+                    hasSeed = data.readInt() != 0;
+                    seedDisplayId = data.readInt();
+                    seedX = data.readFloat();
+                    seedY = data.readFloat();
+                }
+                boolean active = mouseRouter != null && mouseRouter.configureAutoEdge(
+                        enabled, externalDisplayId, layout, hasSeed, seedDisplayId, seedX, seedY);
+                if (reply != null) {
+                    reply.writeInt(active ? 1 : 0);
+                }
+                return true;
+            }
+            case BridgeProtocol.TX_ENABLE_CONNECTED_EXTERNAL_DISPLAYS: {
+                int enabledCount = (services != null) ? services.enableDisabledConnectedExternalDisplays() : 0;
+                if (reply != null) {
+                    reply.writeInt(enabledCount);
                 }
                 return true;
             }
@@ -827,6 +888,34 @@ public final class BridgeBinderService extends Binder {
                     }
                 }
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_SET_EXCLUDE_FROM_RECENTS: {
+                boolean enable = data.readInt() != 0;
+                config.setExcludeExternalAppsFromRecents(enable);
+                AndroidDisplayDriver drv = displayDriver;
+                if (drv != null) {
+                    drv.setExcludeAppsFromRecents(enable);
+                }
+                System.out.println("OPALDESK_EXCLUDE_FROM_RECENTS enabled=" + enable);
+                if (reply != null) reply.writeInt(1);
+                return true;
+            }
+            case BridgeProtocol.TX_QUERY_APP_SHORTCUTS: {
+                String authority = data.readString();
+                String method = data.readString();
+                String arg = (data.dataAvail() > 0) ? data.readString() : "";
+                if ("listShortcuts".equals(method)) {
+                    String json = (services != null) ? services.queryAppShortcutsJson(authority) : "";
+                    if (reply != null) reply.writeString(json);
+                    return true;
+                }
+                if ("getShortcutIcon".equals(method)) {
+                    byte[] png = (services != null) ? services.queryAppShortcutIconPng(authority, arg) : new byte[0];
+                    if (reply != null) reply.writeByteArray(png);
+                    return true;
+                }
+                if (reply != null) reply.writeString("");
                 return true;
             }
             case BridgeProtocol.TX_SHUTDOWN: {

@@ -262,6 +262,12 @@ internal fun syncExternalMouseRouting(ctx: Context, extDisplayId: Int) {
         BridgeClient.releaseExternalMouseRoutingAsync()
         return
     }
+    if (AppPrefs.isMouseAutoEdgeEnabled(ctx)) {
+        // Automatic edge switching owns the routing for this session. Re-applying the manual fallback
+        // here (on every resume / new intent) would yank the pointer back and fight the session's
+        // effective side; the fallback is only used when auto is off.
+        return
+    }
     val mode = AppPrefs.getMouseTarget(ctx)
     BridgeClient.setMouseTargetAsync(mode, extDisplayId)
 }

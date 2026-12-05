@@ -201,6 +201,15 @@ object ExternalTrackpadBridge {
         }
     }
 
+    /** True when [owner] is the activity that published the live physical session. */
+    fun isOwner(owner: Any?): Boolean {
+        if (owner == null) return false
+        return ownerToken === owner
+    }
+
+    /** Read-only owner snapshot for validity checks performed off the publishing thread. */
+    fun currentOwner(): Any? = ownerToken
+
     fun registerDirectSink(sink: DirectExternalTrackpadSink) {
         directSink = sink
         _directCursorFlow.value = sink.currentCursorX() to sink.currentCursorY()
