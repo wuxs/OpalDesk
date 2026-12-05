@@ -358,6 +358,29 @@ public final class AndroidServices {
         return AndroidActivityLauncher.callContentProviderExternal(authority, userId, method, arg, extras);
     }
 
+    /**
+     * Queries a read-only shortcut catalog exposed by an installed app's ContentProvider under
+     * {@code com.android.shell (uid=2000)}, bypassing OEM third-party AutoStart/ChainStart blocks
+     * when the target app process is currently stopped.
+     */
+    public String queryAppShortcutsJson(String authority) {
+        if (!TaskLaunchPolicy.isSafeProviderAuthority(authority)) return "";
+        Bundle res = callContentProviderExternal(authority.trim(), 0, "listShortcuts", null, null);
+        if (res == null) return "";
+        String json = res.getString("shortcutsJson");
+        return (json != null) ? json : "";
+    }
+
+    public byte[] queryAppShortcutIconPng(String authority, String shortcutId) {
+        if (!TaskLaunchPolicy.isSafeProviderAuthority(authority) || shortcutId == null || shortcutId.trim().isEmpty()) {
+            return new byte[0];
+        }
+        Bundle res = callContentProviderExternal(authority.trim(), 0, "getShortcutIcon", shortcutId.trim(), null);
+        if (res == null) return new byte[0];
+        byte[] bytes = res.getByteArray("iconPng");
+        return (bytes != null) ? bytes : new byte[0];
+    }
+
     public static void setActionButton(MotionEvent ev, int actionButton) {
         if (ev == null || actionButton == 0) return;
         if (!sSetActionButtonChecked) {

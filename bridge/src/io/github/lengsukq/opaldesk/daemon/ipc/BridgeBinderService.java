@@ -901,6 +901,23 @@ public final class BridgeBinderService extends Binder {
                 if (reply != null) reply.writeInt(1);
                 return true;
             }
+            case BridgeProtocol.TX_QUERY_APP_SHORTCUTS: {
+                String authority = data.readString();
+                String method = data.readString();
+                String arg = (data.dataAvail() > 0) ? data.readString() : "";
+                if ("listShortcuts".equals(method)) {
+                    String json = (services != null) ? services.queryAppShortcutsJson(authority) : "";
+                    if (reply != null) reply.writeString(json);
+                    return true;
+                }
+                if ("getShortcutIcon".equals(method)) {
+                    byte[] png = (services != null) ? services.queryAppShortcutIconPng(authority, arg) : new byte[0];
+                    if (reply != null) reply.writeByteArray(png);
+                    return true;
+                }
+                if (reply != null) reply.writeString("");
+                return true;
+            }
             case BridgeProtocol.TX_SHUTDOWN: {
                 System.out.println("OPALDESK_SHUTDOWN_REQUESTED");
                 shutdownTrigger.run();

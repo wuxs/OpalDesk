@@ -146,6 +146,15 @@ fun OpalCompositorWorkspace(
             scope.launch(Dispatchers.IO) { AppCatalogRepository.prewarmIcons(ctx, ui.allApps) }
         }
 
+        // Refresh app/shortcut catalog when opening App Drawer or Spotlight if stale or previously degraded
+        // (e.g. picks up newly added/renamed web apps or recovers immediately after daemon connects).
+        LaunchedEffect(ui.showAppDrawer, ui.showSpotlight) {
+            if ((ui.showAppDrawer || ui.showSpotlight) && AppCatalogRepository.shouldRefreshOnDrawerOpen()) {
+                ui.allApps = AppCatalogRepository.loadLaunchableApps(ctx, forceReload = true)
+                scope.launch(Dispatchers.IO) { AppCatalogRepository.prewarmIcons(ctx, ui.allApps) }
+            }
+        }
+
         // Keep hostScreenOff status indicator synced if the user wakes Display 0 via power button
         // (relaxed 5s interval halves idle Binder wakeups).
         LaunchedEffect(status.connected, status.hostScreenOff) {

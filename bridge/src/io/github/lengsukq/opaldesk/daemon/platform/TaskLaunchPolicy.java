@@ -152,6 +152,21 @@ public final class TaskLaunchPolicy {
         return currentTaskDisplayId == 0 && windowVirtualDisplayId > 0;
     }
 
+    /** Validates a ContentProvider authority used for app-exposed OpalDesk shortcut queries. */
+    public static boolean isSafeProviderAuthority(String authority) {
+        if (authority == null) return false;
+        String s = authority.trim();
+        if (s.length() < 3 || s.length() > 160) return false;
+        if (s.startsWith(".") || s.endsWith(".") || !s.contains(".")) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     /** Validates an optional custom Intent action passed for shortcut/multi-instance launches. */
     public static boolean isSafeLaunchAction(String action) {
         if (action == null) return false;

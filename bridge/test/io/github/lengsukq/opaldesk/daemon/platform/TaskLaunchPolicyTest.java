@@ -315,6 +315,10 @@ public class TaskLaunchPolicyTest {
 
     @Test
     public void shortcutActionAndDataUriValidationAndAmStartArgs() {
+        assertTrue(TaskLaunchPolicy.isSafeProviderAuthority("com.kasm.shell.opaldesk.shortcuts"));
+        assertFalse(TaskLaunchPolicy.isSafeProviderAuthority("nodot"));
+        assertFalse(TaskLaunchPolicy.isSafeProviderAuthority("com.bad/path"));
+        assertFalse(TaskLaunchPolicy.isSafeProviderAuthority(".leading.dot"));
         assertTrue(TaskLaunchPolicy.isSafeLaunchAction("com.kasm.shell.OPEN_APP"));
         assertFalse(TaskLaunchPolicy.isSafeLaunchAction("bad; rm -rf /"));
         assertTrue(TaskLaunchPolicy.isSafeLaunchDataUri("kasmweb://app/app-c439e8907c17"));

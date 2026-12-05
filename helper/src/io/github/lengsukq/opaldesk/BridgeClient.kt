@@ -728,6 +728,9 @@ object BridgeClient {
     // ---- Window Operations & Logs Facade (BridgeClientWindowOps.kt) ----
     fun refreshSceneSnapshot(): CompositorScene = refreshSceneSnapshotImpl()
     fun fetchSecondaryUserAppsJson(): String = fetchSecondaryUserAppsJsonImpl()
+    fun fetchAppShortcutsJson(authority: String): String? = fetchAppShortcutsJsonImpl(authority)
+    fun fetchAppShortcutIconPng(authority: String, shortcutId: String): ByteArray? =
+        fetchAppShortcutIconPngImpl(authority, shortcutId)
 
     fun openWindow(
         pkg: String,

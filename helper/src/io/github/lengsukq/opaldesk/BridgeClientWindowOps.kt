@@ -28,6 +28,43 @@ internal fun BridgeClient.fetchSecondaryUserAppsJsonImpl(): String {
     }?.takeIf { it.isNotBlank() } ?: "[]"
 }
 
+internal fun BridgeClient.fetchAppShortcutsJsonImpl(authority: String): String? {
+    val cleanAuth = authority.trim()
+    if (cleanAuth.isEmpty()) return null
+    val svc = getService() ?: return null
+    return transact(
+        svc,
+        BridgeProtocol.Tx.QUERY_APP_SHORTCUTS,
+        oneway = false,
+        writeArgs = { d ->
+            d.writeString(cleanAuth)
+            d.writeString("listShortcuts")
+            d.writeString("")
+        },
+    ) { reply ->
+        reply.readString()?.takeIf { it.isNotBlank() }
+    }
+}
+
+internal fun BridgeClient.fetchAppShortcutIconPngImpl(authority: String, shortcutId: String): ByteArray? {
+    val cleanAuth = authority.trim()
+    val cleanId = shortcutId.trim()
+    if (cleanAuth.isEmpty() || cleanId.isEmpty()) return null
+    val svc = getService() ?: return null
+    return transact(
+        svc,
+        BridgeProtocol.Tx.QUERY_APP_SHORTCUTS,
+        oneway = false,
+        writeArgs = { d ->
+            d.writeString(cleanAuth)
+            d.writeString("getShortcutIcon")
+            d.writeString(cleanId)
+        },
+    ) { reply ->
+        reply.createByteArray()?.takeIf { it.isNotEmpty() }
+    }
+}
+
 internal fun BridgeClient.openWindowImpl(
     pkg: String,
     activityClass: String,

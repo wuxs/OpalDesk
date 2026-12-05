@@ -57,6 +57,8 @@ object AppCatalogRepository {
     const val PROVIDER_METHOD_GET_SHORTCUT_ICON = "getShortcutIcon"
     const val EXTRA_SHORTCUTS_JSON = "shortcutsJson"
     const val EXTRA_ICON_PNG = "iconPng"
+    private const val SHORTCUT_CACHE_PREFS = "opaldesk_shortcut_catalog_cache_v1"
+    private const val SHORTCUT_ICON_CACHE_DIR = "opaldesk_shortcut_icons"
 
     private val iconCache = object : LruCache<String, ImageBitmap>(640) {}
     private val shortcutEntriesByKey = java.util.concurrent.ConcurrentHashMap<String, InstalledAppEntry>()
@@ -66,6 +68,15 @@ object AppCatalogRepository {
 
     @Volatile
     private var cachedWithDaemonSecondary: Boolean = false
+
+    @Volatile
+    private var cachedWithLiveShortcuts: Boolean = false
+
+    @Volatile
+    private var lastLoadedAtMs: Long = 0L
+
+    fun shouldRefreshOnDrawerOpen(nowMs: Long = System.currentTimeMillis()): Boolean =
+        !cachedWithLiveShortcuts || (nowMs - lastLoadedAtMs) >= 15_000L
 
     fun formatProfileBadge(ctx: Context, profileType: String, userId: Int): String {
         if (userId <= 0) return ""
@@ -79,7 +90,10 @@ object AppCatalogRepository {
 
     suspend fun loadLaunchableApps(ctx: Context, forceReload: Boolean = false): List<InstalledAppEntry> {
         val daemonReady = BridgeClient.isBinderAliveFast()
-        if (!forceReload && cachedApps.isNotEmpty() && (!daemonReady || cachedWithDaemonSecondary)) {
+        if (!forceReload
+            && cachedApps.isNotEmpty()
+            && (!daemonReady || (cachedWithDaemonSecondary && cachedWithLiveShortcuts))
+        ) {
             return cachedApps
         }
         return withContext(Dispatchers.IO) {
@@ -121,14 +135,17 @@ object AppCatalogRepository {
 
             // App-exposed multi-instance shortcuts (e.g. web-app managers declaring META_SHORTCUT_PROVIDER).
             val freshShortcutMap = HashMap<String, InstalledAppEntry>()
+            var allShortcutProvidersLive = true
             for ((providerPkg, authority) in discoveredShortcutProviders) {
-                val shortcuts = queryShortcutProviderEntries(appCtx, providerPkg, authority)
+                val (shortcuts, liveOk) = queryShortcutProviderEntries(appCtx, providerPkg, authority)
+                if (!liveOk) allShortcutProvidersLive = false
                 for (sc in shortcuts) {
                     if (!seenKeys.add(sc.appKey)) continue
                     out.add(sc)
                     freshShortcutMap[sc.appKey] = sc
                 }
             }
+            pruneStaleShortcutDiskCache(appCtx, discoveredShortcutProviders)
             shortcutEntriesByKey.clear()
             shortcutEntriesByKey.putAll(freshShortcutMap)
 
@@ -171,6 +188,8 @@ object AppCatalogRepository {
             }
             cachedApps = out
             cachedWithDaemonSecondary = daemonUsed
+            cachedWithLiveShortcuts = allShortcutProvidersLive
+            lastLoadedAtMs = System.currentTimeMillis()
             out
         }
     }
@@ -228,18 +247,37 @@ object AppCatalogRepository {
         ctx: Context,
         ownerPkg: String,
         authority: String,
-    ): List<InstalledAppEntry> {
-        val bundle = runCatching {
+    ): Pair<List<InstalledAppEntry>, Boolean> {
+        // 1. Direct local ContentProvider call (fast when target app is running / AutoStart allowed).
+        val localJson = runCatching {
             ctx.contentResolver.call(
                 Uri.parse("content://$authority"),
                 PROVIDER_METHOD_LIST_SHORTCUTS,
                 null,
                 null,
-            )
-        }.getOrNull() ?: return emptyList()
-        val json = bundle.getString(EXTRA_SHORTCUTS_JSON).orEmpty()
-        if (json.isBlank()) return emptyList()
-        return AppProfileKey.parseAppShortcutsJson(json, ownerPkg, authority).map { rec ->
+            )?.getString(EXTRA_SHORTCUTS_JSON)
+        }.getOrNull()?.trim()
+
+        // 2. Shell daemon (uid=2000) fallback bypasses OEM AutoStart/ChainStart blocks (e.g. HyperOS)
+        //    when the target app process was reclaimed overnight or after reboot.
+        val liveJson = localJson?.takeIf { it.startsWith("[") }
+            ?: runCatching { BridgeClient.fetchAppShortcutsJson(authority)?.trim() }.getOrNull()
+                ?.takeIf { it.startsWith("[") }
+
+        val cacheKey = "$ownerPkg|$authority"
+        val prefs = ctx.getSharedPreferences(SHORTCUT_CACHE_PREFS, Context.MODE_PRIVATE)
+        val effectiveJson: String
+        val liveOk: Boolean
+        if (liveJson != null) {
+            prefs.edit().putString(cacheKey, liveJson).apply()
+            effectiveJson = liveJson
+            liveOk = true
+        } else {
+            effectiveJson = prefs.getString(cacheKey, null).orEmpty()
+            liveOk = false
+        }
+        if (effectiveJson.isBlank()) return emptyList<InstalledAppEntry>() to liveOk
+        val entries = AppProfileKey.parseAppShortcutsJson(effectiveJson, ownerPkg, authority).map { rec ->
             InstalledAppEntry(
                 pkg = rec.pkg,
                 activityClass = rec.activityClass,
@@ -252,6 +290,20 @@ object AppCatalogRepository {
                 shortcutProviderAuthority = rec.providerAuthority,
                 shortcutId = rec.shortcutId,
             )
+        }
+        return entries to liveOk
+    }
+
+    private fun pruneStaleShortcutDiskCache(ctx: Context, activeProviders: Map<String, String>) {
+        runCatching {
+            val prefs = ctx.getSharedPreferences(SHORTCUT_CACHE_PREFS, Context.MODE_PRIVATE)
+            val activeKeys = activeProviders.entries.map { "${it.key}|${it.value}" }.toHashSet()
+            val staleKeys = prefs.all.keys.filter { !activeKeys.contains(it) }
+            if (staleKeys.isNotEmpty()) {
+                val editor = prefs.edit()
+                staleKeys.forEach { editor.remove(it) }
+                editor.apply()
+            }
         }
     }
 
@@ -333,20 +385,41 @@ object AppCatalogRepository {
     }
 
     private fun loadShortcutProviderIcon(ctx: Context, entry: InstalledAppEntry): Bitmap? {
-        val bytes = runCatching {
+        val shortcutArg = entry.shortcutId.ifEmpty { entry.instanceKey }
+        val diskFile = shortcutIconCacheFile(ctx, entry.appKey)
+        val liveBytes = runCatching {
             val res = ctx.contentResolver.call(
                 Uri.parse("content://${entry.shortcutProviderAuthority}"),
                 PROVIDER_METHOD_GET_SHORTCUT_ICON,
-                entry.shortcutId.ifEmpty { entry.instanceKey },
+                shortcutArg,
                 null,
             )
             res?.getByteArray(EXTRA_ICON_PNG)
-        }.getOrNull() ?: return null
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: runCatching {
+                BridgeClient.fetchAppShortcutIconPng(entry.shortcutProviderAuthority, shortcutArg)
+            }.getOrNull()?.takeIf { it.isNotEmpty() }
+
+        val bytes = if (liveBytes != null) {
+            runCatching {
+                diskFile.parentFile?.mkdirs()
+                diskFile.writeBytes(liveBytes)
+            }
+            liveBytes
+        } else {
+            runCatching { if (diskFile.isFile) diskFile.readBytes() else null }.getOrNull()
+        } ?: return null
+
         if (bytes.isEmpty()) return null
         val decoded = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
             ?: return null
         if (decoded.width <= TARGET_ICON_PX && decoded.height <= TARGET_ICON_PX) return decoded
         return Bitmap.createScaledBitmap(decoded, TARGET_ICON_PX, TARGET_ICON_PX, true)
+    }
+
+    private fun shortcutIconCacheFile(ctx: Context, appKey: String): java.io.File {
+        val safeName = appKey.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(120)
+        return java.io.File(java.io.File(ctx.cacheDir, SHORTCUT_ICON_CACHE_DIR), "$safeName.png")
     }
 
     fun getAppIcon(

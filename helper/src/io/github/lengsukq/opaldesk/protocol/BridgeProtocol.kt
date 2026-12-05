@@ -109,6 +109,7 @@ object BridgeProtocol {
         const val SET_MOUSE_AUTO_EDGE_CONFIG = 60
         const val ENABLE_CONNECTED_EXTERNAL_DISPLAYS = 61
         const val SET_EXCLUDE_FROM_RECENTS = 62
+        const val QUERY_APP_SHORTCUTS = 63
         const val SHUTDOWN = 99
     }
 
