@@ -311,6 +311,32 @@ public class TaskLaunchPolicyTest {
         assertTrue(TaskLaunchPolicy.isTaskMovedToHostDisplay(0, 18));
         assertFalse(TaskLaunchPolicy.isTaskMovedToHostDisplay(18, 18));
         assertFalse(TaskLaunchPolicy.isTaskMovedToHostDisplay(-1, 18));
+
+        assertEquals(
+                "io.github.lengsukq.opaldesk.EXTRA_EXCLUDE_FROM_RECENTS",
+                TaskLaunchPolicy.EXTRA_EXCLUDE_FROM_RECENTS);
+        Map<String, Object> excludeExtras = new LinkedHashMap<>();
+        excludeExtras.put(TaskLaunchPolicy.EXTRA_EXCLUDE_FROM_RECENTS, true);
+        String[] excludeCmd = TaskLaunchPolicy.buildAmStartArgs(
+                "com.kasm.shell/.WebEntryActivity",
+                18,
+                TaskLaunchPolicy.WINDOWING_MODE_FULLSCREEN,
+                TaskLaunchPolicy.applyRecentsExclusionFlag(0x10010000, true),
+                excludeExtras,
+                0,
+                "com.kasm.shell.OPEN_APP",
+                "kasmweb://app/app-c439e8907c17");
+        assertEquals(
+                Arrays.asList(
+                        "am", "start",
+                        "--display", "18",
+                        "--windowingMode", "1",
+                        "-f", "0x10810000",
+                        "-a", "com.kasm.shell.OPEN_APP",
+                        "-d", "kasmweb://app/app-c439e8907c17",
+                        "-n", "com.kasm.shell/.WebEntryActivity",
+                        "--ez", TaskLaunchPolicy.EXTRA_EXCLUDE_FROM_RECENTS, "true"),
+                Arrays.asList(excludeCmd));
     }
 
     @Test

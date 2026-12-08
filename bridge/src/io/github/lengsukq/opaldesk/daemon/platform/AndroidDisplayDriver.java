@@ -472,6 +472,9 @@ public final class AndroidDisplayDriver
         launchIntent.addFlags(TaskLaunchPolicy.applyRecentsExclusionFlag(
                 Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION,
                 excludeFromRecents));
+        if (excludeFromRecents) {
+            launchIntent.putExtra(TaskLaunchPolicy.EXTRA_EXCLUDE_FROM_RECENTS, true);
+        }
         if (!startActivityWithAmFallback(launchIntent, launchOpts, displayId, cleanedBeforeLaunch, safeUserId)) {
             System.err.println("OPALDESK_LAUNCH_START_FAIL pkg=" + pkg + " user=" + safeUserId
                     + " displayId=" + displayId);

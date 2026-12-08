@@ -26,6 +26,9 @@ public final class TaskLaunchPolicy {
     public static final int WINDOWING_MODE_FULLSCREEN = 1;
     /** Mirror of {@code Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS} for pure-JVM policy tests. */
     public static final int FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS = 0x00800000;
+    /** Explicit opt-in extra forwarded to shortcut trampolines when external apps are excluded from Recents. */
+    public static final String EXTRA_EXCLUDE_FROM_RECENTS =
+            "io.github.lengsukq.opaldesk.EXTRA_EXCLUDE_FROM_RECENTS";
 
     /** Minimum standalone horizontal left offset (px) when parent task width is unavailable. */
     private static final int MIN_STANDALONE_LEFT_INSET_PX = 200;
