@@ -661,6 +661,18 @@ object ProfileConfigStore {
         return value.takeIf { it in MIN_DPI..MAX_DPI }
     }
 
+    /** Keeps only ASCII digits (up to 4 chars) for manual DPI text fields. */
+    fun sanitizeManualDpiInput(raw: String?): String =
+        raw.orEmpty().filter { it in '0'..'9' }.take(4)
+
+    /**
+     * Resolves the DPI value to commit from Per-App Display Settings:
+     * - When [custom] is `false`, returns `0` (follow global / clear override).
+     * - When [custom] is `true`, parses [manualDpiText] within `[MIN_DPI, MAX_DPI]` or returns `null` if invalid.
+     */
+    fun resolvePerAppEditorDpiSubmission(custom: Boolean, manualDpiText: String?): Int? =
+        if (!custom) 0 else parseManualDpiInput(manualDpiText)
+
     fun toJson(state: ProfileStoreState): String = ProfileConfigCodec.toJson(state)
 
     fun fromJson(raw: String?): ProfileStoreState? = ProfileConfigCodec.fromJson(raw)

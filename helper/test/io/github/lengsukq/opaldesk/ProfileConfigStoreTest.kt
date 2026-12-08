@@ -345,4 +345,28 @@ class ProfileConfigStoreTest {
         assertEquals(null, ProfileConfigStore.parseManualDpiInput("abc"))
         assertEquals(null, ProfileConfigStore.parseManualDpiInput(null))
     }
+
+    @Test
+    fun sanitizeManualDpiInputFiltersNonDigitsAndCapsLength() {
+        assertEquals("275", ProfileConfigStore.sanitizeManualDpiInput(" 275px "))
+        assertEquals("1234", ProfileConfigStore.sanitizeManualDpiInput("12345"))
+        assertEquals("", ProfileConfigStore.sanitizeManualDpiInput(""))
+        assertEquals("", ProfileConfigStore.sanitizeManualDpiInput("abc"))
+        assertEquals("", ProfileConfigStore.sanitizeManualDpiInput(null))
+        assertEquals("185", ProfileConfigStore.sanitizeManualDpiInput("185"))
+    }
+
+    @Test
+    fun resolvePerAppEditorDpiSubmissionValidatesCustomAndFollowGlobalModes() {
+        assertEquals(0, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = false, manualDpiText = ""))
+        assertEquals(0, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = false, manualDpiText = "99"))
+        assertEquals(0, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = false, manualDpiText = "275"))
+        assertEquals(120, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "120"))
+        assertEquals(275, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "275"))
+        assertEquals(560, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "560"))
+        assertEquals(null, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = ""))
+        assertEquals(null, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "119"))
+        assertEquals(null, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "561"))
+        assertEquals(null, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "abc"))
+    }
 }

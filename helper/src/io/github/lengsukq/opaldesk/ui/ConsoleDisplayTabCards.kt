@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -32,6 +34,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.BridgeClient
@@ -642,8 +646,42 @@ internal fun GlobalDpiManualInputRow(
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
+    DpiManualInputRow(
+        currentDpi = currentDpi,
+        onApplyDpi = onApplyDpi,
+        appliedToastText = { parsed -> ctx.getString(R.string.display_dpi_manual_applied_toast, parsed) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun DpiManualInputRow(
+    currentDpi: Int,
+    onApplyDpi: (Int) -> Unit,
+    appliedToastText: (Int) -> String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val ctx = LocalContext.current
     var text by remember(currentDpi) {
         mutableStateOf(if (currentDpi in ProfileConfigStore.MIN_DPI..ProfileConfigStore.MAX_DPI) currentDpi.toString() else "")
+    }
+    val commit = {
+        val parsed = ProfileConfigStore.parseManualDpiInput(text)
+        if (parsed != null) {
+            onApplyDpi(parsed)
+            Toast.makeText(ctx, appliedToastText(parsed), Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(
+                ctx,
+                ctx.getString(
+                    R.string.display_dpi_manual_invalid_toast,
+                    ProfileConfigStore.MIN_DPI,
+                    ProfileConfigStore.MAX_DPI,
+                ),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
     }
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -653,12 +691,18 @@ internal fun GlobalDpiManualInputRow(
         Box(modifier = Modifier.weight(1f)) {
             OpalTextInput(
                 value = text,
-                onValueChange = { next -> text = next.take(16) },
+                onValueChange = { next -> text = ProfileConfigStore.sanitizeManualDpiInput(next) },
                 placeholder = stringResource(
                     R.string.display_dpi_manual_placeholder,
                     ProfileConfigStore.MIN_DPI,
                     ProfileConfigStore.MAX_DPI,
                 ),
+                enabled = enabled,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { if (enabled) commit() }),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -666,28 +710,9 @@ internal fun GlobalDpiManualInputRow(
             label = stringResource(R.string.display_dpi_manual_apply),
             compact = true,
             filled = true,
+            enabled = enabled,
             accent = OpalPalette.AccentBlue,
-            onClick = {
-                val parsed = ProfileConfigStore.parseManualDpiInput(text)
-                if (parsed != null) {
-                    onApplyDpi(parsed)
-                    Toast.makeText(
-                        ctx,
-                        ctx.getString(R.string.display_dpi_manual_applied_toast, parsed),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                } else {
-                    Toast.makeText(
-                        ctx,
-                        ctx.getString(
-                            R.string.display_dpi_manual_invalid_toast,
-                            ProfileConfigStore.MIN_DPI,
-                            ProfileConfigStore.MAX_DPI,
-                        ),
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                }
-            },
+            onClick = commit,
         )
     }
 }

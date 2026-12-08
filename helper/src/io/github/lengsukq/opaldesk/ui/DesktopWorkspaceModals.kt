@@ -1,5 +1,6 @@
 package io.github.lengsukq.opaldesk.ui
 
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,6 +22,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -39,6 +42,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -291,6 +296,7 @@ fun PerAppDpiEditorModal(
     isOpen: Boolean = true,
     panelModifier: Modifier = Modifier,
 ) {
+    val ctx = LocalContext.current
     val range = ProfileConfigStore.MIN_DPI..ProfileConfigStore.MAX_DPI
     val autoDpi = when {
         effectiveWindowDpi in range -> effectiveWindowDpi
@@ -299,14 +305,33 @@ fun PerAppDpiEditorModal(
     }
     var custom by remember(pkg) { mutableStateOf(currentCustomDpi > 0) }
     var dpiVal by remember(pkg) { mutableIntStateOf(if (currentCustomDpi in range) currentCustomDpi else autoDpi) }
+    var manualDpiText by remember(pkg) { mutableStateOf(dpiVal.toString()) }
     var cropEnabled by remember(pkg) { mutableStateOf(currentTopCropDp > 0) }
     var cropDp by remember(pkg) {
         mutableIntStateOf(if (currentTopCropDp > 0) currentTopCropDp else ProfileConfigStore.DEFAULT_TOP_CROP_DP)
     }
     val dismiss by rememberUpdatedState(onDismiss)
     val acceptsInput by rememberUpdatedState(isOpen)
-    val displayDpi = if (custom) dpiVal else autoDpi
+    val parsedManualDpi = ProfileConfigStore.parseManualDpiInput(manualDpiText)
+    val manualInputInvalid = custom && parsedManualDpi == null
+    val displayDpi = parsedManualDpi ?: dpiVal
     val displayCrop = if (cropEnabled) cropDp else 0
+    val submitEditor = {
+        val resolvedDpi = ProfileConfigStore.resolvePerAppEditorDpiSubmission(
+            custom = custom,
+            manualDpiText = manualDpiText,
+        )
+        if (resolvedDpi != null) {
+            onApply(resolvedDpi, displayCrop)
+            onDismiss()
+        } else {
+            Toast.makeText(
+                ctx,
+                ctx.getString(R.string.display_dpi_manual_invalid_toast, range.first, range.last),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center,
@@ -329,7 +354,6 @@ fun PerAppDpiEditorModal(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                val ctx = LocalContext.current
                 val appIcon = remember(pkg) { AppCatalogRepository.getAppIcon(ctx, pkg) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (appIcon != null) {
@@ -349,23 +373,88 @@ fun PerAppDpiEditorModal(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween) {
                         OpalText(stringResource(R.string.app_display_editor_density), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        OpalText(if (custom) "$displayDpi DPI" else stringResource(R.string.app_display_editor_follow_global),
-                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = OpalPalette.AccentBlue)
+                        val densityLabel = when {
+                            !custom -> stringResource(R.string.app_display_editor_follow_global)
+                            manualInputInvalid -> "${range.first}–${range.last} DPI"
+                            else -> "$displayDpi DPI"
+                        }
+                        val densityColor = if (manualInputInvalid) OpalPalette.AccentDanger else OpalPalette.AccentBlue
+                        OpalText(densityLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = densityColor)
                     }
                     OpalSegmentedRow(
                         options = listOf(stringResource(R.string.app_display_editor_follow_global), stringResource(R.string.app_display_editor_custom)),
                         selectedIndex = if (custom) 1 else 0,
-                        onSelect = { if (isOpen) custom = it == 1 },
+                        onSelect = {
+                            if (isOpen) {
+                                val nextCustom = it == 1
+                                if (nextCustom && !custom && ProfileConfigStore.parseManualDpiInput(manualDpiText) == null) {
+                                    manualDpiText = dpiVal.toString()
+                                }
+                                custom = nextCustom
+                            }
+                        },
                     )
                     if (custom) {
-                        OpalGlassSlider(value = dpiVal.toFloat(), valueRange = range.first.toFloat()..range.last.toFloat(),
-                            onValueChange = { if (isOpen) dpiVal = snapDpiStep(it) }, modifier = Modifier.fillMaxWidth())
+                        OpalGlassSlider(
+                            value = dpiVal.toFloat(),
+                            valueRange = range.first.toFloat()..range.last.toFloat(),
+                            onValueChange = {
+                                if (isOpen) {
+                                    val snapped = snapDpiStep(it)
+                                    dpiVal = snapped
+                                    manualDpiText = snapped.toString()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             DPI_PRESET_OPTIONS.forEach { preset ->
-                                OpalButton(label = "$preset", compact = true, filled = dpiVal == preset, enabled = isOpen,
-                                    accent = if (dpiVal == preset) OpalPalette.AccentBlue else OpalPalette.TextSecondary,
-                                    onClick = { dpiVal = preset }, modifier = Modifier.weight(1f))
+                                OpalButton(
+                                    label = "$preset",
+                                    compact = true,
+                                    filled = displayDpi == preset,
+                                    enabled = isOpen,
+                                    accent = if (displayDpi == preset) OpalPalette.AccentBlue else OpalPalette.TextSecondary,
+                                    onClick = {
+                                        dpiVal = preset
+                                        manualDpiText = preset.toString()
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                OpalTextInput(
+                                    value = manualDpiText,
+                                    onValueChange = { next ->
+                                        if (isOpen) {
+                                            val sanitized = ProfileConfigStore.sanitizeManualDpiInput(next)
+                                            manualDpiText = sanitized
+                                            ProfileConfigStore.parseManualDpiInput(sanitized)?.let { dpiVal = it }
+                                        }
+                                    },
+                                    placeholder = stringResource(R.string.display_dpi_manual_placeholder, range.first, range.last),
+                                    enabled = isOpen,
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Number,
+                                        imeAction = ImeAction.Done,
+                                    ),
+                                    keyboardActions = KeyboardActions(onDone = { if (isOpen) submitEditor() }),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            OpalText(
+                                text = "DPI",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (manualInputInvalid) OpalPalette.AccentDanger else OpalPalette.TextSecondary,
+                            )
                         }
                     }
                 }
@@ -415,6 +504,7 @@ fun PerAppDpiEditorModal(
                         onClick = {
                             custom = false
                             dpiVal = autoDpi
+                            manualDpiText = autoDpi.toString()
                             cropEnabled = false
                             cropDp = ProfileConfigStore.DEFAULT_TOP_CROP_DP
                             onPreviewTopCrop(0)
@@ -422,10 +512,7 @@ fun PerAppDpiEditorModal(
                     OpalButton(label = stringResource(R.string.common_cancel), enabled = isOpen, compact = true, filled = false,
                         onClick = onDismiss, modifier = Modifier.weight(.85f))
                     OpalButton(label = stringResource(R.string.app_display_editor_apply), enabled = isOpen, compact = true,
-                        onClick = {
-                            onApply(if (custom) dpiVal else 0, displayCrop)
-                            onDismiss()
-                        }, modifier = Modifier.weight(1.2f))
+                        onClick = submitEditor, modifier = Modifier.weight(1.2f))
                 }
             }
         }
@@ -669,7 +756,7 @@ private fun OpenWindowDpiControlCard(
                 shape = cardShape,
             )
             .padding(horizontal = 9.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -725,6 +812,16 @@ private fun OpenWindowDpiControlCard(
                 }
             },
             modifier = Modifier.fillMaxWidth(),
+        )
+        DpiManualInputRow(
+            currentDpi = draftWinDpi,
+            onApplyDpi = { dpi ->
+                draftWinDpi = dpi
+                onCommitDpi(dpi)
+            },
+            appliedToastText = { parsed ->
+                ctx.getString(R.string.workspace_app_dpi_applied, parsed, win.title)
+            },
         )
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Row(
