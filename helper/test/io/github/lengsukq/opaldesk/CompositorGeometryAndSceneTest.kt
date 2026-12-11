@@ -16,6 +16,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CompositorGeometryAndSceneTest {
+    @Test
+    fun dockSideReservationsApplyToTilingAndSnap() {
+        for ((left, right) in listOf(80f to 0f, 0f to 80f)) {
+            val frames = CompositorGeometry.computeTilingFrames(WindowTilingLayout.SPLIT_2_COLS, 2, 1920, 1200, 2f, 0f, 0f, left, right)
+            assertEquals(2, frames.size)
+            assertTrue(frames.all { it.left >= (left * 2).toInt() && it.right <= 1920 - (right * 2).toInt() })
+            assertTrue(frames[0].right < frames[1].left)
+            val max = CompositorGeometry.computeSnapPreviewRect(BridgeProtocol.Presentation.MAXIMIZED, 1920, 1200, 2f, 0f, 0f, left, right)
+            assertTrue(max.left >= (left * 2).toInt() && max.right <= 1920 - (right * 2).toInt())
+        }
+        val noDock = CompositorGeometry.computeSnapPreviewRect(BridgeProtocol.Presentation.MAXIMIZED, 1920, 1200, 2f, 0f, 0f)
+        assertEquals(12, noDock.left)
+        assertEquals(1908, noDock.right)
+    }
 
     @Test
     fun clampMoveKeepsHeaderReachableWithinCanvasBounds() {
@@ -433,8 +447,6 @@ class CompositorGeometryAndSceneTest {
         pkg = "com.example.w$id",
         activityClass = "",
         title = "Win $id",
-        profileName = "DESKTOP",
-        profileCode = BridgeProtocol.Profile.DESKTOP,
         state = state,
         presentation = BridgeProtocol.Presentation.FLOATING,
         frame = WindowRect(100, 100, 900, 700),

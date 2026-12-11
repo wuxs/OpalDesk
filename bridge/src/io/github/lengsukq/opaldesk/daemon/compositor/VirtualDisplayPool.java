@@ -36,7 +36,17 @@ public final class VirtualDisplayPool {
 
         void resizeVirtualDisplay(Object handle, int width, int height, int dpi);
 
+        default boolean resizeAndVerify(Object handle, int width, int height, int dpi) {
+            resizeVirtualDisplay(handle, width, height, dpi);
+            return true;
+        }
+
         void setVirtualDisplaySurface(Object handle, Object surface);
+
+        default boolean detachVirtualDisplaySurface(Object handle) {
+            setVirtualDisplaySurface(handle, null);
+            return true;
+        }
 
         default void setSurfaceFrameRate(Object surface, float fps) {}
 
@@ -45,12 +55,29 @@ public final class VirtualDisplayPool {
         byte[] captureTaskSnapshotBytes(int taskId);
     }
 
+    /** A resize belongs to the specific lease and revision reserved by the caller. */
+    public static final class ResizeRequest {
+        private final Lease lease;
+        private final long revision;
+        private final int width, height, dpi;
+
+        private ResizeRequest(Lease lease, long revision, int width, int height, int dpi) {
+            this.lease = lease;
+            this.revision = revision;
+            this.width = width;
+            this.height = height;
+            this.dpi = dpi;
+        }
+    }
+
     public static final class Lease {
         public final int windowId;
         public final Object handle;
         public final int displayId;
         public final String uniqueId;
         public volatile float requestedFps;
+        private volatile long resizeRevision;
+        private volatile long appliedResizeRevision;
         boolean released = false;
 
         Lease(int windowId, Object handle, int displayId, String uniqueId, float requestedFps) {
@@ -82,6 +109,63 @@ public final class VirtualDisplayPool {
     private int configuredMaxDisplays;
     private int dynamicRuntimeCeiling;
     private boolean allowSecureFlag;
+    private final ResourcePressurePolicy pressurePolicy = new ResourcePressurePolicy();
+
+    private long lastSoftEvictionNanos;
+    private long lastQuotaProbeNanos;
+    private long reclaimedCount;
+    private long quotaRecoveryCount;
+    private boolean protectedActivity;
+    private long activityHoldUntilNanos;
+
+    public synchronized void holdProtectedActivity(int durationMs) {
+        long deadline = System.nanoTime() + Math.max(0, Math.min(60_000, durationMs)) * 1_000_000L;
+        activityHoldUntilNanos = Math.max(activityHoldUntilNanos, deadline);
+    }
+
+    public synchronized long getReclaimedCount() { return reclaimedCount; }
+    public synchronized long getQuotaRecoveryCount() { return quotaRecoveryCount; }
+    public synchronized boolean isProtectedActivity() {
+        return protectedActivity || (activityHoldUntilNanos != 0 && System.nanoTime() - activityHoldUntilNanos < 0);
+    }
+    public synchronized void setProtectedActivity(boolean active) { protectedActivity = active; }
+
+    /** One bounded reclaim per tick/cooldown; minimized leases only. Caller owns scene lock. */
+    public synchronized boolean reclaimUnderPressure(Collection<WindowSession> sessions, EvictionListener listener) {
+        return reclaimSoftLocked(-1, sessions, listener, false);
+    }
+
+    private boolean reclaimSoftLocked(int protectedId, Collection<WindowSession> sessions,
+            EvictionListener listener, boolean admission) {
+        if (isProtectedActivity() || getResourceMode() == 1 || getSoftBudget() >= getEffectiveMaxDisplays()) return false;
+        int count = activeLeases.size();
+        if (admission ? count < getSoftBudget() : count <= getSoftBudget()) return false;
+        long now = System.nanoTime();
+        if (lastSoftEvictionNanos != 0 && now - lastSoftEvictionNanos < 10_000_000_000L) return false;
+        long nowMs = System.currentTimeMillis();
+        java.util.List<WindowSession> candidates = new java.util.ArrayList<>();
+        if (sessions != null) for (WindowSession ws : sessions) {
+            if (ws != null && ws.isMinimized() && !ws.isStageProtected() && !ws.focused && ws.minimizedAtMs > 0
+                    && nowMs - ws.minimizedAtMs >= 30_000L) candidates.add(ws);
+        }
+        if (!evictOldestBackgroundLocked(protectedId, candidates, listener)) return false;
+        lastSoftEvictionNanos = now;
+        reclaimedCount++;
+        return true;
+    }
+    public synchronized boolean updateMemoryPressure(long availableKb, long totalKb) {
+        int previous = pressurePolicy.getLevel();
+        pressurePolicy.update(availableKb, totalKb);
+        return previous != pressurePolicy.getLevel();
+    }
+
+    public synchronized void setResourceMode(int mode) { pressurePolicy.setMode(mode); }
+    public synchronized int getResourceMode() { return pressurePolicy.getMode(); }
+    public synchronized int getMemoryPressureLevel() { return pressurePolicy.getLevel(); }
+
+    public synchronized int getSoftBudget() {
+        return pressurePolicy.softBudget(getEffectiveMaxDisplays());
+    }
 
     public VirtualDisplayPool(DisplayDriver driver, int initialMaxDisplays, boolean allowSecureFlag) {
         this.driver = driver;
@@ -99,8 +183,10 @@ public final class VirtualDisplayPool {
     }
 
     public synchronized void setConfiguredMaxDisplays(int maxDisplays) {
-        this.configuredMaxDisplays = Math.max(2, Math.min(16, maxDisplays));
-        this.dynamicRuntimeCeiling = this.configuredMaxDisplays;
+        int next = Math.max(2, Math.min(16, maxDisplays));
+        if (next == configuredMaxDisplays) return;
+        this.configuredMaxDisplays = next;
+        this.dynamicRuntimeCeiling = next;
     }
 
     public synchronized void setAllowSecureFlag(boolean allowSecure) {
@@ -127,18 +213,30 @@ public final class VirtualDisplayPool {
             EvictionListener evictionListener) {
         Lease existing = activeLeases.get(target.windowId);
         if (existing != null) {
+            existing.resizeRevision++;
             synchronized (existing) {
                 if (!existing.released) {
-                    driver.resizeVirtualDisplay(existing.handle, width, height, dpi);
+                    if (driver.resizeAndVerify(existing.handle, width, height, dpi)) {
+                        existing.appliedResizeRevision = existing.resizeRevision;
+                    }
                     driver.setVirtualDisplaySurface(existing.handle, surface);
                     return existing;
                 }
             }
         }
 
-        while (activeLeases.size() >= getEffectiveMaxDisplays()) {
+        reclaimSoftLocked(target.windowId, allSessions, evictionListener, true);
+        long nowNanos = System.nanoTime();
+        boolean probe = !isProtectedActivity() && getMemoryPressureLevel() == 0
+                && dynamicRuntimeCeiling < configuredMaxDisplays
+                && activeLeases.size() == getEffectiveMaxDisplays()
+                && (lastQuotaProbeNanos == 0 || nowNanos - lastQuotaProbeNanos >= 120_000_000_000L);
+        if (probe) lastQuotaProbeNanos = nowNanos;
+        while (!probe && activeLeases.size() >= getEffectiveMaxDisplays()) {
             if (!evictOldestBackgroundLocked(target.windowId, allSessions, evictionListener)) {
-                break;
+                // Never destroy an active stage member or exceed the configured budget.
+                System.err.println("OPALDESK_VD_STAGE_CAPACITY wid=" + target.windowId + " active=" + activeLeases.size());
+                return null;
             }
         }
 
@@ -148,8 +246,13 @@ public final class VirtualDisplayPool {
 
         // Dynamic OEM quota adaptation: if creation failed while >= 2 displays are active,
         // tighten dynamicRuntimeCeiling, hibernate one more LRU window, and retry once.
+        if (created != null && created.displayId > 0 && probe) {
+            dynamicRuntimeCeiling = Math.min(configuredMaxDisplays, activeLeases.size() + 1);
+            quotaRecoveryCount++;
+        }
         if (created == null && activeLeases.size() >= 2) {
             dynamicRuntimeCeiling = activeLeases.size();
+            lastQuotaProbeNanos = System.nanoTime();
             System.err.println("OPALDESK_VD_QUOTA_ADAPT wid=" + target.windowId
                     + " newCeiling=" + dynamicRuntimeCeiling
                     + " active=" + activeLeases.size());
@@ -189,19 +292,22 @@ public final class VirtualDisplayPool {
         Lease oldLease = activeLeases.get(target.windowId);
         if (oldLease == null) return null;
 
-        driver.setVirtualDisplaySurface(oldLease.handle, null);
-        String vdName = "OpalWin-" + target.windowId;
-        DisplayDriver.CreatedDisplay created = driver.createVirtualDisplay(
-                vdName, width, height, dpi, fps, surface, allowSecureFlag);
-        if (created == null || created.displayId <= 0) {
-            System.err.println("OPALDESK_VD_RECREATE_ROLLBACK wid=" + target.windowId
-                    + " oldDisplayId=" + oldLease.displayId);
-            driver.setVirtualDisplaySurface(oldLease.handle, surface);
-            return null;
+        synchronized (oldLease) {
+            driver.setVirtualDisplaySurface(oldLease.handle, null);
+            String vdName = "OpalWin-" + target.windowId;
+            DisplayDriver.CreatedDisplay created = driver.createVirtualDisplay(
+                    vdName, width, height, dpi, fps, surface, allowSecureFlag);
+            if (created == null || created.displayId <= 0) {
+                System.err.println("OPALDESK_VD_RECREATE_ROLLBACK wid=" + target.windowId
+                        + " oldDisplayId=" + oldLease.displayId);
+                driver.setVirtualDisplaySurface(oldLease.handle, surface);
+                return null;
+            }
+            oldLease.resizeRevision++;
+            Lease newLease = new Lease(target.windowId, created.handle, created.displayId, created.uniqueId, fps);
+            activeLeases.put(target.windowId, newLease);
+            return new RebindResult(oldLease, newLease);
         }
-        Lease newLease = new Lease(target.windowId, created.handle, created.displayId, created.uniqueId, fps);
-        activeLeases.put(target.windowId, newLease);
-        return new RebindResult(oldLease, newLease);
     }
 
     public void finishReleaseOldLease(Lease oldLease) {
@@ -214,14 +320,42 @@ public final class VirtualDisplayPool {
      * synchronization still serializes concurrent resizes and releases on the same display.
      */
     public void resizeIfActive(int windowId, int width, int height, int dpi) {
-        Lease lease;
-        synchronized (this) {
-            lease = activeLeases.get(windowId);
-        }
-        if (lease == null) return;
+        applyResize(reserveResize(windowId, width, height, dpi));
+    }
+
+    public synchronized ResizeRequest reserveResize(int windowId, int width, int height, int dpi) {
+        Lease lease = activeLeases.get(windowId);
+        if (lease == null) return null;
+        return new ResizeRequest(lease, ++lease.resizeRevision, width, height, dpi);
+    }
+
+    public synchronized boolean hasUnconfirmedResize(int windowId) {
+        Lease lease = activeLeases.get(windowId);
+        return lease != null && lease.appliedResizeRevision != lease.resizeRevision;
+    }
+
+    /** Drop superseded work before entering the expensive platform resize path. */
+    public void applyResize(ResizeRequest request) {
+        if (request == null) return;
+        Lease lease = request.lease;
         synchronized (lease) {
-            if (lease.released) return;
-            driver.resizeVirtualDisplay(lease.handle, width, height, dpi);
+            if (lease.released || lease.resizeRevision != request.revision
+                    || lease.appliedResizeRevision == request.revision) return;
+            long start = System.nanoTime();
+            try {
+                boolean confirmed = driver.resizeAndVerify(lease.handle, request.width, request.height, request.dpi);
+                if (!confirmed && lease.resizeRevision == request.revision && !lease.released) {
+                    confirmed = driver.resizeAndVerify(lease.handle, request.width, request.height, request.dpi);
+                }
+                if (lease.resizeRevision == request.revision && confirmed) {
+                    lease.appliedResizeRevision = request.revision;
+                }
+                if (!confirmed) System.err.println("OPALDESK_VD_RESIZE_UNCONFIRMED wid=" + lease.windowId);
+            } finally {
+                long elapsedMs = (System.nanoTime() - start) / 1_000_000L;
+                System.out.println("OPALDESK_VD_RESIZE wid=" + lease.windowId
+                        + " revision=" + request.revision + " elapsedMs=" + elapsedMs);
+            }
         }
     }
 
@@ -239,15 +373,15 @@ public final class VirtualDisplayPool {
         }
     }
 
-    public void detachSurfaceOnly(int windowId) {
+    public boolean detachSurfaceOnly(int windowId) {
         Lease lease;
         synchronized (this) {
             lease = activeLeases.get(windowId);
         }
-        if (lease == null) return;
+        if (lease == null) return true;
         synchronized (lease) {
-            if (lease.released) return;
-            driver.setVirtualDisplaySurface(lease.handle, null);
+            if (lease.released) return true;
+            return driver.detachVirtualDisplaySurface(lease.handle);
         }
     }
 
@@ -264,6 +398,7 @@ public final class VirtualDisplayPool {
         Lease removed;
         synchronized (this) {
             removed = activeLeases.remove(windowId);
+            if (removed != null) removed.resizeRevision++;
         }
         releaseLeaseHandle(removed);
     }
@@ -272,6 +407,7 @@ public final class VirtualDisplayPool {
         List<Lease> snapshot;
         synchronized (this) {
             snapshot = new ArrayList<>(activeLeases.values());
+            for (Lease lease : snapshot) lease.resizeRevision++;
             activeLeases.clear();
         }
         for (Lease lease : snapshot) {
@@ -295,7 +431,7 @@ public final class VirtualDisplayPool {
         if (candidates == null || activeLeases.isEmpty()) return false;
         WindowSession victim = null;
         for (WindowSession ws : candidates) {
-            if (ws == null || ws.windowId == protectedWindowId) continue;
+            if (ws == null || ws.windowId == protectedWindowId || ws.isStageProtected()) continue;
             if (!activeLeases.containsKey(ws.windowId)) continue;
             if (victim == null || compareEvictionPriority(ws, victim) < 0) {
                 victim = ws;
@@ -312,6 +448,7 @@ public final class VirtualDisplayPool {
             }
         }
         Lease lease = activeLeases.remove(victim.windowId);
+        if (lease != null) lease.resizeRevision++;
         releaseLeaseHandle(lease);
         System.out.println("OPALDESK_VD_LRU_HIBERNATE victimWid=" + victim.windowId
                 + " pkg=" + victim.pkg

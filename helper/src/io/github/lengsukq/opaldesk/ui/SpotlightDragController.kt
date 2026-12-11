@@ -91,7 +91,7 @@ internal fun Modifier.spotlightDragGesture(key: String, title: String, icon: Ima
                     val next = ShortcutPressPolicy.classify(
                         pressed = change.pressed, consumed = change.isConsumed,
                         distance = (last - first).getDistance(), slop = viewConfiguration.touchSlop,
-                        immediateDrag = immediateDrag, multiplePointers = event.changes.count { it.pressed } > 1,
+                        immediateDrag = immediateDrag || down.type == PointerType.Mouse, multiplePointers = event.changes.count { it.pressed } > 1,
                     )
                     if (next != ShortcutPressDecision.WAIT) {
                         if (next == ShortcutPressDecision.TAP || next == ShortcutPressDecision.DRAG) change.consume()
@@ -114,6 +114,7 @@ internal fun Modifier.spotlightDragGesture(key: String, title: String, icon: Ima
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
                         val position = origin.value + change.position
                         change.consume()
                         if (!change.pressed) { controller.end(position); break }

@@ -1,0 +1,3 @@
+<resources>
+    <string name="unsupported_platform_android_11">OpalDesk requires Android 11 or later.</string>
+</resources>

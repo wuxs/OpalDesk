@@ -52,8 +52,9 @@ public final class AppModel {
     public let notificationBridge: NotificationBridgeManager
     public let mediaBridge: MediaRemoteBridge
     public let callBridge: CallBridgeManager
-    public let fileBrowserClient: RemoteFileBrowserClient
-    public let finderMountManager: FinderMountManager
+    private let disconnectedFileClient = RemoteFileBrowserClient()
+    public var fileBrowserClient: RemoteFileBrowserClient { deviceFileChannel?.client ?? disconnectedFileClient }
+    let deviceFinderMounts = DeviceFinderMountRegistry()
     public let quickLookCoordinator: QuickLookPreviewCoordinator
     public let callHudCoordinator: CallControlHudCoordinator
     public let screenRecorder: WindowScreenRecorder
@@ -71,6 +72,7 @@ public final class AppModel {
     public var sessionState: OpalCastSessionState = .idle
     public var isAuthenticated: Bool = false
     public var isConnectingFlow: Bool = false
+    var isCastTransitionInProgress = false
     public var deviceState = DeviceStatePayload()
     public var videoMetrics = VideoRendererMetrics()
     public var rttMs: Double = 0
@@ -88,6 +90,7 @@ public final class AppModel {
     public var companionTarget: CompanionTargetDevice?
     public var hostTopApp = HostTopAppState()
     public var remoteNotifications: [RemoteNotificationItem] = []
+    public var backgroundNotificationRevision: UInt64 = 0
     public var mediaState: MediaStatePayload?
     public var callState: CallStatePayload = .idle
     public var cachedCompanionApps: [RemoteAppInfo] = []
@@ -101,6 +104,14 @@ public final class AppModel {
     public var toastActionURL: URL?
 
     // Remote file browser, Finder WebDAV mount, Quick Look & storage analyzer state
+    public var deviceFileChannel: DeviceFileChannel?
+    public var fileDeviceFingerprint: String?
+    public var fileDeviceName: String = ""
+    public var backgroundDevices: [DeviceConnectionRegistry.Snapshot] = []
+    @ObservationIgnored lazy var deviceConnections = DeviceConnectionRegistry(primary: companionManager)
+    @ObservationIgnored var backgroundConnectionsSuppressed = false
+    @ObservationIgnored var backgroundRetryTask: Task<Void, Never>?
+    @ObservationIgnored var manuallyDisconnectedBackgroundDevices: Set<String> = []
     public var fileBrowserCurrentPath: String = "/sdcard"
     public var fileBrowserItems: [RemoteFileItem] = []
     public var isLoadingFileBrowser: Bool = false
@@ -148,10 +159,18 @@ public final class AppModel {
     @ObservationIgnored var fileBrowserDirectoryTask: Task<Void, Never>?
     @ObservationIgnored var fileBrowserStorageTask: Task<Void, Never>?
     @ObservationIgnored var fileBrowserDownloadTasks: [String: Task<Void, Never>] = [:]
-    @ObservationIgnored var finderMountTask: Task<Void, Never>?
+    @ObservationIgnored var fileBrowserDownloadChannels: [String: DeviceFileChannel] = [:]
+    @ObservationIgnored let downloadTaskStore = DownloadTaskStore()
+    @ObservationIgnored let bulkTransferGate = BulkTransferGate()
+    @ObservationIgnored var finderMountTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var finderMountChannels: [String: DeviceFileChannel] = [:]
+    @ObservationIgnored var finderUnmountingDevices: Set<String> = []
+    @ObservationIgnored var finderRecoveryTask: Task<Void, Never>?
     @ObservationIgnored var quickLookDownloadTask: Task<Void, Never>?
+    @ObservationIgnored var quickLookRequestID: UUID?
     @ObservationIgnored var bleHotspotProbeTask: Task<Void, Never>?
     @ObservationIgnored var fileBrowserUploadTransferMap: [UInt32: (transferItemId: String, remoteDirectory: String)] = [:]
+    @ObservationIgnored var deviceUploadChannels: [UInt32: DeviceFileChannel] = [:]
     @ObservationIgnored var pendingFileTransferAckWaiters: [UInt32: CheckedContinuation<String, Error>] = [:]
     @ObservationIgnored var pendingFileTransferProgressHandlers: [UInt32: @MainActor (FileTransferProgress) -> Void] = [:]
     @ObservationIgnored var activeApkInstallTask: Task<Void, Never>?
@@ -166,6 +185,11 @@ public final class AppModel {
     @ObservationIgnored var isTogglingCamera: Bool = false
 
     @ObservationIgnored var activeAdbForward: AdbForwardHandle?
+    @ObservationIgnored var backgroundAdbForwards: [String: AdbForwardHandle] = [:]
+    @ObservationIgnored var pendingBackgroundAdbForwards: [String: AdbForwardHandle] = [:]
+    @ObservationIgnored var connectingBackgroundAdbSerials: Set<String> = []
+    @ObservationIgnored var backgroundAdbEpoch: UInt64 = 0
+    @ObservationIgnored var backgroundAdbRetryAfter: [String: Date] = [:]
     @ObservationIgnored var ephemeralTempFilesByTransferId: [UInt32: URL] = [:]
     @ObservationIgnored var activeSessionEndpoint: OpalCastEndpoint?
     @ObservationIgnored var pendingAuth = PendingConnectionAuth()
@@ -231,8 +255,6 @@ public final class AppModel {
         self.notificationBridge = notifBridge
         self.mediaBridge = mediaRemoteBridge
         self.callBridge = telephonyBridge
-        self.fileBrowserClient = remoteFileClient
-        self.finderMountManager = finderMountMgr
         self.quickLookCoordinator = qlCoordinator
         self.callHudCoordinator = callHud
         self.screenRecorder = recorder
@@ -252,6 +274,8 @@ public final class AppModel {
         self.feedbackQuota = fbLimiter.currentQuota()
         self.lastFeedbackSyncAtMs = fbHistoryStore.lastCheckedAtMs
         self.savedFeedbackReporterName = fbQuotaStorage.getReporterName()
+        do { self.fileBrowserTransfers = try downloadTaskStore.load() }
+        catch { OpalDeskLog.file.error("Unable to restore downloads: \(error.localizedDescription, privacy: .public)") }
 
         applyInitialSessionPreferences()
         configureCallbacks()
@@ -265,15 +289,30 @@ public final class AppModel {
             self?.cleanupUnusedPopoutAdbForwards()
         }
         discoveryCoord.onBonjourDevicesChanged = { [weak self] devices in
-            self?.companionManager.updateDiscoveredDevices(devices)
+            self?.updateDeviceConnections(devices)
         }
         discoveryCoord.onTrustedDevicesChanged = { [weak self] _ in
             guard let self else { return }
-            self.companionManager.updateDiscoveredDevices(self.discovery.bonjourDevices)
+            self.updateDeviceConnections(self.discovery.bonjourDevices)
         }
-        OpalDeskLog.info("app", "OpalDesk macOS v\(fbConfig.appVersion) initialized")
-        Task.detached(priority: .utility) { [finderMountMgr, adbMgr = discoveryCoord.adbManager] in
+        backgroundRetryTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                guard let self else { return }
+                guard self.preferences.companionAutoConnectEnabled,
+                      !self.backgroundConnectionsSuppressed else { continue }
+                self.updateDeviceConnections(self.discovery.bonjourDevices)
+                self.deviceConnections.retryEligibleDevices()
+                await self.retryBackgroundAdbDevices()
+            }
+        }
+        OpalDeskLog.info("app", "OpalCast macOS v\(fbConfig.appVersion) initialized")
+        let mountRoot = deviceFinderMounts.root
+        finderRecoveryTask = Task.detached(priority: .utility) {
             await finderMountMgr.recoverOrphanedMounts()
+            await DeviceFinderMountRegistry.recover(root: mountRoot)
+        }
+        Task.detached(priority: .utility) { [adbMgr = discoveryCoord.adbManager] in
             await adbMgr.recoverOrphanedForwardsOnStartup()
             PasteboardFileExtractor.sweepStaleMaterializedTempFiles()
         }
@@ -321,24 +360,24 @@ public final class AppModel {
             bannerError = err
             return
         }
-        if let activeFp = companionManager.activeTarget?.certFingerprint,
-           FingerprintUtil.matches(actualFullHex: device.certFingerprint, expected: activeFp)
-        {
-            companionManager.disconnect()
-        }
+        deviceConnections.remove(device.certFingerprint)
+        backgroundAdbForwards.removeValue(forKey: device.certFingerprint)
+        cleanupUnusedPopoutAdbForwards()
+        refreshBackgroundDevices()
     }
     public func revokeAllTrustedDevices() {
         if let err = discovery.revokeAllTrustedDevices() {
             bannerError = err
             return
         }
-        if companionState.isActiveOrAttempting {
-            companionManager.disconnect()
-        }
+        deviceConnections.disconnectAll()
+        companionManager.disconnect()
+        releaseBackgroundAdbForwards()
+        refreshBackgroundDevices()
     }
     public func applyClipboardSyncPreference() {
         clipboardSync.isEnabled = preferences.clipboardSyncEnabled
-        companionManager.clipboardSyncEnabled = preferences.clipboardSyncEnabled
+        applyScopedClipboardPreferences()
         updateClipboardSyncLifecycle()
     }
 
@@ -368,7 +407,10 @@ public final class AppModel {
             bannerError = OpalL10n.format("app.adb.device_state_err_fmt", device.displayName, device.state.displayLabel)
             return
         }
-        guard !isConnectingFlow else { return }
+        guard !isConnectingFlow, !isCastTransitionInProgress else { return }
+        isCastTransitionInProgress = true
+        defer { isCastTransitionInProgress = false }
+        popoutManager.closeAll(sendDisconnect: true)
 
         bannerError = nil
         statusMessage = device.isWirelessAdb
@@ -377,9 +419,13 @@ public final class AppModel {
         isConnectingFlow = true
 
         await teardownCurrentSession(sendRemoteDisconnect: false)
+        isConnectingFlow = true
 
         do {
-            let forward = try await discovery.adbManager.bootstrapDaemon(serial: device.serial)
+            let forward = try await discovery.adbManager.bootstrapDaemon(
+                serial: device.serial,
+                reuseExisting: backgroundAdbForwards.values.contains { $0.serial == device.serial }
+            )
             activeAdbForward = forward
             pendingAuth = PendingConnectionAuth(deviceName: device.displayName, deviceModel: device.model)
 
@@ -491,9 +537,10 @@ public final class AppModel {
 
     /// Sends an interactive pairing / connection consent request to the Android host
     /// after the user verifies the TOFU TLS certificate fingerprint.
-    public func requestPairing() {
+    public func requestPairing(reverseQR: Bool = false) {
         guard var context = pairingContext, !context.isSubmitting else { return }
         context.errorMessage = nil
+        context.reverseSecret = reverseQR ? ReversePairingChallenge.makeSecret() : nil
         context.isSubmitting = true
         pairingContext = context
         openWirelessSession(
@@ -544,11 +591,20 @@ public final class AppModel {
         toastClearTask?.cancel()
         fileBrowserDirectoryTask?.cancel()
         fileBrowserStorageTask?.cancel()
-        finderMountTask?.cancel()
+        for task in finderMountTasks.values { task.cancel() }
         quickLookDownloadTask?.cancel()
         bleHotspotProbeTask?.cancel()
+        backgroundRetryTask?.cancel()
+        backgroundRetryTask = nil
+        // Preserve explicit download checkpoints before cancellation can
+        // remove them. Other temporary preview downloads remain ephemeral.
+        for channel in fileBrowserDownloadChannels.values {
+            channel.client.handleSessionDisconnected(reason: OpalL10n.text("app.terminating"), synchronousFileCleanup: true)
+        }
+        persistDownloadTasks()
         for task in fileBrowserDownloadTasks.values { task.cancel() }
         fileBrowserDownloadTasks.removeAll()
+        fileBrowserDownloadChannels.removeAll()
         activeApkInstallTask?.cancel()
         activeApkInstallTask = nil
         fileSender.cancelAll()
@@ -573,6 +629,7 @@ public final class AppModel {
         isClipboardSyncRunning = false
         mainSessionAuthLock.withLock { $0 = false }
         companionManager.setMainSessionActive(false)
+        deviceConnections.disconnectAll()
         companionManager.disconnect()
         notificationBridge.stop(clearDelivered: false)
         mediaBridge.stop()
@@ -679,8 +736,12 @@ public final class AppModel {
         expectedFingerprint: String,
         authToken: String
     ) {
+        guard !isCastTransitionInProgress else { return }
+        isCastTransitionInProgress = true
         Task { [weak self] in
             guard let self else { return }
+            defer { self.isCastTransitionInProgress = false }
+            self.closePopoutsOutsideCastTarget(fingerprint: expectedFingerprint)
             await self.teardownCurrentSession(sendRemoteDisconnect: false)
             self.isConnectingFlow = true
 

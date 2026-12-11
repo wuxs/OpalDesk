@@ -133,6 +133,14 @@ internal fun WidgetBadgeIcon(type: DesktopWidgetType, accent: Color) {
                     drawLine(Color.White, Offset(w * 0.66f, h * 0.12f), Offset(w * 0.66f, h * 0.28f), sw, StrokeCap.Round)
                     drawCircle(Color.White, radius = w * 0.09f, center = Offset(w * 0.50f, h * 0.64f))
                 }
+                DesktopWidgetType.DISPLAY_CARD -> {
+                    drawRoundRect(Color.White, Offset(w * .06f, h * .14f), Size(w * .88f, h * .56f), CornerRadius(2.dp.toPx()), style = Stroke(sw))
+                    drawLine(Color.White, Offset(w * .50f, h * .71f), Offset(w * .50f, h * .86f), sw)
+                    drawLine(Color.White, Offset(w * .28f, h * .86f), Offset(w * .72f, h * .86f), sw, StrokeCap.Round)
+                }
+                DesktopWidgetType.SYSTEM_APP_WIDGET -> {
+                    drawRoundRect(Color.White, Offset(w * .14f, h * .14f), Size(w * .72f, h * .72f), CornerRadius(3.dp.toPx()), style = Stroke(sw))
+                }
                 DesktopWidgetType.QUICK_ACTION_TILES -> {
                     val r = CornerRadius(2.2.dp.toPx())
                     drawRoundRect(Color.White, Offset(w * 0.12f, h * 0.12f), Size(w * 0.33f, h * 0.33f), r)
@@ -419,6 +427,16 @@ internal fun WidgetMiniPreview(type: DesktopWidgetType, accent: Color) {
                     }
                 }
             }
+            DesktopWidgetType.DISPLAY_CARD -> Row(
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                WidgetBadgeIcon(type, accent)
+                Column {
+                    OpalText("2560 × 1440", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    OpalText("60 Hz  ·  160 dpi", fontSize = 10.sp, color = colors.textSecondary)
+                }
+            }
+            DesktopWidgetType.SYSTEM_APP_WIDGET -> OpalText("Android", fontSize = 13.sp, color = OpalPalette.TextSecondary)
             DesktopWidgetType.QUICK_ACTION_TILES -> Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

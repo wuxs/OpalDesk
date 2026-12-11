@@ -27,6 +27,9 @@ import java.util.function.IntConsumer;
  * {@link CompositorSceneSerializer}, remaining 100% pure JVM unit-testable.
  */
 public final class CompositorEngine {
+    /** Both launch paths rejected a fresh task; unlike -1, this is not an unverified task lookup. */
+    public static final int LAUNCH_REJECTED = -2;
+    static final long WIDGET_ACTION_WAIT_MS = 6000L;
 
     /** Immutable {@code (pkg, userId)} pair identifying a managed window's app instance. */
     public static final class WindowAppTarget {
@@ -43,6 +46,25 @@ public final class CompositorEngine {
         }
     }
 
+    /** Refit only direction-managed maximized/fullscreen windows when the host canvas rotates. */
+    public void refitAppOrientationWindows() {
+        List<CompositorLayoutManager.PendingDisplayResize> pending = new ArrayList<>();
+        synchronized (lock) {
+            for (WindowSession ws : sessionsById.values()) {
+                if (BridgeProtocol.PRES_FLOATING.equals(ws.presentation) || !layoutManager.canFollowOrientationLocked(ws)) continue;
+                int direction = config.isFollowAppOrientation() && !ws.manualOrientationOverride
+                        && ws.orientationRequest != Integer.MIN_VALUE
+                        ? AppOrientationPolicy.direction(ws.orientationRequest) : AppOrientationPolicy.FREE;
+                layoutManager.applyAppOrientationLocked(ws, direction == AppOrientationPolicy.KEEP ? AppOrientationPolicy.FREE : direction,
+                        System.currentTimeMillis(), pending);
+            }
+            if (pending.isEmpty()) return;
+            stateSeq.incrementAndGet();
+        }
+        flushPendingResizes(pending);
+        notifySceneDirty();
+    }
+
     /** Platform bridge for launching/moving/removing fullscreen Android tasks on a displayId. */
     public interface AppRuntimeBridge {
         String resolveAppLabel(String pkg);
@@ -52,11 +74,32 @@ public final class CompositorEngine {
         default int launchOrMoveFullscreenApp(String pkg, String cls, int userId, int displayId, int existingTaskId) {
             return launchOrMoveFullscreenApp(pkg, cls, displayId, existingTaskId);
         }
+        default int launchOrMoveFullscreenApp(
+                String pkg, String cls, int userId, int displayId, int existingTaskId,
+                String intentAction, String intentDataUri) {
+            return launchOrMoveFullscreenApp(pkg, cls, userId, displayId, existingTaskId);
+        }
+        default int launchIndependentFullscreenApp(String pkg, String cls, int userId, int displayId, int ownedTaskId) {
+            return LAUNCH_REJECTED;
+        }
+        default int launchIndependentFullscreenApp(String pkg, String cls, int userId, int displayId, int ownedTaskId,
+                String intentAction, String intentDataUri) {
+            if (!intentAction.isEmpty() || !intentDataUri.isEmpty()) return LAUNCH_REJECTED;
+            return launchIndependentFullscreenApp(pkg, cls, userId, displayId, ownedTaskId);
+        }
+        default boolean supportsIndependentLaunch(String pkg, String cls, int userId) { return false; }
+        default int findOwnedVisibleTask(int displayId, String pkg, int userId, int ownedTaskId) { return -1; }
+        default boolean taskIdentityMatches(int taskId, String pkg, int userId) { return false; }
         default int relaunchFreshFullscreenApp(String pkg, String cls, int displayId) {
             return launchOrMoveFullscreenApp(pkg, cls, displayId, -1);
         }
         default int relaunchFreshFullscreenApp(String pkg, String cls, int userId, int displayId) {
             return relaunchFreshFullscreenApp(pkg, cls, displayId);
+        }
+        default int relaunchFreshFullscreenApp(
+                String pkg, String cls, int userId, int displayId,
+                String intentAction, String intentDataUri) {
+            return relaunchFreshFullscreenApp(pkg, cls, userId, displayId);
         }
         int findTopTaskIdOnDisplay(int displayId, String expectedPkg);
         default int findTopTaskIdOnDisplay(int displayId, String expectedPkg, int userId) {
@@ -73,6 +116,7 @@ public final class CompositorEngine {
             Set<Integer> alive = collectAliveTaskIds();
             return alive != null && alive.contains(taskId);
         }
+        default int inspectTaskDisplayId(int taskId) { return -1; }
         Set<Integer> collectAliveTaskIds();
         void removeTask(int taskId);
         void forceStopPackage(String pkg);
@@ -83,6 +127,11 @@ public final class CompositorEngine {
         }
         default int launchExplicitActivityOnDisplay(String pkg, String cls, int userId, int displayId) {
             return launchExplicitActivityOnDisplay(pkg, cls, displayId);
+        }
+        default int launchExplicitActivityOnDisplay(
+                String pkg, String cls, int userId, int displayId,
+                String intentAction, String intentDataUri) {
+            return launchExplicitActivityOnDisplay(pkg, cls, userId, displayId);
         }
         default void onAllClientSurfacesDetached() {}
         void onDisplayReleased(int displayId);
@@ -125,6 +174,13 @@ public final class CompositorEngine {
                     @Override public void performAction(int windowId, int action, boolean forceStopOnClose) {
                         performWindowActionInternal(windowId, action, null, forceStopOnClose);
                     }
+                    @Override public boolean detachMovedToHostWindow(int windowId, java.util.function.Predicate<WindowSession> guard) {
+                        return detachWindowMovedToHostInternal(windowId, guard);
+                    }
+                    @Override public boolean performGuardedAction(int windowId, int action, boolean forceStopOnClose,
+                            java.util.function.Predicate<WindowSession> guard) {
+                        return performWindowActionInternal(windowId, action, null, forceStopOnClose, null, guard);
+                    }
                 });
     }
 
@@ -140,6 +196,35 @@ public final class CompositorEngine {
     public int getActiveDisplayCount() { return vdPool.getActiveCount(); }
     public int getEffectiveMaxDisplays() { return vdPool.getEffectiveMaxDisplays(); }
     public void setConfiguredMaxDisplays(int maxDisplays) { vdPool.setConfiguredMaxDisplays(maxDisplays); }
+    private boolean lastReportedProtection;
+    public void updateMemoryPressure(long availableKb, long totalKb, boolean protectActivity) {
+        synchronized (lock) {
+            vdPool.setProtectedActivity(protectActivity);
+            boolean currentProtection = vdPool.isProtectedActivity();
+            boolean changed = currentProtection != lastReportedProtection;
+            lastReportedProtection = currentProtection;
+            changed |= vdPool.updateMemoryPressure(availableKb, totalKb);
+            if (availableKb >= 0 && totalKb > 0)
+                changed |= vdPool.reclaimUnderPressure(sessionsById.values(), this::handleWindowEvictedLocked);
+            if (changed) markDirtyAndNotifyLocked();
+        }
+    }
+    public void holdResourceReclaim(int durationMs) {
+        synchronized (lock) {
+            vdPool.holdProtectedActivity(durationMs);
+            boolean protectedNow = vdPool.isProtectedActivity();
+            if (lastReportedProtection != protectedNow) {
+                lastReportedProtection = protectedNow;
+                markDirtyAndNotifyLocked();
+            }
+        }
+    }
+    public void setResourceMode(int mode) {
+        synchronized (lock) {
+            vdPool.setResourceMode(mode);
+            markDirtyAndNotifyLocked();
+        }
+    }
 
     public void reapplyWindowDpiScale() {
         List<CompositorLayoutManager.PendingDisplayResize> pending = new ArrayList<>();
@@ -184,40 +269,107 @@ public final class CompositorEngine {
     public WindowSession getWindowSnapshot(int windowId) { synchronized (lock) { return sessionsById.get(windowId); } }
     public WindowSession getFocusedLiveWindow() { synchronized (lock) { return CompositorSceneSerializer.getFocusedLiveWindow(sessionsById.values()); } }
 
-    public int openOrFocusWindow(
-            String pkg, String activityClass, int requestedProfileCode,
-            int reqLeft, int reqTop, int reqRight, int reqBottom) {
-        return openOrFocusWindow(pkg, activityClass, UserProfileAppPolicy.PRIMARY_USER_ID,
-                requestedProfileCode, reqLeft, reqTop, reqRight, reqBottom);
+    /** Direct input is permitted only for the current, attached, confirmed and geometrically unchanged task. */
+    public WindowSession getDirectRemoteWindow(io.github.lengsukq.opaldesk.daemon.input.RemoteInputHitMap hit) {
+        synchronized (lock) {
+            WindowSession ws = sessionsById.get(hit.windowId);
+            if (ws == null || !ws.isLive() || ws.isMinimized() || !ws.focused
+                    || !hit.validGeometry() || !java.util.Objects.equals(ws.presentation, hit.presentation)
+                    || !java.util.Objects.equals(ws.frame, hit.frame)
+                    || !hit.matchesLayer(ws.windowId, ws.zOrder)
+                    || ws.displayId != hit.displayId || ws.taskId != hit.taskId || ws.taskId <= 0
+                    || ws.taskConfirmedDisplayId != ws.displayId || !java.util.Objects.equals(ws.vdUniqueId, hit.uniqueId)
+                    || ws.contentWidth != hit.width || ws.contentHeight != hit.height
+                    || !attachedSurfaces.containsKey(ws.windowId)) return null;
+            int others = 0;
+            for (WindowSession other : sessionsById.values()) {
+                if (other == ws || other.isMinimized()) continue;
+                if (!java.util.Objects.equals(other.frame, hit.blockers.get(other.windowId))
+                        || !hit.matchesLayer(other.windowId, other.zOrder)) return null;
+                others++;
+            }
+            if (others != hit.blockers.size()) return null;
+            return ws;
+        }
     }
 
     public int openOrFocusWindow(
-            String pkg, String activityClass, int userId, int requestedProfileCode,
+            String pkg, String activityClass,
             int reqLeft, int reqTop, int reqRight, int reqBottom) {
+        return openOrFocusWindow(pkg, activityClass, UserProfileAppPolicy.PRIMARY_USER_ID,
+                reqLeft, reqTop, reqRight, reqBottom);
+    }
+
+    public int openOrFocusWindow(
+            String pkg, String activityClass, int userId,
+            int reqLeft, int reqTop, int reqRight, int reqBottom) {
+        return openOrFocusWindow(pkg, activityClass, userId, reqLeft, reqTop, reqRight, reqBottom, false);
+    }
+
+    public int openOrFocusWindow(
+            String pkg, String activityClass, int userId,
+            int reqLeft, int reqTop, int reqRight, int reqBottom, boolean independent) {
+        return openOrFocusWindow(pkg, activityClass, userId, reqLeft, reqTop, reqRight, reqBottom, independent, false);
+    }
+
+    /** Allocate/focus a normal managed window, but let the original widget action start its task. */
+    public int prepareWidgetActionWindow(String pkg, int userId) {
+        return openOrFocusWindow(pkg, "", userId, 0, 0, 0, 0, false, true);
+    }
+
+    private int openOrFocusWindow(
+            String pkg, String activityClass, int userId,
+            int reqLeft, int reqTop, int reqRight, int reqBottom, boolean independent, boolean widgetAction) {
+        return openOrFocusWindow(pkg, activityClass, userId, reqLeft, reqTop, reqRight, reqBottom, independent, widgetAction, "", "", "", "");
+    }
+
+    public int openShortcutWindow(String pkg, String activityClass, int userId,
+            int reqLeft, int reqTop, int reqRight, int reqBottom,
+            String instanceKey, String intentAction, String intentDataUri, String customTitle) {
+        if (UserProfileAppPolicy.sanitizeInstanceKey(instanceKey).isEmpty()) return LAUNCH_REJECTED;
+        return openOrFocusWindow(pkg, activityClass, userId, reqLeft, reqTop, reqRight, reqBottom, true, false,
+                instanceKey, intentAction, intentDataUri, customTitle);
+    }
+
+    private int openOrFocusWindow(String pkg, String activityClass, int userId,
+            int reqLeft, int reqTop, int reqRight, int reqBottom, boolean independent, boolean widgetAction,
+            String instanceKey, String intentAction, String intentDataUri, String customTitle) {
         if (PackagePolicy.isBlockedWindowPkg(pkg)) return -1;
         int safeUserId = Math.max(0, userId);
         String safeCls = PackagePolicy.isValidClassName(activityClass) ? activityClass : "";
+        if (independent && !runtimeBridge.supportsIndependentLaunch(pkg, safeCls, safeUserId)) return LAUNCH_REJECTED;
+        String safeInstanceKey = UserProfileAppPolicy.sanitizeInstanceKey(instanceKey);
+        String safeAction = (intentAction != null) ? intentAction.trim() : "";
+        String safeDataUri = (intentDataUri != null) ? intentDataUri.trim() : "";
+        String safeTitle = (customTitle != null) ? customTitle.trim() : "";
         long now = System.currentTimeMillis();
 
         int existingWinId = -1;
         int liveSwitchDisplayId = -1;
-        List<CompositorLayoutManager.PendingDisplayResize> pendingResizes = new ArrayList<>(1);
         synchronized (lock) {
-            WindowSession existing = findByPackageAndUserLocked(pkg, safeUserId);
+            WindowSession existing = independent && safeInstanceKey.isEmpty() ? null
+                    : findByAppInstanceLocked(pkg, safeUserId, safeInstanceKey);
             if (existing != null) {
+                // A shortcut key identifies a stable target, not an alias for an unrelated
+                // task. Do not switch its activity behind the independent ownership checks.
+                if (!safeInstanceKey.isEmpty() && (!safeCls.equals(existing.activityClass)
+                        || !safeAction.equals(existing.intentAction) || !safeDataUri.equals(existing.intentDataUri))) {
+                    return LAUNCH_REJECTED;
+                }
+                if (widgetAction) {
+                    existing.widgetActionUntilMs = now + WIDGET_ACTION_WAIT_MS;
+                    existing.lastLaunchAtMs = now;
+                    existing.emptyDisplayTicks = 0;
+                    existing.emptySinceMs = 0L;
+                }
                 boolean wasHidden = existing.isMinimized() || existing.isHibernated();
                 boolean clsChanged = !safeCls.isEmpty() && !safeCls.equals(existing.activityClass);
                 if (clsChanged) {
                     existing.activityClass = safeCls;
                     existing.pendingActivitySwitch = true;
                 }
-                if (requestedProfileCode != BridgeProtocol.PROFILE_AUTO) {
-                    WindowProfile nextProf = WindowProfile.fromCode(requestedProfileCode, existing.profile);
-                    if (nextProf != existing.profile) {
-                        layoutManager.applyProfileChangeLocked(existing, nextProf, now, pendingResizes);
-                    }
-                }
                 if (wasHidden) {
+                    existing.stageParked = false;
                     existing.state = BridgeProtocol.STATE_LIVE;
                     existing.minimizedAtMs = 0L;
                 } else if (clsChanged && existing.isLive() && existing.displayId > 0) {
@@ -231,10 +383,10 @@ public final class CompositorEngine {
             }
         }
         if (existingWinId > 0) {
-            flushPendingResizes(pendingResizes);
             notifySceneDirty();
             if (liveSwitchDisplayId > 0) {
-                int tid = runtimeBridge.launchExplicitActivityOnDisplay(pkg, safeCls, safeUserId, liveSwitchDisplayId);
+                int tid = runtimeBridge.launchExplicitActivityOnDisplay(
+                        pkg, safeCls, safeUserId, liveSwitchDisplayId, safeAction, safeDataUri);
                 synchronized (lock) {
                     WindowSession cur = sessionsById.get(existingWinId);
                     if (cur != null && tid > 0) cur.taskId = tid;
@@ -247,59 +399,71 @@ public final class CompositorEngine {
             int canvasW = config.getCanvasWidth();
             int canvasH = config.getCanvasHeight();
             int canvasDpi = config.getCanvasDpi();
-            WindowProfile saved = config.getSavedProfile(pkg);
-            WindowProfile profile = (requestedProfileCode == BridgeProtocol.PROFILE_AUTO)
-                    ? (saved != null ? saved : WindowProfile.DESKTOP)
-                    : WindowProfile.fromCode(requestedProfileCode, WindowProfile.DESKTOP);
 
             boolean hasSiblingSamePkg = hasAnyWindowForPackageLocked(pkg);
             IntRect initialFrame;
+            boolean userAdjustedGeometry = false;
             String initialPres = BridgeProtocol.PRES_FLOATING;
             int dockInsetDp = config.getDockReservedBottomDp();
             int topBarInsetDp = config.getTopBarReservedDp();
             if (reqRight - reqLeft >= DisplayGeometryUtil.MIN_WINDOW_EDGE_PX
                     && reqBottom - reqTop >= DisplayGeometryUtil.MIN_WINDOW_EDGE_PX) {
+                userAdjustedGeometry = true;
                 initialFrame = WindowSnapGeometry.clampWindowFrame(
                         new IntRect(reqLeft, reqTop, reqRight, reqBottom), canvasW, canvasH, canvasDpi, topBarInsetDp);
             } else if (!hasSiblingSamePkg) {
                 DaemonConfig.SavedWindowBounds remembered = config.getSavedWindowBounds(pkg);
                 if (remembered != null) {
+                    userAdjustedGeometry = remembered.userAdjusted;
                     initialPres = remembered.presentation;
                     if (!BridgeProtocol.PRES_FLOATING.equals(initialPres)
                             && !BridgeProtocol.PRES_FULLSCREEN.equals(initialPres)) {
                         initialFrame = WindowSnapGeometry.computeSnapFrame(
-                                initialPres, canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp);
+                                initialPres, canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp,
+                                config.getDockReservedLeftDp(), config.getDockReservedRightDp());
                     } else {
                         initialPres = BridgeProtocol.PRES_FLOATING;
                         initialFrame = remembered.toCanvasRect(canvasW, canvasH, canvasDpi, topBarInsetDp);
                     }
                 } else {
                     initialFrame = WindowSnapGeometry.computeInitialWindowFrame(
-                            profile, sessionsById.size(), canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp);
+                            sessionsById.size(), canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp,
+                            config.getDockReservedLeftDp(), config.getDockReservedRightDp(), config.getDefaultWindowPreset());
                 }
             } else {
                 initialFrame = WindowSnapGeometry.computeInitialWindowFrame(
-                        profile, sessionsById.size(), canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp);
+                        sessionsById.size(), canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp,
+                        config.getDockReservedLeftDp(), config.getDockReservedRightDp(), config.getDefaultWindowPreset());
             }
 
-            int[] spec = layoutManager.computeWindowSpecLocked(initialFrame, false, profile, pkg);
+            int[] spec = layoutManager.computeWindowSpecLocked(initialFrame, false, pkg);
             int winId = nextWindowId.getAndIncrement();
-            String label = runtimeBridge.resolveAppLabel(pkg, safeUserId);
+            String label = !safeTitle.isEmpty() ? safeTitle : runtimeBridge.resolveAppLabel(pkg, safeUserId);
             String profileType = (safeUserId > 0)
                     ? runtimeBridge.resolveProfileType(safeUserId)
                     : UserProfileAppPolicy.PROFILE_PRIMARY;
 
             WindowSession created = new WindowSession(
-                    winId, pkg, safeUserId, profileType, safeCls, label, profile, initialFrame,
-                    spec[0], spec[1], spec[2], now);
+                    winId, pkg, safeUserId, profileType, safeCls, label, initialFrame,
+                    spec[0], spec[1], spec[2], now, safeInstanceKey, safeAction, safeDataUri);
             created.presentation = initialPres;
+            created.userAdjustedGeometry = userAdjustedGeometry;
+            created.independentTask = independent;
+            if (widgetAction) {
+                created.widgetActionUntilMs = now + WIDGET_ACTION_WAIT_MS;
+                created.widgetActionOnly = true;
+            }
+            if (independent) {
+                for (WindowSession sibling : sessionsById.values()) {
+                    if (sibling.matchesApp(pkg, safeUserId)) sibling.independentTask = true;
+                }
+            }
             if (!BridgeProtocol.PRES_FLOATING.equals(initialPres)) {
                 DaemonConfig.SavedWindowBounds remembered = config.getSavedWindowBounds(pkg);
                 if (remembered != null) created.restoreFrame = remembered.toCanvasRect(canvasW, canvasH, canvasDpi, topBarInsetDp);
             }
             sessionsById.put(winId, created);
             layoutManager.focusWindowLocked(sessionsById.values(), created, now);
-            config.rememberProfile(pkg, profile);
             config.recordAppLaunch(pkg);
             markDirtyAndNotifyLocked();
             return winId;
@@ -309,9 +473,9 @@ public final class CompositorEngine {
     public int attachWindowSurface(
             int windowId, Object surface, int reqContentW, int reqContentH, int reqDpi, float fps) {
         if (surface == null) return -1;
-        String pkgToLaunch, clsToLaunch;
+        String pkgToLaunch, clsToLaunch, actionToLaunch, dataUriToLaunch;
         int userIdToLaunch, prevTaskId, assignedDisplayId;
-        boolean reusedExistingLease, forceExplicitLaunch;
+        boolean reusedExistingLease, forceExplicitLaunch, independentTask, waitForWidgetAction;
 
         synchronized (lock) {
             WindowSession ws = sessionsById.get(windowId);
@@ -324,8 +488,11 @@ public final class CompositorEngine {
             int ch = DisplayGeometryUtil.alignEven(
                     reqContentH > 0 ? reqContentH : ws.contentHeight, 200, DisplayGeometryUtil.MAX_WINDOW_EDGE_PX);
             int customDpi = config.resolveEffectiveCustomDpi(ws.pkg);
+            boolean useCommittedGeometry = reqContentW <= 0 && reqContentH <= 0 && reqDpi <= 0;
             int dpi = (reqDpi > 0) ? DisplayGeometryUtil.clampDpi(reqDpi)
-                    : (customDpi > 0 ? customDpi : ws.profile.resolveContentDpi(cw, ch, config.getWindowDpiScalePct()));
+                    : (useCommittedGeometry && ws.contentDpi > 0 ? DisplayGeometryUtil.clampDpi(ws.contentDpi)
+                    : (customDpi > 0 ? customDpi : io.github.lengsukq.opaldesk.input.DisplayTuningBounds.resolveResponsiveDpi(
+                            layoutManager.responsiveWorkspaceDpiLocked(), config.resolveEffectiveWindowScalePct(ws.pkg))));
             int cfgFps = config.getTargetFps();
             float effFps = DisplayGeometryUtil.clampFps(cfgFps > 0 ? cfgFps : fps, 60f);
 
@@ -344,6 +511,11 @@ public final class CompositorEngine {
             ws.contentWidth = cw;
             ws.contentHeight = ch;
             ws.contentDpi = dpi;
+            if (ws.displayId != lease.displayId) {
+                ws.taskConfirmedDisplayId = -1;
+                ws.orientationActivityKey = "";
+                ws.orientationRequest = Integer.MIN_VALUE;
+            }
             ws.displayId = lease.displayId;
             ws.vdUniqueId = lease.uniqueId;
             ws.state = BridgeProtocol.STATE_LIVE;
@@ -356,33 +528,69 @@ public final class CompositorEngine {
 
             pkgToLaunch = ws.pkg;
             clsToLaunch = ws.activityClass;
+            actionToLaunch = ws.intentAction;
+            dataUriToLaunch = ws.intentDataUri;
             userIdToLaunch = ws.userId;
             prevTaskId = ws.taskId;
             assignedDisplayId = lease.displayId;
+            independentTask = ws.independentTask;
             forceExplicitLaunch = ws.pendingActivitySwitch;
             ws.pendingActivitySwitch = false;
+            waitForWidgetAction = ws.widgetActionOnly || ws.widgetActionUntilMs > nowMs;
             markDirtyAndNotifyLocked();
         }
+
+        // Never pre-launch an app homepage or force-stop a package for a widget click:
+        // either operation could invalidate the original PendingIntent.
+        if (waitForWidgetAction) return assignedDisplayId;
 
         int existingTopTid = (reusedExistingLease && !forceExplicitLaunch)
                 ? runtimeBridge.findTopVisibleTaskIdOnDisplay(assignedDisplayId, pkgToLaunch, userIdToLaunch) : -1;
         int launchedTid;
-        if (forceExplicitLaunch && !clsToLaunch.isEmpty()) {
-            launchedTid = runtimeBridge.launchExplicitActivityOnDisplay(pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId);
+        if (independentTask) {
+            launchedTid = runtimeBridge.launchIndependentFullscreenApp(pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId, prevTaskId, actionToLaunch, dataUriToLaunch);
+            synchronized (lock) {
+                if (launchedTid > 0) {
+                    for (WindowSession sibling : sessionsById.values()) {
+                        if (sibling.windowId != windowId && sibling.taskId == launchedTid) {
+                            launchedTid = LAUNCH_REJECTED;
+                            break;
+                        }
+                    }
+                }
+            }
+        } else if (forceExplicitLaunch && !clsToLaunch.isEmpty()) {
+            launchedTid = runtimeBridge.launchExplicitActivityOnDisplay(pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId, actionToLaunch, dataUriToLaunch);
         } else if (existingTopTid > 0) {
             runtimeBridge.focusDisplay(assignedDisplayId);
             launchedTid = existingTopTid;
         } else {
-            launchedTid = runtimeBridge.launchOrMoveFullscreenApp(pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId, prevTaskId);
+            launchedTid = runtimeBridge.launchOrMoveFullscreenApp(
+                    pkgToLaunch, clsToLaunch, userIdToLaunch, assignedDisplayId, prevTaskId,
+                    actionToLaunch, dataUriToLaunch);
         }
         if (launchedTid > 0) {
             synchronized (lock) {
                 WindowSession ws = sessionsById.get(windowId);
-                if (ws != null && ws.displayId == assignedDisplayId && ws.taskId != launchedTid) {
+                if (ws != null && ws.displayId == assignedDisplayId) {
+                    boolean changed = ws.taskId != launchedTid;
                     ws.taskId = launchedTid;
-                    markDirtyAndNotifyLocked();
+                    if (existingTopTid == launchedTid && ws.taskConfirmedDisplayId != assignedDisplayId) {
+                        ws.taskConfirmedDisplayId = assignedDisplayId;
+                        changed = true;
+                    }
+                    if (changed) markDirtyAndNotifyLocked();
                 }
             }
+        } else if (launchedTid == LAUNCH_REJECTED && prevTaskId <= 0 && !reusedExistingLease) {
+            // Never close a replaced surface or a window that acquired a task in the meantime.
+            if (performWindowActionInternal(windowId, BridgeProtocol.WIN_ACTION_CLOSE, null, false, surface)) {
+                System.err.println("OPALDESK_ATTACH_LAUNCH_REJECTED wid=" + windowId + " pkg=" + pkgToLaunch
+                        + " displayId=" + assignedDisplayId);
+                return -1;
+            }
+        } else {
+            System.out.println("OPALDESK_ATTACH_TASK_PENDING wid=" + windowId + " displayId=" + assignedDisplayId);
         }
         return assignedDisplayId;
     }
@@ -396,17 +604,17 @@ public final class CompositorEngine {
         boolean becameZeroAttachedSurfaces;
         synchronized (lock) {
             WindowSession ws = sessionsById.get(windowId);
-            if (ws == null) return false;
+            if (ws == null) return true;
+            if (!releaseDisplay && !vdPool.detachSurfaceOnly(windowId)) return false;
             boolean hadSurfaces = !attachedSurfaces.isEmpty();
             Object surf = attachedSurfaces.remove(windowId);
             if (releaseDisplay && ws.displayId > 0) {
                 releasedDisplayId = ws.displayId;
                 vdPool.releaseLease(windowId);
                 ws.displayId = -1;
+                ws.taskConfirmedDisplayId = -1;
                 ws.vdUniqueId = "";
                 if (!ws.isMinimized()) ws.state = BridgeProtocol.STATE_HIBERNATED;
-            } else {
-                vdPool.detachSurfaceOnly(windowId);
             }
             if (surf != null) runtimeBridge.releaseSurfaceHandle(surf);
             becameZeroAttachedSurfaces = hadSurfaces && attachedSurfaces.isEmpty();
@@ -417,18 +625,79 @@ public final class CompositorEngine {
         return true;
     }
 
+    /** Apply only to a confirmed live task belonging to an OpalDesk window. */
+    public boolean onAppOrientationRequested(int taskId, int displayId, String activityKey, int request, boolean runtimeRequest) {
+        List<CompositorLayoutManager.PendingDisplayResize> pending = new ArrayList<>(1);
+        synchronized (lock) {
+            if (!config.isFollowAppOrientation() || taskId <= 0 || displayId <= 0) return false;
+            WindowSession target = null;
+            for (WindowSession ws : sessionsById.values()) {
+                if (!ws.isLive() || ws.taskId != taskId || ws.displayId != displayId
+                        || ws.taskConfirmedDisplayId != displayId) continue;
+                if (target != null) return false;
+                target = ws;
+            }
+            if (target == null || target.manualOrientationOverride || activityKey == null
+                    || !activityKey.startsWith(target.pkg + "/")) return false;
+            if (!layoutManager.canFollowOrientationLocked(target)) {
+                System.out.println("OPALDESK_ORIENTATION_DEFER wid=" + target.windowId + " presentation=" + target.presentation);
+                return false;
+            }
+            // Manifest fallback only applies when the top Activity changes. Repeated
+            // task-stack callbacks must never override a dynamic orientation request.
+            if (!runtimeRequest && activityKey.equals(target.orientationActivityKey)) return false;
+            int direction = AppOrientationPolicy.direction(request);
+            if (activityKey.equals(target.orientationActivityKey) && target.orientationRequest == request) return false;
+            target.orientationActivityKey = activityKey;
+            target.orientationRequest = request;
+            // Retain the latest app request for deliberate fullscreen/maximize actions,
+            // but never reshape an explicitly chosen floating window.
+            if (target.userAdjustedGeometry && BridgeProtocol.PRES_FLOATING.equals(target.presentation)) return false;
+            boolean resized = layoutManager.applyAppOrientationLocked(target, direction, System.currentTimeMillis(), pending);
+            System.out.println("OPALDESK_ORIENTATION_REQUEST wid=" + target.windowId + " task=" + taskId
+                    + " display=" + displayId + " request=" + request + " source=" + (runtimeRequest ? "runtime" : "manifest")
+                    + " presentation=" + target.presentation + " resized=" + resized
+                    + " buffer=" + target.contentWidth + "x" + target.contentHeight);
+            stateSeq.incrementAndGet();
+        }
+        flushPendingResizes(pending);
+        notifySceneDirty();
+        return true;
+    }
+
+    public void restoreAutomaticOrientationWindows() {
+        List<CompositorLayoutManager.PendingDisplayResize> pending = new ArrayList<>();
+        synchronized (lock) {
+            for (WindowSession ws : sessionsById.values()) {
+                if (!ws.manualOrientationOverride && (ws.orientationRequest != Integer.MIN_VALUE || ws.preAutoOrientationFrame != null)) {
+                    layoutManager.applyAppOrientationLocked(ws, AppOrientationPolicy.FREE, System.currentTimeMillis(), pending);
+                }
+                ws.orientationActivityKey = "";
+                ws.orientationRequest = Integer.MIN_VALUE;
+            }
+            stateSeq.incrementAndGet();
+        }
+        flushPendingResizes(pending);
+        notifySceneDirty();
+    }
+
     public void detachAllClientSurfaces() {
         List<Object> surfacesToRelease = new ArrayList<>();
         boolean hadAny;
+        boolean failed = false;
         synchronized (lock) {
             hadAny = !attachedSurfaces.isEmpty() || !sessionsById.isEmpty();
-            for (WindowSession ws : sessionsById.values()) {
-                if (ws.displayId > 0) vdPool.detachSurfaceOnly(ws.windowId);
+            for (int windowId : new ArrayList<>(attachedSurfaces.keySet())) {
+                if (!vdPool.detachSurfaceOnly(windowId)) {
+                    failed = true;
+                    continue;
+                }
+                Object surface = attachedSurfaces.remove(windowId);
+                if (surface != null) surfacesToRelease.add(surface);
             }
-            surfacesToRelease.addAll(attachedSurfaces.values());
-            attachedSurfaces.clear();
         }
         for (Object s : surfacesToRelease) runtimeBridge.releaseSurfaceHandle(s);
+        if (failed) throw new IllegalStateException("Client Surface detach unconfirmed");
         if (hadAny) runtimeBridge.onAllClientSurfacesDetached();
     }
 
@@ -437,8 +706,18 @@ public final class CompositorEngine {
         synchronized (lock) {
             WindowSession ws = sessionsById.get(windowId);
             if (ws == null) return false;
+            boolean stage = BridgeProtocol.PRES_STAGE_AREA.equals(presentation)
+                    || BridgeProtocol.PRES_STAGE_RESTORE.equals(presentation);
+            if (stage) {
+                layoutManager.applyAppOrientationLocked(ws, AppOrientationPolicy.FREE, System.currentTimeMillis(), pending);
+            } else {
+                ws.userAdjustedGeometry = true;
+                // Snap transitions preserve the original floating geometry, not a transient app fit.
+            }
             layoutManager.applyFrameUpdateLocked(
                     sessionsById.values(), ws, left, top, right, bottom, presentation, pending);
+            if (!stage) ws.preAutoOrientationFrame = null;
+            // An explicit layout restore/snap wins over an earlier automatic orientation request.
             stateSeq.incrementAndGet();
         }
         flushPendingResizes(pending);
@@ -449,6 +728,7 @@ public final class CompositorEngine {
     public boolean resizeWindowDisplay(int windowId, int contentW, int contentH, int reqDpi) {
         int cw, ch, dpi;
         boolean needResize;
+        VirtualDisplayPool.ResizeRequest request = null;
         synchronized (lock) {
             WindowSession ws = sessionsById.get(windowId);
             if (ws == null) return false;
@@ -456,17 +736,19 @@ public final class CompositorEngine {
             ch = DisplayGeometryUtil.alignEven(contentH, 200, DisplayGeometryUtil.MAX_WINDOW_EDGE_PX);
             int customDpi = config.resolveEffectiveCustomDpi(ws.pkg);
             dpi = (reqDpi > 0) ? DisplayGeometryUtil.clampDpi(reqDpi)
-                    : (customDpi > 0 ? customDpi : ws.profile.resolveContentDpi(cw, ch, config.getWindowDpiScalePct()));
+                    : (customDpi > 0 ? customDpi : io.github.lengsukq.opaldesk.input.DisplayTuningBounds.resolveResponsiveDpi(
+                            layoutManager.responsiveWorkspaceDpiLocked(), config.resolveEffectiveWindowScalePct(ws.pkg)));
             needResize = (cw != ws.contentWidth || ch != ws.contentHeight || dpi != ws.contentDpi);
-            if (needResize) {
+            if (needResize || vdPool.hasUnconfirmedResize(windowId)) {
                 ws.contentWidth = cw;
                 ws.contentHeight = ch;
                 ws.contentDpi = dpi;
                 ws.markResized(System.currentTimeMillis());
+                request = vdPool.reserveResize(windowId, cw, ch, dpi);
             }
         }
-        if (needResize) {
-            vdPool.resizeIfActive(windowId, cw, ch, dpi);
+        if (request != null) {
+            vdPool.applyResize(request);
         }
         return true;
     }
@@ -475,30 +757,90 @@ public final class CompositorEngine {
         return performWindowActionInternal(windowId, action, optionalPreMinimizeSnapshot, true);
     }
 
+    /**
+     * Detaches an OpalDesk window session and releases its VirtualDisplay without removing or
+     * force-stopping the underlying Android task, used when the task has migrated back to host
+     * Display 0 (e.g. user switched to the app on the tablet).
+     */
+    private boolean detachWindowMovedToHostInternal(int windowId, java.util.function.Predicate<WindowSession> guard) {
+        int displayToRelease = -1;
+        boolean allSurfacesNowDetached;
+        synchronized (lock) {
+            WindowSession ws = sessionsById.get(windowId);
+            if (ws == null || !guard.test(ws)) return false;
+            long now = System.currentTimeMillis();
+            layoutManager.rememberWindowBoundsLocked(ws);
+            sessionsById.remove(windowId);
+            Object closeSurf = attachedSurfaces.remove(windowId);
+            if (closeSurf != null) runtimeBridge.releaseSurfaceHandle(closeSurf);
+            if (ws.displayId > 0) {
+                vdPool.detachSurfaceOnly(windowId);
+                displayToRelease = ws.displayId;
+            }
+            layoutManager.promoteTopVisibleFocusLocked(sessionsById.values(), now);
+            allSurfacesNowDetached = attachedSurfaces.isEmpty();
+            markDirtyAndNotifyLocked();
+        }
+        if (displayToRelease > 0) {
+            vdPool.releaseLease(windowId);
+            runtimeBridge.onDisplayReleased(displayToRelease);
+        }
+        if (allSurfacesNowDetached) runtimeBridge.onAllClientSurfacesDetached();
+        return true;
+    }
+
     private boolean performWindowActionInternal(
             int windowId, int action, byte[] optionalPreMinimizeSnapshot, boolean forceStopOnClose) {
+        return performWindowActionInternal(windowId, action, optionalPreMinimizeSnapshot, forceStopOnClose, null);
+    }
+
+    private boolean performWindowActionInternal(
+            int windowId, int action, byte[] optionalPreMinimizeSnapshot, boolean forceStopOnClose, Object rejectedSurface) {
+        return performWindowActionInternal(windowId, action, optionalPreMinimizeSnapshot, forceStopOnClose, rejectedSurface, null);
+    }
+
+    private boolean performWindowActionInternal(
+            int windowId, int action, byte[] optionalPreMinimizeSnapshot, boolean forceStopOnClose,
+            Object rejectedSurface, java.util.function.Predicate<WindowSession> guard) {
         int taskToRemove = -1, displayToRelease = -1, closeUserId = 0;
-        String pkgToClose = null, pkgToReload = null, reloadCls = "";
+        String pkgToClose = null, pkgToReload = null, reloadCls = "", reloadAction = "", reloadDataUri = "";
         int reloadUserId = 0, reloadOldTaskId = -1, reloadDisplayId = -1;
-        boolean shouldForceStopPkg = false, allSurfacesNowDetached = false;
+        boolean shouldForceStopPkg = false, allSurfacesNowDetached = false, independentReload = false;
         boolean notifyDirtyAfterResize = false;
         List<CompositorLayoutManager.PendingDisplayResize> pendingResizes = new ArrayList<>(1);
 
         synchronized (lock) {
             WindowSession ws = sessionsById.get(windowId);
             if (ws == null) return false;
+            if (guard != null && !guard.test(ws)) return false;
+            if (rejectedSurface != null && (attachedSurfaces.get(windowId) != rejectedSurface
+                    || ws.taskId > 0 || !ws.isLive())) return false;
             long now = System.currentTimeMillis();
             switch (action) {
                 case BridgeProtocol.WIN_ACTION_FOCUS:
                 case BridgeProtocol.WIN_ACTION_WAKE:
                     if (ws.isMinimized() || ws.isHibernated()) {
+                        ws.stageParked = false;
                         ws.state = BridgeProtocol.STATE_LIVE;
                         ws.minimizedAtMs = 0L;
                     }
                     layoutManager.focusWindowLocked(sessionsById.values(), ws, now);
                     markDirtyAndNotifyLocked();
                     return true;
+                case BridgeProtocol.WIN_ACTION_STAGE_PARK:
+                    // Presentation-only: retain the same Surface, VD and running task.
+                    if (ws.stageParked) return true;
+                    if (ws.isMinimized()) return true;
+                    layoutManager.restoreFullscreenBeforeMinimizeLocked(ws);
+                    ws.stageParked = true;
+                    ws.minimizedAtMs = 0L;
+                    ws.focused = false;
+                    layoutManager.promoteTopVisibleFocusLocked(sessionsById.values(), now);
+                    System.out.println("OPALDESK_STAGE_PARK wid=" + windowId + " display=" + ws.displayId + " task=" + ws.taskId);
+                    markDirtyAndNotifyLocked();
+                    return true;
                 case BridgeProtocol.WIN_ACTION_MINIMIZE:
+                    ws.stageParked = false;
                     if (optionalPreMinimizeSnapshot != null && optionalPreMinimizeSnapshot.length > 0) {
                         ws.hibernatedSnapshotBytes = optionalPreMinimizeSnapshot;
                         ws.snapshotVersion++;
@@ -515,12 +857,18 @@ public final class CompositorEngine {
                     markDirtyAndNotifyLocked();
                     break;
                 case BridgeProtocol.WIN_ACTION_TOGGLE_MAXIMIZE:
+                    layoutManager.applyAppOrientationLocked(ws, AppOrientationPolicy.FREE, now, pendingResizes);
                     layoutManager.applyToggleMaximizeLocked(sessionsById.values(), ws, now, pendingResizes);
+                    if (config.isFollowAppOrientation() && !ws.manualOrientationOverride && ws.orientationRequest != Integer.MIN_VALUE)
+                        layoutManager.applyAppOrientationLocked(ws, AppOrientationPolicy.direction(ws.orientationRequest), now, pendingResizes);
                     stateSeq.incrementAndGet();
                     notifyDirtyAfterResize = true;
                     break;
                 case BridgeProtocol.WIN_ACTION_TOGGLE_FULLSCREEN:
+                    layoutManager.applyAppOrientationLocked(ws, AppOrientationPolicy.FREE, now, pendingResizes);
                     layoutManager.applyToggleFullscreenLocked(sessionsById.values(), ws, now, pendingResizes);
+                    if (config.isFollowAppOrientation() && !ws.manualOrientationOverride && ws.orientationRequest != Integer.MIN_VALUE)
+                        layoutManager.applyAppOrientationLocked(ws, AppOrientationPolicy.direction(ws.orientationRequest), now, pendingResizes);
                     stateSeq.incrementAndGet();
                     notifyDirtyAfterResize = true;
                     break;
@@ -535,7 +883,7 @@ public final class CompositorEngine {
                         pkgToClose = ws.pkg;
                         closeUserId = ws.userId;
                     }
-                    if (forceStopOnClose && ws.pkg != null && !ws.pkg.isEmpty()
+                    if (forceStopOnClose && !ws.widgetActionOnly && !ws.independentTask && ws.pkg != null && !ws.pkg.isEmpty()
                             && !PackagePolicy.shouldSkipForceStopOnClose(ws.pkg)) {
                         boolean hasOther = false;
                         for (WindowSession other : sessionsById.values()) {
@@ -548,28 +896,30 @@ public final class CompositorEngine {
                     allSurfacesNowDetached = attachedSurfaces.isEmpty();
                     markDirtyAndNotifyLocked();
                     break;
-                case BridgeProtocol.WIN_ACTION_SET_PROFILE_DESKTOP:
-                case BridgeProtocol.WIN_ACTION_SET_PROFILE_PORTRAIT:
-                case BridgeProtocol.WIN_ACTION_SET_PROFILE_TABLET: {
-                    WindowProfile nextProfile = (action == BridgeProtocol.WIN_ACTION_SET_PROFILE_TABLET)
-                            ? WindowProfile.TABLET
-                            : (action == BridgeProtocol.WIN_ACTION_SET_PROFILE_PORTRAIT
-                                    ? WindowProfile.PORTRAIT : WindowProfile.DESKTOP);
-                    layoutManager.applyProfileChangeLocked(ws, nextProfile, now, pendingResizes);
-                    layoutManager.focusWindowLocked(sessionsById.values(), ws, now);
-                    stateSeq.incrementAndGet();
-                    notifyDirtyAfterResize = true;
-                    break;
-                }
                 case BridgeProtocol.WIN_ACTION_TOGGLE_ORIENTATION:
+                    ws.manualOrientationOverride = true;
+                    ws.userAdjustedGeometry = true;
+                    ws.preAutoOrientationFrame = null;
                     layoutManager.applyToggleOrientationLocked(sessionsById.values(), ws, now, pendingResizes);
                     stateSeq.incrementAndGet();
                     notifyDirtyAfterResize = true;
                     break;
                 case BridgeProtocol.WIN_ACTION_RELOAD_APP:
+                    independentReload = ws.independentTask || hasOtherWindowForSameAppLocked(ws);
+                    if (independentReload && (ws.displayId <= 0 ||
+                            !runtimeBridge.supportsIndependentLaunch(ws.pkg, ws.activityClass, ws.userId))) return false;
+                    if (ws.taskId > 0) {
+                        for (WindowSession sibling : sessionsById.values()) {
+                            if (sibling.windowId != windowId && sibling.taskId == ws.taskId) return false;
+                        }
+                        if (independentReload && !runtimeBridge.taskIdentityMatches(ws.taskId, ws.pkg, ws.userId)) return false;
+                    }
                     pkgToReload = ws.pkg; reloadUserId = ws.userId; reloadCls = ws.activityClass;
+                    reloadAction = ws.intentAction; reloadDataUri = ws.intentDataUri;
                     reloadDisplayId = ws.displayId; reloadOldTaskId = ws.taskId;
-                    ws.taskId = -1; ws.lastLaunchAtMs = now; ws.lastActiveAtMs = now;
+                    ws.taskId = -1; ws.taskConfirmedDisplayId = -1; ws.lastLaunchAtMs = now; ws.lastActiveAtMs = now;
+                    ws.orientationActivityKey = "";
+                    ws.orientationRequest = Integer.MIN_VALUE;
                     ws.emptyDisplayTicks = 0; ws.emptySinceMs = 0L;
                     layoutManager.focusWindowLocked(sessionsById.values(), ws, now);
                     markDirtyAndNotifyLocked();
@@ -599,6 +949,9 @@ public final class CompositorEngine {
                 if (fallbackTid > 0) tasksToRemoveOnClose.add(fallbackTid);
             }
         }
+        synchronized (lock) {
+            for (WindowSession sibling : sessionsById.values()) tasksToRemoveOnClose.remove(sibling.taskId);
+        }
         for (int tid : tasksToRemoveOnClose) runtimeBridge.removeTask(tid);
         if (displayToRelease > 0) {
             vdPool.releaseLease(windowId);
@@ -610,19 +963,28 @@ public final class CompositorEngine {
         if (allSurfacesNowDetached) runtimeBridge.onAllClientSurfacesDetached();
         if (pkgToReload != null && !pkgToReload.isEmpty()) {
             if (reloadOldTaskId > 0) runtimeBridge.removeTask(reloadOldTaskId);
-            runtimeBridge.forceStopPackage(pkgToReload, reloadUserId);
+            if (!independentReload) runtimeBridge.forceStopPackage(pkgToReload, reloadUserId);
             if (reloadDisplayId > 0) {
-                int newTid = runtimeBridge.relaunchFreshFullscreenApp(pkgToReload, reloadCls, reloadUserId, reloadDisplayId);
+                int newTid = independentReload
+                        ? runtimeBridge.launchIndependentFullscreenApp(pkgToReload, reloadCls, reloadUserId, reloadDisplayId, -1, reloadAction, reloadDataUri)
+                        : runtimeBridge.relaunchFreshFullscreenApp(pkgToReload, reloadCls, reloadUserId, reloadDisplayId, reloadAction, reloadDataUri);
                 long relaunchedAt = System.currentTimeMillis();
                 synchronized (lock) {
                     WindowSession ws = sessionsById.get(windowId);
                     if (ws != null) {
                         ws.lastLaunchAtMs = relaunchedAt; ws.lastActiveAtMs = relaunchedAt;
                         ws.emptyDisplayTicks = 0; ws.emptySinceMs = 0L;
-                        if (newTid > 0) ws.taskId = newTid;
+                        if (newTid > 0) {
+                            for (WindowSession sibling : sessionsById.values()) {
+                                if (sibling.windowId != windowId && sibling.taskId == newTid) { newTid = LAUNCH_REJECTED; break; }
+                            }
+                        }
+                        if (newTid > 0 && ws.displayId == reloadDisplayId) ws.taskId = newTid;
+                        else newTid = LAUNCH_REJECTED;
                         markDirtyAndNotifyLocked();
-                    }
+                    } else newTid = LAUNCH_REJECTED;
                 }
+                if (independentReload && newTid <= 0) return false;
             }
         }
         return true;
@@ -643,7 +1005,7 @@ public final class CompositorEngine {
         }
     }
 
-    public void reconcileWindowAfterBack(int windowId) { taskReconciler.reconcileWindowAfterBack(windowId); }
+    public boolean reconcileWindowAfterBack(int windowId) { return taskReconciler.reconcileWindowAfterBack(windowId); }
     public void reconcileWithSystemTasks() { taskReconciler.reconcileWithSystemTasks(System.currentTimeMillis()); }
     public void reconcileWithSystemTasks(long now) { taskReconciler.reconcileWithSystemTasks(now); }
 
@@ -704,7 +1066,8 @@ public final class CompositorEngine {
         synchronized (lock) {
             boolean changed = false;
             for (WindowSession ws : sessionsById.values()) {
-                if (ws.isMinimized()) continue;
+                if (ws.isMinimized() && !ws.stageParked) continue;
+                ws.stageParked = false;
                 if (ws.displayId > 0) vdPool.detachSurfaceOnly(ws.windowId);
                 Object surf = attachedSurfaces.remove(ws.windowId);
                 if (surf != null) surfacesToRelease.add(surf);
@@ -766,6 +1129,7 @@ public final class CompositorEngine {
     private void handleWindowEvictedLocked(WindowSession victim, byte[] snapshotBytes) {
         int oldDisplayId = victim.displayId;
         victim.displayId = -1;
+        victim.taskConfirmedDisplayId = -1;
         victim.vdUniqueId = "";
         if (!victim.isMinimized()) victim.state = BridgeProtocol.STATE_HIBERNATED;
         victim.focused = false;
@@ -778,10 +1142,11 @@ public final class CompositorEngine {
         if (oldDisplayId > 0) runtimeBridge.onDisplayReleased(oldDisplayId);
     }
 
-    private WindowSession findByPackageAndUserLocked(String pkg, int userId) {
+    private WindowSession findByAppInstanceLocked(String pkg, int userId, String instanceKey) {
         int safeUserId = Math.max(0, userId);
+        String safeInst = UserProfileAppPolicy.sanitizeInstanceKey(instanceKey);
         for (WindowSession ws : sessionsById.values()) {
-            if (ws.matchesApp(pkg, safeUserId)) return ws;
+            if (ws.matchesApp(pkg, safeUserId, safeInst)) return ws;
         }
         return null;
     }
@@ -806,7 +1171,14 @@ public final class CompositorEngine {
     private void flushPendingResizes(List<CompositorLayoutManager.PendingDisplayResize> pending) {
         if (pending == null || pending.isEmpty()) return;
         for (CompositorLayoutManager.PendingDisplayResize req : pending) {
-            vdPool.resizeIfActive(req.windowId, req.width, req.height, req.dpi);
+            VirtualDisplayPool.ResizeRequest request;
+            synchronized (lock) {
+                WindowSession ws = sessionsById.get(req.windowId);
+                if (ws == null || ws.contentWidth != req.width
+                        || ws.contentHeight != req.height || ws.contentDpi != req.dpi) continue;
+                request = vdPool.reserveResize(req.windowId, req.width, req.height, req.dpi);
+            }
+            vdPool.applyResize(request);
         }
     }
 

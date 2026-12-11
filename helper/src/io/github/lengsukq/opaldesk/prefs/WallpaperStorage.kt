@@ -48,24 +48,16 @@ object WallpaperStorage {
             val decoded = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
                 ?: return null
 
-            // Clean old wallpaper files so storage never grows
-            ctx.filesDir.listFiles()?.forEach { f ->
-                if (f.name.startsWith(FILE_PREFIX)) {
-                    try {
-                        f.delete()
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-
-            val outFile = File(ctx.filesDir, "$FILE_PREFIX${System.currentTimeMillis()}.jpg")
+            val outFile = File(ctx.filesDir, "$FILE_PREFIX${java.util.UUID.randomUUID()}.jpg")
             FileOutputStream(outFile).use { fos ->
-                decoded.compress(Bitmap.CompressFormat.JPEG, 92, fos)
+                check(decoded.compress(Bitmap.CompressFormat.JPEG, 92, fos))
             }
             val path = outFile.absolutePath
             cachedPath = path
             cachedImage = decoded.asImageBitmap()
             AppPrefs.setCustomWallpaperPath(ctx, path)
+            io.github.lengsukq.opaldesk.wallpaper.VideoWallpaperStore.clear(ctx)
+            ctx.filesDir.listFiles()?.filter { it.name.startsWith(FILE_PREFIX) && it != outFile }?.forEach { it.delete() }
             path
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to import custom wallpaper: ${t.message}")

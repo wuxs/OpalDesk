@@ -114,6 +114,9 @@ object OpalSentry {
                             val ext = ExternalTrackpadBridge.sessionFlow.value
                             val floating = PeerFloatingAppService.activeFlow.value
                             event.setTag("daemon_connected", st.connected.toString())
+                            BuildConfig.OPAL_BUILD_BATCH.takeIf { it.isNotBlank() }?.let { event.setTag("build_batch", it) }
+                            st.daemonJarSha256?.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }
+                                ?.let { event.setTag("daemon_build", it.take(16)) }
                             event.setTag("input_mode", OpalLogFilter.inputBackendModeLabel(st.inputBackendMode))
                             event.setTag("inject_status", st.injectStatus.toString())
                             event.setTag("window_count", sc.windows.size.toString())
@@ -286,6 +289,8 @@ object OpalSentry {
                 compressedLogBytes = gzipBytes,
                 kind = kind,
                 includeLogs = includeLogs,
+                buildBatch = BuildConfig.OPAL_BUILD_BATCH,
+                daemonBuild = status.daemonJarSha256?.takeIf { it.matches(Regex("[0-9a-fA-F]{64}")) }?.take(16).orEmpty(),
             )
 
             val uploadResult = SentryEnvelopeTransport.sendEnvelope(

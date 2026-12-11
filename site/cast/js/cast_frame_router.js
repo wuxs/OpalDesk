@@ -42,16 +42,23 @@ import { t } from './i18n.js';
 const $ = (id) => document.getElementById(id);
 
 export function handleRemoteClipboardText(app, text) {
+  const socket = app.ws;
+  const fingerprint = app.authenticatedDeviceFingerprint;
+  const current = () => app.authenticated && app.ws === socket && app.authenticatedDeviceFingerprint === fingerprint;
+  if (!current()) return;
   const showFallbackToast = () => {
-    app.showToast(t('cast.clipboardReceivedToast'), t('cast.clipboardCopyAction'), () => app.copyText(text, t('cast.clipboardCopiedToast')));
+    if (current()) app.showToast(t('cast.clipboardReceivedToast'), t('cast.clipboardCopyAction'), () => {
+      if (current()) app.copyText(text, t('cast.clipboardCopiedToast'));
+    });
   };
   if (app.desktop?.enabled && typeof app.desktop.writeClipboardText === 'function') {
     app.desktop.writeClipboardText(text).then(
       (ok) => {
+        if (!current()) return;
         if (ok) {
           app.showToast(t('cast.clipboardSyncedToast'));
         } else if (document.hasFocus() && navigator.clipboard?.writeText) {
-          navigator.clipboard.writeText(text).then(() => app.showToast(t('cast.clipboardSyncedToast')), showFallbackToast);
+          navigator.clipboard.writeText(text).then(() => { if (current()) app.showToast(t('cast.clipboardSyncedToast')); }, showFallbackToast);
         } else {
           showFallbackToast();
         }
@@ -61,43 +68,52 @@ export function handleRemoteClipboardText(app, text) {
     return;
   }
   if (document.hasFocus() && navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(() => app.showToast(t('cast.clipboardSyncedToast')), showFallbackToast);
+    navigator.clipboard.writeText(text).then(() => { if (current()) app.showToast(t('cast.clipboardSyncedToast')); }, showFallbackToast);
   } else {
     showFallbackToast();
   }
 }
 
 export function handleRemoteClipboardImage(app, pngData) {
+  const socket = app.ws;
+  const fingerprint = app.authenticatedDeviceFingerprint;
+  const current = () => app.authenticated && app.ws === socket && app.authenticatedDeviceFingerprint === fingerprint;
+  if (!current()) return;
+  const fallback = () => {
+    if (current()) app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImgWeb());
+  };
   const writeImgWeb = () => {
+    if (!current()) return;
     if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) {
       app.showToast(t('cast.clipboardImgUnsupportedToast'));
       return;
     }
     const blob = new Blob([pngData], { type: 'image/png' });
     navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).then(
-      () => app.showToast(t('cast.clipboardImgSyncedToast')),
-      () => app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImgWeb())
+      () => { if (current()) app.showToast(t('cast.clipboardImgSyncedToast')); },
+      fallback
     );
   };
   if (app.desktop?.enabled && typeof app.desktop.writeClipboardImagePng === 'function') {
     app.desktop.writeClipboardImagePng(pngData).then(
       (ok) => {
+        if (!current()) return;
         if (ok) {
           app.showToast(t('cast.clipboardImgSyncedToast'));
         } else if (document.hasFocus() && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
           writeImgWeb();
         } else {
-          app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImgWeb());
+          fallback();
         }
       },
-      () => app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImgWeb())
+      fallback
     );
     return;
   }
   if (document.hasFocus() && typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
     writeImgWeb();
   } else {
-    app.showToast(t('cast.clipboardImgReceivedToast'), t('cast.clipboardImgCopyAction'), () => writeImgWeb());
+    fallback();
   }
 }
 
@@ -111,7 +127,11 @@ export function handleDownlinkFrame(app, frame) {
         return;
       }
       app.authenticated = true;
+      app.authenticatedDeviceFingerprint = String(auth.certFingerprint || '').toLowerCase();
       $('approvalOverlay').hidden = true;
+      if ($('reversePairingCard')) $('reversePairingCard').hidden = true;
+      if ($('reversePairingQr')) $('reversePairingQr').width = $('reversePairingQr').height = 0;
+      if ($('approvalDesc')) $('approvalDesc').hidden = false;
       $('stagePeerName').textContent =
         app.sessionRole === SESSION_ROLE_STANDALONE_APP && app.standaloneAppLabel
           ? app.standaloneAppLabel
@@ -121,6 +141,7 @@ export function handleDownlinkFrame(app, frame) {
       app.bumpToolbarVisibility();
       app.standalone.syncStandaloneToolbarPrefsUi();
       if (app.sessionRole === SESSION_ROLE_DESKTOP) {
+        app.companion?.onCastOwnerChanged?.();
         app.sendOpalFrame(TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'sync' }));
         app.companion.renderCompanionHub();
       }

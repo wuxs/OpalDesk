@@ -1,31 +1,41 @@
 package io.github.lengsukq.opaldesk.compositor
 
+import android.view.Display
 import android.widget.Toast
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.zIndex
 import io.github.lengsukq.opaldesk.BridgeClient
+import io.github.lengsukq.opaldesk.DesktopRenderGrant
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadPolicy
+import io.github.lengsukq.opaldesk.external.WorkspaceEdgeTarget
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
 import io.github.lengsukq.opaldesk.protocol.CompositorGeometry
+import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
+import io.github.lengsukq.opaldesk.external.ExternalNavigationAction
+import io.github.lengsukq.opaldesk.external.ExternalNavigationController
 import io.github.lengsukq.opaldesk.search.DexCommandCatalog
 import io.github.lengsukq.opaldesk.search.DexSpotlightState
 import io.github.lengsukq.opaldesk.search.SpotlightCategory
@@ -52,8 +62,10 @@ import kotlin.math.roundToInt
  * [io.github.lengsukq.opaldesk.external.ExternalMonitorPresentation] (full-bleed native external monitor).
  */
 @Composable
-fun OpalCompositorWorkspace(
+internal fun OpalCompositorWorkspace(
+    renderGrant: DesktopRenderGrant?,
     isExternalMonitor: Boolean,
+    activeDisplayId: Int = Display.DEFAULT_DISPLAY,
     externalMonitorSummary: String = "",
     suppressFullscreenExitOverlay: Boolean = false,
     virtualCursorPx: Offset? = null,
@@ -64,9 +76,12 @@ fun OpalCompositorWorkspace(
     onOpenConsole: () -> Unit,
     onOpenConsoleSection: ((tabIndex: Int, sectionKey: String) -> Unit)? = null,
     onExitDesktop: () -> Unit,
+    externalNavigationController: ExternalNavigationController? = null,
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope {
+        io.github.lengsukq.opaldesk.DesktopSessionCoordinator.commandContext(renderGrant)
+    }
 
     val status by BridgeClient.statusFlow.collectAsState()
     val scene by BridgeClient.sceneFlow.collectAsState()
@@ -78,8 +93,40 @@ fun OpalCompositorWorkspace(
     val spotlightTogglePulse by WorkstationKeyDispatcher.spotlightTogglePulseFlow.collectAsState()
 
     val ui = remember { WorkspaceUiState(WorkstationKeyDispatcher.spotlightTogglePulseFlow.value) }
+    DisposableEffect(ui, ui.stageRequested) {
+        if (ui.stageRequested) WorkspaceStageInputRouter.attach(ui)
+        onDispose { WorkspaceStageInputRouter.detach(ui) }
+    }
+    DisposableEffect(ui, renderGrant) {
+        io.github.lengsukq.opaldesk.automation.McpWorkspaceRegistry.attach(ui, ctx, renderGrant)
+        onDispose {
+            io.github.lengsukq.opaldesk.automation.McpWorkspaceRegistry.detach(ui)
+            ui.exposeMotion.clear()
+            ui.stage.ghosts = emptyList()
+        }
+    }
+    LaunchedEffect(renderGrant) {
+        // A composed workspace is ready to host windows; this is not an app first-frame guarantee.
+        if (renderGrant != null) {
+            androidx.compose.runtime.withFrameNanos { }
+            io.github.lengsukq.opaldesk.DesktopSessionCoordinator.reportRendererReady(renderGrant)
+        }
+    }
+    LaunchedEffect(status.connected) {
+        if (!status.connected) {
+            ui.closeExposeOverview()
+            ui.exposeMotion.clear()
+            ui.stage.ghosts = emptyList()
+        }
+    }
     val spotlightController = rememberOpalSpotlightController()
     val trayInfo = rememberWorkspaceSystemTrayInfo(ctx)
+    // 可选跨屏边缘提示与上游桌面缩放独立工作。
+    val edgeHint = rememberWorkspaceEdgeHint(activeDisplayId)
+    val desktopTheme by remember(ctx) { io.github.lengsukq.opaldesk.prefs.DesktopThemePrefs.observe(ctx) }.collectAsState()
+    val inheritedDensity = LocalDensity.current
+    val workspaceDensity = if (isExternalMonitor || desktopTheme.localUiScale == 1f) inheritedDensity else
+        Density(io.github.lengsukq.opaldesk.prefs.DesktopScalePolicy.density(inheritedDensity.density, desktopTheme.localUiScale, external = false), inheritedDensity.fontScale)
 
     LaunchedEffect(Unit) {
         io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.hydrate(ctx)
@@ -87,11 +134,96 @@ fun OpalCompositorWorkspace(
     }
 
     LaunchedEffect(scene.windows) {
-        io.github.lengsukq.opaldesk.protocol.OpalWindowPinStore.prune(scene.windows.map { it.windowId }.toSet())
+        val ids = scene.windows.map { it.windowId }.toSet()
+        io.github.lengsukq.opaldesk.protocol.OpalWindowPinStore.prune(ids)
+        LiveWindowPreviewRegistry.prunePreviews(ids)
     }
 
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val safeDensity = Density(
+        io.github.lengsukq.opaldesk.prefs.DesktopScalePolicy.fitViewport(
+            workspaceDensity.density, constraints.maxWidth, constraints.maxHeight),
+        workspaceDensity.fontScale,
+    )
+    CompositionLocalProvider(LocalDensity provides safeDensity, LocalDesktopRenderGrant provides renderGrant) {
     ProvideOpalModalPortal(modifier = Modifier.fillMaxSize()) { modalPortal ->
+        // Handler belongs to this particular host, not the global shortcut dispatcher.
+        val navigationHandler by rememberUpdatedState<(ExternalNavigationAction) -> Unit>({ action ->
+            if (BridgeClient.statusFlow.value.connected && !ui.stage.busy) {
+                val current = BridgeClient.sceneFlow.value
+                when (action) {
+                    ExternalNavigationAction.BACK -> {
+                        if (modalPortal.dismissTop() || ui.dismissAnyOpenOverlay()) Unit
+                        else if (imeActive) onToggleSoftKeyboard?.invoke()
+                        else current.focusedWindow?.takeIf { it.isLive && !it.isMinimized }?.let {
+                            BridgeClient.sendWindowActionAsync(it.windowId, BridgeProtocol.WinAction.SEND_BACK)
+                        }
+                    }
+                    ExternalNavigationAction.EXIT_FULLSCREEN -> {
+                        if (!modalPortal.hasOpenModal && !ui.hasAnyOpenOverlay() && !ui.isWidgetEditMode && !imeActive) {
+                            current.visibleWindows.firstOrNull { it.isFullscreen && it.isLive && !it.isMinimized }?.let {
+                                ui.dismissAllPopovers()
+                                BridgeClient.sendWindowActionAsync(it.windowId, BridgeProtocol.WinAction.TOGGLE_FULLSCREEN)
+                            }
+                        }
+                    }
+                    ExternalNavigationAction.HOME -> {
+                        if (!modalPortal.hasOpenModal && !ui.isWidgetEditMode) {
+                            if (ui.stageRequested) ui.openExposeOverview()
+                            else {
+                                if (ui.showDexSettings) ui.minimizeDexSettings(ui.dexSettingsInitialCategory)
+                                ui.dismissAllPopovers()
+                                minimizeAllVisibleWindows(current)
+                            }
+                        }
+                    }
+                    ExternalNavigationAction.OVERVIEW -> {
+                        if (!modalPortal.hasOpenModal && !ui.isWidgetEditMode) ui.openExposeOverview()
+                    }
+                    ExternalNavigationAction.PREVIOUS,
+                    ExternalNavigationAction.NEXT -> {
+                        if (!modalPortal.hasOpenModal && !ui.hasAnyOpenOverlay() && !ui.isWidgetEditMode) {
+                            val candidates = WorkspaceWindowActions.scopedWindows(current, ui)
+                                .filterNot { it.isMinimized }.sortedBy { it.windowId }
+                            val delta = if (action == ExternalNavigationAction.NEXT) 1 else -1
+                            val index = candidates.indexOfFirst { it.focused }
+                            if (candidates.size > 1) {
+                                val next = if (index < 0) 0 else (index + delta + candidates.size) % candidates.size
+                                WorkspaceWindowActions.focus(ui, candidates[next])
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        DisposableEffect(externalNavigationController, ui) {
+            val handler: (ExternalNavigationAction) -> Unit = { navigationHandler(it) }
+            externalNavigationController?.actionHandler = handler
+            onDispose {
+                if (externalNavigationController?.actionHandler === handler) externalNavigationController.actionHandler = null
+            }
+        }
+        val fullscreenGestureTarget by rememberUpdatedState<() -> Int?>({
+            if (!BridgeClient.statusFlow.value.connected || ui.stage.busy || modalPortal.hasOpenModal ||
+                ui.hasAnyOpenOverlay() || ui.isWidgetEditMode || imeActive) null
+            else BridgeClient.sceneFlow.value.visibleWindows.firstOrNull { it.isFullscreen && it.isLive && !it.isMinimized }?.windowId
+        })
+        DisposableEffect(externalNavigationController, ui) {
+            val target: () -> Int? = { fullscreenGestureTarget() }
+            externalNavigationController?.fullscreenTarget = target
+            onDispose {
+                if (externalNavigationController?.fullscreenTarget === target) externalNavigationController.fullscreenTarget = null
+            }
+        }
+        if (!isExternalMonitor) {
+            io.github.lengsukq.opaldesk.ui.StartupUpdatePrompt(
+                canShow = pendingPairing == null && !ui.hasAnyOpenOverlay(),
+            )
+        }
         val localOverlayNeedsFocus = ui.localOverlayNeedsFocus(hasPendingPairing = pendingPairing != null) || modalPortal.hasOpenModal
+        val directInputAllowed = status.connected && !status.restartRequired && extSession.isRemoteCastDisplay &&
+            suppressFullscreenExitOverlay && !ui.stage.busy && ui.stage.menuGroupId == null && ui.stage.splitAssist == null &&
+            !localOverlayNeedsFocus && !ui.hasAnyOpenOverlay() && ui.snapPreviewRect == null && !imeActive && !phoneTrackpadVisible
         LaunchedEffect(localOverlayNeedsFocus) {
             onLocalOverlayNeedsFocusChanged(localOverlayNeedsFocus)
         }
@@ -141,6 +273,15 @@ fun OpalCompositorWorkspace(
             scope.launch(Dispatchers.IO) { AppCatalogRepository.prewarmIcons(ctx, ui.allApps) }
         }
 
+        // Refresh app/shortcut catalog when opening App Drawer or Spotlight if stale or previously degraded
+        // (e.g. picks up newly added/renamed web apps or recovers immediately after daemon connects).
+        LaunchedEffect(ui.showAppDrawer, ui.showSpotlight) {
+            if ((ui.showAppDrawer || ui.showSpotlight) && AppCatalogRepository.shouldRefreshOnDrawerOpen()) {
+                ui.allApps = AppCatalogRepository.loadLaunchableApps(ctx, forceReload = true)
+                scope.launch(Dispatchers.IO) { AppCatalogRepository.prewarmIcons(ctx, ui.allApps) }
+            }
+        }
+
         // Keep hostScreenOff status indicator synced if the user wakes Display 0 via power button
         // (relaxed 5s interval halves idle Binder wakeups).
         LaunchedEffect(status.connected, status.hostScreenOff) {
@@ -167,14 +308,33 @@ fun OpalCompositorWorkspace(
         )
 
         val hasFullscreenWindow = scene.visibleWindows.any { it.isFullscreen }
+        val wallpaperRemote by BridgeClient.remoteStatusFlow.collectAsState()
+        val videoWallpaper by io.github.lengsukq.opaldesk.wallpaper.VideoWallpaperStore.observe(ctx).collectAsState()
+        LaunchedEffect(videoWallpaper?.id, wallpaperRemote.connected, scene.memoryPressure, hasFullscreenWindow) {
+            if (videoWallpaper != null) {
+                io.github.lengsukq.opaldesk.diagnostics.OpalLogStore.i("VideoWallpaper",
+                    "workspace_policy ext=$isExternalMonitor cast=${wallpaperRemote.connected} memory=${scene.memoryPressure} fullscreen=$hasFullscreenWindow")
+            }
+        }
+        io.github.lengsukq.opaldesk.ui.DaemonUpgradePrompt(
+            canShow = !hasFullscreenWindow && !ui.hasAnyOpenOverlay() && pendingPairing == null,
+            onReactivate = {
+                val intent = io.github.lengsukq.opaldesk.MainActivity.createLaunchIntent(ctx, fromDesktop = true, openActivation = true)
+                runCatching {
+                    ctx.startActivity(intent, android.app.ActivityOptions.makeBasic().setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY).toBundle())
+                }.onFailure { onOpenConsole() }
+            },
+        )
         OpalAmbientBackdrop(
             modifier = Modifier.fillMaxSize(),
             wallpaperPreset = wallpaperPreset,
             suspendBackdrop = hasFullscreenWindow,
+            playVideoWallpaper = !wallpaperRemote.connected && scene.memoryPressure < 2 && !hasFullscreenWindow,
         ) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize().then(edgeHint.modifier)) {
                 WorkspaceCanvasContent(
                     ui = ui,
+                    directInputAllowed = directInputAllowed,
                     trayInfo = trayInfo,
                     spotlightController = spotlightController,
                     isExternalMonitor = isExternalMonitor,
@@ -187,15 +347,20 @@ fun OpalCompositorWorkspace(
                     onOpenConsole = onOpenConsole,
                     onOpenConsoleSection = onOpenConsoleSection,
                     onExitDesktop = onExitDesktop,
+                    edgeHintTarget = edgeHint.target,
+                    onEdgeHintHoverChanged = edgeHint.onBadgeHoverChanged,
                 )
             }
         }
+    }
+    }
     }
 }
 
 @Composable
 private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
     ui: WorkspaceUiState,
+    directInputAllowed: Boolean,
     trayInfo: SystemTrayInfo,
     spotlightController: OpalSpotlightController,
     isExternalMonitor: Boolean,
@@ -208,20 +373,26 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
     onOpenConsole: () -> Unit,
     onOpenConsoleSection: ((tabIndex: Int, sectionKey: String) -> Unit)?,
     onExitDesktop: () -> Unit,
+    edgeHintTarget: WorkspaceEdgeTarget?,
+    onEdgeHintHoverChanged: (Boolean) -> Unit,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberDesktopCommandScope()
 
     val status by BridgeClient.statusFlow.collectAsState()
     val scene by BridgeClient.sceneFlow.collectAsState()
     val remote by BridgeClient.remoteStatusFlow.collectAsState()
     val extDisplay by io.github.lengsukq.opaldesk.BridgeService.externalDisplayFlow.collectAsState()
     val extSession by ExternalTrackpadBridge.sessionFlow.collectAsState()
-    val dockVisible by AppPrefs.dockVisibleFlow.collectAsState()
-    val topBarVisible by AppPrefs.topBarVisibleFlow.collectAsState()
+    val normalDockVisible by AppPrefs.dockVisibleFlow.collectAsState()
+    val normalTopBarVisible by AppPrefs.topBarVisibleFlow.collectAsState()
+    val stagePrefs by remember(ctx) { io.github.lengsukq.opaldesk.prefs.StageModePrefs.observe(ctx) }.collectAsState(initial = io.github.lengsukq.opaldesk.prefs.StageModePrefs.current(ctx))
+    val dockVisible = stagePrefs.dockVisible(ui.stageRequested, normalDockVisible)
+    val topBarVisible = stagePrefs.topVisible(ui.stageRequested, normalTopBarVisible)
     val dockScale by AppPrefs.dockScaleFlow.collectAsState()
-    val dockCustom by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
+    val storedDockCustom by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
+    val dockCustom = storedDockCustom.copy(orbMode = stagePrefs.dockOrbMode(ui.stageRequested, storedDockCustom.orbMode))
     val profileState by io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.stateFlow.collectAsState()
 
     val canControlPhoneTrackpad = ExternalTrackpadPolicy.canControlPhoneTrackpad(
@@ -247,13 +418,21 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         isCompactWidth = isCompactWidth,
         sizePreset = dockCustom.sizePreset,
         floatingStyle = dockCustom.floatingStyle,
-        autoHide = dockCustom.autoHide,
+        autoHide = stagePrefs.dockAutoHide(ui.stageRequested, dockCustom.autoHide),
         orbMode = dockCustom.orbMode,
         position = effectiveDockPos,
     )
     val effectiveDockInsetDp = dockEdgeInsets.bottom
     val effectiveTopBarDp = TopMenuBarPolicy.resolveEffectiveTopBarDp(topBarVisible)
     val effectiveTopWorkInsetDp = effectiveTopBarDp + dockEdgeInsets.top
+    SideEffect {
+        ui.windowDockInsets = dockEdgeInsets
+        ui.windowTopInsetDp = effectiveTopWorkInsetDp
+        WorkspaceTilingInsets.update(ui, canvasW, canvasH, dockEdgeInsets, effectiveTopWorkInsetDp)
+    }
+    DisposableEffect(ui) {
+        onDispose { WorkspaceTilingInsets.clear(ui) }
+    }
     val usableHeightDp = (maxHeight - (effectiveTopWorkInsetDp + effectiveDockInsetDp + 24f).dp)
         .coerceAtLeast(180.dp)
     val shortcutRowsPerCol = (usableHeightDp.value / 88f).toInt().coerceIn(3, 8)
@@ -335,8 +514,10 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         }
     }
 
+    StageSlotCoordinator(ui, profileState, status.connected, scene, ctx)
+
     // Sync physical canvas dimensions, effective DPI & dynamic top/bottom insets with daemon compositor
-    LaunchedEffect(status.connected, canvasW, canvasH, dpiInt, effectiveDockInsetDp, effectiveTopWorkInsetDp) {
+    LaunchedEffect(status.connected, canvasW, canvasH, dpiInt, dockEdgeInsets, effectiveTopWorkInsetDp) {
         if (status.connected && canvasW >= 360 && canvasH >= 360) {
             BridgeClient.updateCompositorConfigAsync(
                 canvasW = canvasW,
@@ -344,9 +525,11 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
                 canvasDpi = dpiInt,
                 dockInsetDp = effectiveDockInsetDp.roundToInt(),
                 topBarInsetDp = effectiveTopWorkInsetDp.roundToInt(),
+                leftDockInsetDp = dockEdgeInsets.left.roundToInt(),
+                rightDockInsetDp = dockEdgeInsets.right.roundToInt(),
             )
             val activeSlot = io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.stateFlow.value.activeSavedSlot
-            if (!ui.autoRestoredOnce && activeSlot.autoRestoreLayout && scene.windows.isEmpty() && activeSlot.savedLayout.isNotEmpty()) {
+            if (!ui.autoRestoredOnce && activeSlot.stageWorkspace?.enabled != true && !io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.stateFlow.value.stageRestoreRequested && activeSlot.autoRestoreLayout && scene.windows.isEmpty() && activeSlot.savedLayout.isNotEmpty()) {
                 ui.autoRestoredOnce = true
                 BridgeClient.restoreSavedLayoutAsync(activeSlot, canvasW, canvasH)
             }
@@ -357,7 +540,7 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
         ui = ui,
         density = densityVal,
         enabled = dockVisible && fullscreenWin == null,
-        desktopEnabled = fullscreenWin == null,
+        desktopEnabled = fullscreenWin == null && !ui.stageRequested,
         canvasW = canvasW,
         canvasH = canvasH,
         dockPosition = effectiveDockPos,
@@ -366,6 +549,7 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
     ) {
     WorkspaceWindowLayer(
         ui = ui,
+        directInputAllowed = directInputAllowed,
         trayInfo = trayInfo,
         spotlightController = spotlightController,
         canvasW = canvasW,
@@ -444,6 +628,16 @@ private fun BoxWithConstraintsScope.WorkspaceCanvasContent(
             onOpenConsoleSection = onOpenConsoleSection,
         )
     }
+
+    // Above live windows but below Dock/popovers; purely descriptive, adds no input interception.
+    edgeHintTarget?.let { target ->
+        WorkspaceEdgeHintBadge(
+            target = target,
+            canvasW = canvasW,
+            canvasH = canvasH,
+            onHoverChanged = onEdgeHintHoverChanged,
+        )
+    }
 }
 
 @Composable
@@ -463,7 +657,8 @@ private fun WorkspaceSpotlightHost(
     onOpenConsoleSection: ((tabIndex: Int, sectionKey: String) -> Unit)?,
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val desktopCaptureWindow = LocalDesktopCaptureWindow.current
+    val scope = rememberDesktopCommandScope()
 
     val status by BridgeClient.statusFlow.collectAsState()
     val scene by BridgeClient.sceneFlow.collectAsState()
@@ -476,8 +671,11 @@ private fun WorkspaceSpotlightHost(
     val trustedPeers by BridgeClient.trustedPeersFlow.collectAsState()
     val themeMode by AppPrefs.themeModeFlow.collectAsState()
     val externalUiScale by AppPrefs.externalUiScaleFlow.collectAsState()
-    val dockVisible by AppPrefs.dockVisibleFlow.collectAsState()
-    val topBarVisible by AppPrefs.topBarVisibleFlow.collectAsState()
+    val normalDockVisible by AppPrefs.dockVisibleFlow.collectAsState()
+    val normalTopBarVisible by AppPrefs.topBarVisibleFlow.collectAsState()
+    val stagePrefs by remember(ctx) { io.github.lengsukq.opaldesk.prefs.StageModePrefs.observe(ctx) }.collectAsState(initial = io.github.lengsukq.opaldesk.prefs.StageModePrefs.current(ctx))
+    val dockVisible = stagePrefs.dockVisible(ui.stageRequested, normalDockVisible)
+    val topBarVisible = stagePrefs.topVisible(ui.stageRequested, normalTopBarVisible)
     val globalShortcutsEnabled by AppPrefs.globalShortcutsEnabledFlow.collectAsState()
     val disabledShortcutIds by AppPrefs.disabledShortcutIdsFlow.collectAsState()
     val dexImeDisplayMode by AppPrefs.dexImeDisplayModeFlow.collectAsState()
@@ -535,6 +733,7 @@ private fun WorkspaceSpotlightHost(
         launchCounts,
         dexSpotlightState,
         consoleSpotlightState,
+        profileState.slots,
     ) {
         buildWorkspaceSpotlightItems(
             ctx = ctx,
@@ -543,7 +742,16 @@ private fun WorkspaceSpotlightHost(
             launchCounts = launchCounts,
             dexSpotlightState = dexSpotlightState,
             consoleSpotlightState = consoleSpotlightState,
-        )
+        ) + profileState.slots.flatMap { slot ->
+            val snapshot = slot.stageWorkspace
+            if (snapshot == null || snapshot.groups.isEmpty()) emptyList() else listOf(
+                io.github.lengsukq.opaldesk.search.SpotlightItem(
+                    id = "workflow:${slot.id}", category = SpotlightCategory.WORKFLOW,
+                    title = slot.name, subtitle = snapshot.groups.joinToString(" · ") { it.name },
+                    keywords = snapshot.groups.map { it.name }, payload = slot.id.toString(),
+                )
+            )
+        }
     }
     val appsByKey = remember(ui.allApps) { ui.allApps.associateBy { it.appKey } }
     val unifiedDrawerItems = remember(ui.allApps, desktopPkgs, dockPinnedPkgs, launchCounts) {
@@ -554,23 +762,25 @@ private fun WorkspaceSpotlightHost(
                 pkg = app.pkg,
                 activityClass = app.activityClass,
                 label = app.label,
-                openCount = launchCounts[app.appKey] ?: if (app.userId == 0) (launchCounts[app.pkg] ?: 0) else 0,
+                openCount = launchCounts[app.appKey] ?: if (app.userId == 0 && !app.isShortcutInstance) (launchCounts[app.pkg] ?: 0) else 0,
                 isPinnedDesktop = desktopSet.contains(app.appKey),
                 isPinnedDock = dockSet.contains(app.appKey),
                 userId = app.userId,
                 profileType = app.profileType,
+                instanceKey = app.instanceKey,
             )
         }
     }
     val drag = remember { io.github.lengsukq.opaldesk.ui.SpotlightDragController() }
-    val dockConfig by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
+    val storedDockConfig by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
+    val dockConfig = storedDockConfig.copy(orbMode = stagePrefs.dockOrbMode(ui.stageRequested, storedDockConfig.orbMode))
     val effectiveDockPosition = DockCustomizationStore.resolveEffectivePosition(
         position = dockConfig.position,
         orbMode = dockConfig.orbMode,
         topBarVisible = topBarVisible,
     )
     val dockBounds = if (dockVisible) SpotlightDropPolicy.dockBounds(canvasW.toFloat(), canvasH.toFloat(), maxOf(76f, effectiveDockInsetDp) * densityVal, effectiveDockPosition) else null
-    val grid = ui.desktopDropGrid
+    val grid = ui.desktopDropGrid.takeUnless { ui.stageRequested }
     val isZh = ctx.resources.configuration.locales[0].language == "zh"
     var settling by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<io.github.lengsukq.opaldesk.ui.SpotlightDragItem?>(null) }
     drag.onDrop = { item ->
@@ -579,7 +789,6 @@ private fun WorkspaceSpotlightHost(
                 SpotlightDropTarget.DOCK -> {
                     val pinned = AppPrefs.getDockPinnedPackages(ctx)
                     if (item.appKey in pinned || AppPrefs.toggleDockPin(ctx, item.appKey) == AppPrefs.DockPinResult.ADDED) settling = item
-                    else Toast.makeText(ctx, ctx.getString(R.string.workspace_dock_limit, AppPrefs.MAX_DOCK_PINNED), Toast.LENGTH_SHORT).show()
                 }
                 SpotlightDropTarget.DESKTOP -> if (grid != null) {
                     val (c,r) = grid.cellAt(item.position)
@@ -595,6 +804,7 @@ private fun WorkspaceSpotlightHost(
     LaunchedEffect(settling) { if (settling != null) { delay(180L); ui.showSpotlight = false; settling = null } }
     androidx.compose.runtime.CompositionLocalProvider(io.github.lengsukq.opaldesk.ui.LocalSpotlightDrag provides drag) {
     OpalSpotlightOverlay(
+        autoShowKeyboard = false,
         items = aggregatedSpotlightItems,
         recentIds = spotlightRecents,
         placeholder = stringResource(R.string.workspace_spotlight_placeholder),
@@ -605,9 +815,9 @@ private fun WorkspaceSpotlightHost(
             if ((item.category == SpotlightCategory.RUNNING_WINDOW || item.category == SpotlightCategory.APP) &&
                 appKey.isNotBlank()
             ) {
-                val (p, u) = io.github.lengsukq.opaldesk.protocol.AppProfileKey.parse(appKey)
+                val (p, u, _) = io.github.lengsukq.opaldesk.protocol.AppProfileKey.parseFull(appKey)
                 val pType = appsByKey[appKey]?.profileType.orEmpty()
-                remember(appKey) { AppCatalogRepository.getAppIcon(ctx, p, u, pType) }
+                remember(appKey) { AppCatalogRepository.getAppIconByKey(ctx, appKey, p, u, pType) }
             } else {
                 null
             }
@@ -620,15 +830,18 @@ private fun WorkspaceSpotlightHost(
                 embedded = true,
                 onSelectApp = { item ->
                     val entry = appsByKey[item.appKey]
-                        ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType)
+                        ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType, item.instanceKey)
                     ui.showSpotlight = false
                     AppPrefs.recordAppLaunch(ctx, entry.appKey)
                     scope.launch(Dispatchers.IO) {
                         BridgeClient.openWindow(
-                            entry.pkg,
-                            entry.activityClass,
-                            io.github.lengsukq.opaldesk.protocol.BridgeProtocol.Profile.AUTO,
+                            pkg = entry.pkg,
+                            activityClass = entry.activityClass,
                             userId = entry.userId,
+                            instanceKey = entry.instanceKey,
+                            intentAction = entry.intentAction,
+                            intentDataUri = entry.intentDataUri,
+                            customTitle = if (entry.isShortcutInstance) entry.label else "",
                         )
                     }
                 },
@@ -661,6 +874,7 @@ private fun WorkspaceSpotlightHost(
                 onPickCustomWallpaper = onPickCustomWallpaper,
                 onOpenConsole = onOpenConsole,
                 onOpenConsoleSection = onOpenConsoleSection,
+                desktopCaptureWindow = desktopCaptureWindow,
             )
         },
         onDismiss = { ui.dismissSpotlightLayer() },

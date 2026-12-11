@@ -1,12 +1,19 @@
 package io.github.lengsukq.opaldesk.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +31,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -39,6 +48,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -57,7 +67,6 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -71,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -322,7 +332,7 @@ fun OpalText(
 ) {
     BasicText(
         text = text,
-        modifier = modifier,
+        modifier = modifier.settingSearchHighlight(text),
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
         style = TextStyle(
@@ -339,7 +349,7 @@ fun OpalText(
 @Composable
 fun OpalGlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = OpalShapes.cardRadius,
     fillColor: Color = OpalPalette.GlassSurface,
     borderColor: Color = OpalPalette.BorderSubtle,
     contentPadding: PaddingValues = PaddingValues(16.dp),
@@ -366,21 +376,21 @@ fun OpalButton(
     enabled: Boolean = true,
     compact: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(if (compact) 10.dp else 13.dp)
+    val shape = OpalShapes.capsule
     val bg = when {
         !enabled -> OpalPalette.ChipFill
         filled -> accent
-        else -> accent.copy(alpha = if (OpalPalette.isDark) 0.16f else 0.12f)
+        else -> OpalPalette.ChipFill
     }
     val borderCol = when {
         !enabled -> OpalPalette.BorderHairline
         filled -> Color.White.copy(alpha = 0.24f)
-        else -> accent.copy(alpha = if (OpalPalette.isDark) 0.36f else 0.28f)
+        else -> OpalPalette.BorderSubtle
     }
     val textCol = when {
         !enabled -> OpalPalette.TextMuted
         filled -> Color.White
-        else -> accent
+        else -> if (accent == OpalPalette.AccentDanger) accent else OpalPalette.TextPrimary
     }
     Box(
         modifier = modifier
@@ -411,10 +421,16 @@ fun OpalTextInput(
     placeholder: String,
     modifier: Modifier = Modifier,
     singleLine: Boolean = true,
+    password: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    enabled: Boolean = true,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
 ) {
     val colors = LocalOpalColors.current
     val hostView = LocalView.current
-    val shape = RoundedCornerShape(11.dp)
+    val shape = if (singleLine) OpalShapes.capsule else OpalShapes.control
     var fieldFocused by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
         onDispose {
@@ -427,8 +443,12 @@ fun OpalTextInput(
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
+        enabled = enabled,
         singleLine = singleLine,
-        modifier = Modifier.onFocusChanged { st ->
+        visualTransformation = if (password) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+        keyboardOptions = if (password) keyboardOptions.copy(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password) else keyboardOptions,
+        keyboardActions = keyboardActions,
+        modifier = modifier.onFocusChanged { st ->
             fieldFocused = st.isFocused
             val dispId = hostView.display?.displayId ?: android.view.Display.DEFAULT_DISPLAY
             OpalImeFocusTracker.setLocalTextFieldFocused(st.isFocused, dispId)
@@ -440,18 +460,35 @@ fun OpalTextInput(
         ),
         cursorBrush = SolidColor(colors.accentBlue),
         decorationBox = { inner ->
-            Box(
-                modifier = modifier
+            if (leading == null && trailing == null) {
+                Box(
+                    Modifier.clip(shape).background(colors.inputBg)
+                        .border(0.8.dp, if (fieldFocused) colors.accentBlue else colors.borderSubtle, shape)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (value.isEmpty()) OpalText(text = placeholder, color = colors.textMuted, fontSize = 13.sp, maxLines = 1)
+                    inner()
+                }
+            } else {
+            Row(
+                modifier = Modifier.fillMaxWidth()
                     .clip(shape)
                     .background(colors.inputBg)
-                    .border(0.8.dp, colors.borderSubtle, shape)
+                    .border(0.8.dp, if (fieldFocused) colors.accentBlue else colors.borderSubtle, shape)
                     .padding(horizontal = 12.dp, vertical = 9.dp),
-                contentAlignment = Alignment.CenterStart,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                if (value.isEmpty()) {
-                    OpalText(text = placeholder, color = colors.textMuted, fontSize = 13.sp, maxLines = 1)
+                leading?.invoke()
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (value.isEmpty()) {
+                        OpalText(text = placeholder, color = colors.textMuted, fontSize = 13.sp, maxLines = 1)
+                    }
+                    inner()
                 }
-                inner()
+                trailing?.invoke()
+            }
             }
         },
     )
@@ -464,13 +501,16 @@ fun OpalSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val colors = LocalOpalColors.current
+    val track by animateColorAsState(if (checked) colors.accentBlue else colors.switchTrackOff, tween(DesktopMotion.ENTER, easing = DesktopMotion.Ease), label = "switchTrack")
+    val thumbX by animateDpAsState(if (checked) 19.dp else 0.dp, tween(DesktopMotion.ENTER, easing = DesktopMotion.Ease), label = "switchThumb")
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onCheckedChange(!checked) }
+            .clip(OpalShapes.control)
+            .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
             .padding(vertical = 8.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -487,12 +527,13 @@ fun OpalSwitchRow(
                 .width(44.dp)
                 .height(25.dp)
                 .clip(CircleShape)
-                .background(if (checked) colors.accentEmerald else colors.switchTrackOff)
+                .background(track.copy(alpha = if (enabled) track.alpha else track.alpha * .5f))
                 .padding(2.5.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+            contentAlignment = Alignment.CenterStart,
         ) {
             Box(
                 modifier = Modifier
+                    .offset(x = thumbX)
                     .size(20.dp)
                     .shadow(3.dp, CircleShape)
                     .clip(CircleShape)
@@ -511,34 +552,49 @@ fun OpalSegmentedRow(
     disabledIndices: Set<Int> = emptySet(),
     onDisabledSelect: ((Int) -> Unit)? = null,
 ) {
+    if (options.isEmpty()) return
     val colors = LocalOpalColors.current
-    val shape = RoundedCornerShape(12.dp)
+    val shape = OpalShapes.capsule
+    val validSelection = selectedIndex in options.indices && selectedIndex !in disabledIndices
+    val animatedIndex = animateFloatAsState(selectedIndex.coerceIn(options.indices).toFloat(),
+        tween(DesktopMotion.ENTER, easing = DesktopMotion.Ease), label = "segmentPosition")
+    val selectionAlpha = animateFloatAsState(if (validSelection) 1f else 0f,
+        tween(DesktopMotion.EXIT, easing = DesktopMotion.Ease), label = "segmentVisibility")
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .selectableGroup()
             .clip(shape)
             .background(colors.segmentedTrack)
             .border(0.8.dp, colors.borderHairline, shape)
-            .padding(3.dp),
+            .padding(3.dp)
+            .drawBehind {
+                val gap = 3.dp.toPx()
+                val itemWidth = ((size.width - gap * (options.size - 1)) / options.size).coerceAtLeast(0f)
+                val index = if (layoutDirection == LayoutDirection.Rtl) options.lastIndex - animatedIndex.value else animatedIndex.value
+                val x = index * (itemWidth + gap)
+                val a = selectionAlpha.value
+                if (itemWidth > 0f && a > 0f) {
+                    val corner = CornerRadius(minOf(itemWidth, size.height) / 2f)
+                    val bounds = Size(itemWidth, size.height)
+                    drawRoundRect(colors.segmentedSelected.copy(alpha = colors.segmentedSelected.alpha * a), Offset(x, 0f), bounds, corner)
+                    drawRoundRect(colors.segmentedSelectedBorder.copy(alpha = colors.segmentedSelectedBorder.alpha * a), Offset(x, 0f), bounds, corner,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(.75.dp.toPx()))
+                }
+            },
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         options.forEachIndexed { index, label ->
             val disabled = index in disabledIndices
             val selected = !disabled && index == selectedIndex
-            val pillShape = RoundedCornerShape(9.dp)
+            val pillShape = OpalShapes.capsule
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .clip(pillShape)
-                    .background(if (selected) colors.segmentedSelected else Color.Transparent)
-                    .border(
-                        width = if (selected) 0.75.dp else 0.dp,
-                        color = if (selected) colors.segmentedSelectedBorder else Color.Transparent,
-                        shape = pillShape,
-                    )
                     .then(
                         when {
-                            !disabled -> Modifier.clickable { onSelect(index) }
+                            !disabled -> Modifier.selectable(selected = selected, role = Role.Tab, onClick = { onSelect(index) })
                             onDisabledSelect != null -> Modifier.clickable { onDisabledSelect(index) }
                             else -> Modifier
                         },
@@ -559,82 +615,6 @@ fun OpalSegmentedRow(
                 )
             }
         }
-    }
-}
-
-/**
- * Smooth macOS-style stepless continuous glass slider supporting both tap-to-jump and fluid dragging.
- */
-@Composable
-fun OpalGlassSlider(
-    value: Float,
-    valueRange: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
-    onValueChangeFinished: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalOpalColors.current
-    val density = LocalDensity.current
-    val curOnChange by rememberUpdatedState(onValueChange)
-    val curOnFinished by rememberUpdatedState(onValueChangeFinished)
-    var trackWidthPx by remember { mutableIntStateOf(1) }
-
-    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
-    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
-    val thumbSizeDp = 20.dp
-    val thumbSizePx = with(density) { thumbSizeDp.toPx() }
-    val usablePx = (trackWidthPx - thumbSizePx).coerceAtLeast(1f)
-
-    fun updateFromPx(xPx: Float) {
-        val norm = ((xPx - thumbSizePx * 0.5f) / usablePx).coerceIn(0f, 1f)
-        curOnChange(valueRange.start + norm * span)
-    }
-
-    Box(
-        modifier = modifier
-            .height(30.dp)
-            .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
-            .pointerInput(valueRange) {
-                detectTapGestures { offset ->
-                    updateFromPx(offset.x)
-                    curOnFinished?.invoke()
-                }
-            }
-            .pointerInput(valueRange) {
-                detectHorizontalDragGestures(
-                    onDragEnd = { curOnFinished?.invoke() },
-                    onDragCancel = { curOnFinished?.invoke() },
-                ) { change, _ ->
-                    change.consume()
-                    updateFromPx(change.position.x)
-                }
-            },
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(CircleShape)
-                .background(colors.segmentedTrack)
-                .border(0.6.dp, colors.borderHairline, CircleShape),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(fraction.coerceIn(0.01f, 1f))
-                .height(6.dp)
-                .clip(CircleShape)
-                .background(colors.accentBlue),
-        )
-        Box(
-            modifier = Modifier
-                .offset { IntOffset((fraction * usablePx).roundToInt(), 0) }
-                .size(thumbSizeDp)
-                .shadow(5.dp, CircleShape)
-                .clip(CircleShape)
-                .background(Color.White)
-                .border(0.8.dp, Color(0x300F172A), CircleShape),
-        )
     }
 }
 

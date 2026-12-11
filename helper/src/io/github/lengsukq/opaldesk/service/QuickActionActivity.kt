@@ -29,6 +29,8 @@ import io.github.lengsukq.opaldesk.AdbBootstrap
 import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.BridgeService
 import io.github.lengsukq.opaldesk.DesktopActivity
+import io.github.lengsukq.opaldesk.DesktopSessionCoordinator
+import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.MainActivity
 import io.github.lengsukq.opaldesk.adb.ShizukuBootstrap
 import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
@@ -65,6 +67,7 @@ class QuickActionActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (io.github.lengsukq.opaldesk.UnsupportedPlatformGuard.stopIfUnsupported(this)) return
         OpalLogStore.init(applicationContext)
         BridgeClient.bindAppContext(applicationContext)
 
@@ -190,7 +193,7 @@ class QuickActionActivity : ComponentActivity() {
         if (isFinishing || isDestroyed) return
         BaseOpalTileService.requestAllTilesUpdate(applicationContext)
         when {
-            connected && !remoteConnected -> {
+            connected && !remoteConnected && DesktopSessionCoordinator.canEnterLocal() -> {
                 startActivityAndFinish(
                     Intent(this, DesktopActivity::class.java).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
@@ -198,8 +201,8 @@ class QuickActionActivity : ComponentActivity() {
                     },
                 )
             }
-            connected && remoteConnected -> {
-                Toast.makeText(this, "投屏进行中，无法进入本机桌面", Toast.LENGTH_SHORT).show()
+            connected -> {
+                Toast.makeText(this, R.string.toast_cast_locks_local_desktop, Toast.LENGTH_SHORT).show()
                 startActivityAndFinish(
                     MainActivity.createLaunchIntent(this, bypassAutoEnterDex = true),
                 )

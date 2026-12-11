@@ -265,6 +265,10 @@ extension AppModel {
 
     public func rotateClockwise() { streamBridge.sendSystemAction(.rotateCW, isAuthenticated: isAuthenticated) }
     public func sendAndroidHome() { streamBridge.sendSystemAction(.home, isAuthenticated: isAuthenticated) }
+    public func exitAndroidAppFullscreen() {
+        guard displayMode == .dex, !deviceState.fullscreenWindowTitle.isEmpty else { return }
+        streamBridge.sendSystemAction(.home, arg: 1, isAuthenticated: isAuthenticated)
+    }
     public func sendAndroidBack() { streamBridge.sendSystemAction(.back, isAuthenticated: isAuthenticated) }
     public func sendAndroidRecents() { streamBridge.sendSystemAction(.recents, isAuthenticated: isAuthenticated) }
     public func requestIDR() { streamBridge.sendRequestIDR() }
@@ -287,7 +291,7 @@ extension AppModel {
     }
 
     public func sendFiles(_ urls: [URL], remoteDirectory: String? = nil) {
-        guard isAnyChannelConnected else {
+        guard let channel = scopedChannelForFileDrop(), channel.isConnected else {
             Self.unlinkEphemeralFinderServiceFiles(urls)
             let msg = OpalL10n.text("app.controls.file_disconnected")
             bannerError = msg
@@ -305,14 +309,14 @@ extension AppModel {
                 let transferId = try fileSender.sendFile(
                     at: url,
                     remoteFileNameOverride: overrideName,
-                    sendFrame: { [weak self] frame in
-                        guard let self else { return }
-                        _ = await self.sendPacedFileFrameOnActiveChannel(frame)
+                    sendFrame: { frame in
+                        guard await channel.sendPaced(frame) else { throw RemoteFileBrowserError.notConnected }
                     },
                     onProgress: { [weak self] progress in
                         Task { @MainActor [weak self] in self?.handleFileSenderProgress(progress) }
                     }
                 )
+                deviceUploadChannels[transferId] = channel
                 if Self.isEphemeralFinderServiceFile(url) {
                     ephemeralTempFilesByTransferId[transferId] = url
                 }
@@ -327,10 +331,11 @@ extension AppModel {
     }
 
     public func cancelFileTransfer(_ transferId: UInt32) {
+        let channel = deviceUploadChannels[transferId]
         fileSender.cancel(
             transferId: transferId,
-            sendFrame: { [weak self] frame in
-                _ = self?.sendControlFrameOnActiveChannel(frame)
+            sendFrame: { frame in
+                if let channel { _ = channel.send(frame) }
             },
             onProgress: { [weak self] progress in
                 Task { @MainActor [weak self] in self?.handleFileSenderProgress(progress) }

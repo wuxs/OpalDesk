@@ -25,6 +25,22 @@ final class AndroidImePolicyHelper {
         this.services = services;
     }
 
+    /** Only repair a confirmed decor-policy regression on an isolated display. */
+    void verifyVirtualDisplayDecorPolicy(int displayId) {
+        if (displayId <= 0 || services.iWindowManager == null
+                || services.getShouldShowSystemDecorsMethod == null
+                || services.shouldShowSystemDecorsMethod == null) return;
+        try {
+            Object enabled = services.getShouldShowSystemDecorsMethod.invoke(services.iWindowManager, displayId);
+            if (Boolean.TRUE.equals(enabled)) {
+                services.shouldShowSystemDecorsMethod.invoke(services.iWindowManager, displayId, false);
+                System.out.println("OPALDESK_VD_DECOR_RECONCILED displayId=" + displayId);
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            // Some OEMs deny shell access; never interfere with IME or the main display.
+        }
+    }
+
     int getDisplayImePolicy(int displayId) {
         if (displayId <= 0 || services.iWindowManager == null) return -1;
         if (services.getDisplayImePolicyMethod != null) {

@@ -45,6 +45,7 @@ public final class PairingApprovalCoordinator {
         public final String peerIp;
         public final long createdAtMs;
         public final long expiresAtMs;
+        public final boolean requiresQrProof;
 
         public PendingRequest(
                 String requestId,
@@ -53,12 +54,18 @@ public final class PairingApprovalCoordinator {
                 String peerIp,
                 long createdAtMs,
                 long expiresAtMs) {
+            this(requestId, clientId, clientName, peerIp, createdAtMs, expiresAtMs, false);
+        }
+
+        PendingRequest(String requestId, String clientId, String clientName, String peerIp,
+                       long createdAtMs, long expiresAtMs, boolean requiresQrProof) {
             this.requestId = requestId;
             this.clientId = clientId;
             this.clientName = clientName;
             this.peerIp = peerIp;
             this.createdAtMs = createdAtMs;
             this.expiresAtMs = expiresAtMs;
+            this.requiresQrProof = requiresQrProof;
         }
 
         public String toJson() {
@@ -69,6 +76,7 @@ public final class PairingApprovalCoordinator {
                     .put("peerIp", peerIp)
                     .put("createdAtMs", createdAtMs)
                     .put("expiresAtMs", expiresAtMs)
+                    .put("qrProofRequired", requiresQrProof ? 1 : 0)
                     .build();
         }
     }
@@ -79,16 +87,18 @@ public final class PairingApprovalCoordinator {
         volatile int decision = DECISION_TIMED_OUT;
         volatile boolean resolved = false;
 
-        Entry(PendingRequest request) {
+        final String qrDigest;
+        Entry(PendingRequest request, String qrDigest) {
             this.request = request;
+            this.qrDigest = qrDigest;
         }
 
-        void resolve(int d) {
-            if (!resolved) {
-                resolved = true;
-                decision = d;
-                latch.countDown();
-            }
+        synchronized boolean resolve(int d) {
+            if (resolved) return false;
+            decision = d;
+            resolved = true;
+            latch.countDown();
+            return true;
         }
     }
 
@@ -96,6 +106,9 @@ public final class PairingApprovalCoordinator {
     private final SecureRandom rng;
     private final Object lock = new Object();
     private final Deque<Entry> queue = new ArrayDeque<>();
+    private final java.util.LinkedHashMap<String, Long> usedReverseCommitments = new java.util.LinkedHashMap<>();
+    private static final long REVERSE_REPLAY_WINDOW_MS = 300_000L;
+    private static final int MAX_RECENT_REVERSE_COMMITMENTS = 256;
     private volatile ChangeListener listener;
 
     public PairingApprovalCoordinator() {
@@ -113,9 +126,46 @@ public final class PairingApprovalCoordinator {
 
     public PendingRequest getActivePendingRequest() {
         synchronized (lock) {
-            Entry head = queue.peekFirst();
-            return (head != null) ? head.request : null;
+            return activeNormalLocked();
         }
+    }
+
+    /** Reverse requests stay silent until the owner scans the matching desktop QR. */
+    private PendingRequest activeNormalLocked() {
+        for (Entry entry : queue) {
+            if (entry.qrDigest.isEmpty() && !entry.resolved) return entry.request;
+        }
+        return null;
+    }
+
+    public String findReverseRequestJson(String proof) {
+        synchronized (lock) {
+            for (Entry entry : queue) {
+                if (!entry.qrDigest.isEmpty() && !entry.resolved
+                        && clock.nowMs() < entry.request.expiresAtMs
+                        && ReversePairingProof.matches(entry.qrDigest, proof)) return entry.request.toJson();
+            }
+            return "";
+        }
+    }
+
+    /** Cancel only the disconnected public peer; never disturb unrelated LAN approvals. */
+    public void cancelPeer(String peerIp) {
+        PendingRequest next = null;
+        boolean changed = false;
+        synchronized (lock) {
+            java.util.Iterator<Entry> it = queue.iterator();
+            while (it.hasNext()) {
+                Entry entry = it.next();
+                if (entry.request.peerIp.equals(peerIp)) {
+                    it.remove();
+                    entry.resolve(DECISION_CANCELLED);
+                    changed = true;
+                }
+            }
+            next = activeNormalLocked();
+        }
+        if (changed) notifyListener(next);
     }
 
     public String getActivePendingRequestJson() {
@@ -132,6 +182,12 @@ public final class PairingApprovalCoordinator {
             String rawClientName,
             String rawPeerIp,
             long timeoutMs) {
+        return requestAndAwait(rawClientId, rawClientName, rawPeerIp, timeoutMs, "");
+    }
+
+    public int requestAndAwait(String rawClientId, String rawClientName, String rawPeerIp,
+                               long timeoutMs, String qrDigest) {
+        if (qrDigest == null || (!qrDigest.isEmpty() && !ReversePairingProof.isCommitment(qrDigest))) return DECISION_REJECT;
         String clientId = TrustStoreManager.sanitizeClientId(rawClientId);
         if (clientId.isEmpty()) return DECISION_REJECT;
         String clientName = TrustStoreManager.sanitizeClientName(rawClientName, clientId);
@@ -143,23 +199,32 @@ public final class PairingApprovalCoordinator {
         synchronized (lock) {
             // Replace any stale pending request from the same clientId so retries stay crisp.
             List<Entry> replaced = new ArrayList<>();
+            int sameKind = 0;
             for (Entry existing : queue) {
-                if (existing.request.clientId.equals(clientId)) {
-                    replaced.add(existing);
-                }
+                if (existing.qrDigest.isEmpty() == qrDigest.isEmpty()) sameKind++;
+                if (!qrDigest.isEmpty() && qrDigest.equals(existing.qrDigest)) return DECISION_BUSY;
+                if (qrDigest.isEmpty() && existing.qrDigest.isEmpty()
+                        && existing.request.clientId.equals(clientId)) replaced.add(existing);
             }
             for (Entry old : replaced) {
                 queue.remove(old);
                 old.resolve(DECISION_CANCELLED);
             }
-            if (queue.size() >= MAX_PENDING_REQUESTS) {
+            if (sameKind - replaced.size() >= MAX_PENDING_REQUESTS) {
                 return DECISION_BUSY;
             }
             long now = clock.nowMs();
+            if (!qrDigest.isEmpty()) {
+                usedReverseCommitments.entrySet().removeIf(e -> e.getValue() <= now);
+                if (usedReverseCommitments.containsKey(qrDigest)
+                        || usedReverseCommitments.size() >= MAX_RECENT_REVERSE_COMMITMENTS) return DECISION_BUSY;
+                usedReverseCommitments.put(qrDigest, now + REVERSE_REPLAY_WINDOW_MS);
+            }
             String reqId = generateRequestId();
-            entry = new Entry(new PendingRequest(reqId, clientId, clientName, peerIp, now, now + waitMs));
+            entry = new Entry(new PendingRequest(reqId, clientId, clientName, peerIp, now, now + waitMs,
+                    !qrDigest.isEmpty()), qrDigest);
             queue.addLast(entry);
-            activeSnapshot = queue.peekFirst().request;
+            activeSnapshot = activeNormalLocked();
         }
         notifyListener(activeSnapshot);
 
@@ -176,8 +241,7 @@ public final class PairingApprovalCoordinator {
             boolean removed;
             synchronized (lock) {
                 removed = queue.remove(entry);
-                Entry head = queue.peekFirst();
-                nextActive = (head != null) ? head.request : null;
+                nextActive = activeNormalLocked();
             }
             if (removed) {
                 notifyListener(nextActive);
@@ -191,6 +255,10 @@ public final class PairingApprovalCoordinator {
      * {@link #DECISION_APPROVE_ONCE}, or {@link #DECISION_APPROVE_PERMANENT}.
      */
     public boolean respond(String requestId, int decision) {
+        return respond(requestId, decision, "");
+    }
+
+    public boolean respond(String requestId, int decision, String qrProof) {
         if (requestId == null || requestId.trim().isEmpty()) return false;
         int normalizedDecision;
         if (decision == DECISION_APPROVE_ONCE) {
@@ -210,11 +278,12 @@ public final class PairingApprovalCoordinator {
                     break;
                 }
             }
-            if (target == null) return false;
+            if (target == null || target.resolved || clock.nowMs() >= target.request.expiresAtMs) return false;
+            if (normalizedDecision != DECISION_REJECT && !target.qrDigest.isEmpty()
+                    && !ReversePairingProof.matches(target.qrDigest, qrProof)) return false;
+            if (!target.resolve(normalizedDecision)) return false;
             queue.remove(target);
-            target.resolve(normalizedDecision);
-            Entry head = queue.peekFirst();
-            nextActive = (head != null) ? head.request : null;
+            nextActive = activeNormalLocked();
         }
         notifyListener(nextActive);
         return true;

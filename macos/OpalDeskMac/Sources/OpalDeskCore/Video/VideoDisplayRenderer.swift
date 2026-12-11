@@ -76,6 +76,7 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
         var cachedGopByteCount: Int = 0
         var cachedGopFormatDescription: CMVideoFormatDescription?
         var cachedGopComplete: Bool = false
+        var firstFramePending: Bool = true
     }
 
     public let displayLayer: AVSampleBufferDisplayLayer
@@ -289,6 +290,7 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
                 s.parameterSets = ExtractedParameterSets()
                 s.formatDescription = nil
                 s.awaitingKeyframe = true
+                s.firstFramePending = true
                 s.windowFrameCount = 0
                 s.windowByteCount = 0
                 s.windowStartNs = DispatchTime.now().uptimeNanoseconds
@@ -329,6 +331,7 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
                 s.parameterSets = extracted
                 s.formatDescription = createdFormat
                 s.awaitingKeyframe = true
+                s.firstFramePending = true
                 s.metrics.codec = config.codec
                 s.metrics.width = Int(config.width)
                 s.metrics.height = Int(config.height)
@@ -343,6 +346,7 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
 
             // Flush previous stream geometry cleanly so VideoToolbox accepts the new format description.
             self.sampleRenderer.flush()
+            OpalDeskLog.info("video", "Renderer configured: codec=\(config.codec), size=\(config.width)x\(config.height), formatReady=\(createdFormat != nil)")
             self.emitMetrics(metricsSnapshot)
         }
     }
@@ -392,7 +396,7 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
 
         let renderer = sampleRenderer
         if renderer.status == .failed {
-            OpalDeskLog.video.warning("AVSampleBufferVideoRenderer entered failed state; flushing and requesting IDR")
+            OpalDeskLog.warn("video", "Renderer failed; flushing and requesting IDR: \(renderer.error?.localizedDescription ?? "unknown")")
             renderer.flush()
             state.withLock { $0.awaitingKeyframe = true }
             requestIDRThrottled()
@@ -460,7 +464,9 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
 
         renderer.enqueue(sampleBuffer)
         let boxedSample = SendableSampleBuffer(value: sampleBuffer)
-        let currentRotation: Int = state.withLock { s in
+        let (currentRotation, firstFrame): (Int, Bool) = state.withLock { s in
+            let pending = s.firstFramePending
+            s.firstFramePending = false
             if isKeyframe {
                 s.cachedGopSamples = [boxedSample.value]
                 s.cachedGopByteCount = vclByteCount
@@ -475,7 +481,10 @@ public final class VideoDisplayRenderer: @unchecked Sendable {
             } else {
                 s.cachedGopComplete = false
             }
-            return s.metrics.rotation
+            return (s.metrics.rotation, pending)
+        }
+        if firstFrame {
+            OpalDeskLog.info("video", "First sample submitted: codec=\(codec), keyframe=\(isKeyframe)")
         }
 
         let activeTaps: [EncodedFrameTap]? = frameTaps.withLock { taps in

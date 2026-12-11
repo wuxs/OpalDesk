@@ -93,7 +93,7 @@ fun DockWidgetsStripHost(
         lang.equals("zh", ignoreCase = true)
     }
     val needsTelemetry = remember(activeWidgets) {
-        activeWidgets.any { it != DockWidgetType.MINI_MEDIA }
+        activeWidgets.any { it.needsTelemetry }
     }
     val telemetry = rememberDockTelemetrySnapshot(enabled = needsTelemetry)
     val widgetOptions by remember(ctx) { DockWidgetOptionsStore.observe(ctx) }.collectAsState()
@@ -151,7 +151,7 @@ fun DockWidgetsStripHost(
                             } else if (!dragged &&
                                 kotlin.math.abs(totalDx) < tapSlopPx &&
                                 kotlin.math.abs(totalDy) < tapSlopPx &&
-                                currentWidget != DockWidgetType.MINI_MEDIA
+                                !currentWidget.hasOwnTapActions
                             ) {
                                 onOpenControlCenter()
                             }
@@ -429,8 +429,10 @@ private fun DockWidgetCapsule(
         contentAlignment = Alignment.Center,
     ) {
         val density = androidx.compose.ui.platform.LocalDensity.current
-        val compactScale = (if (vertical) minOf(width.value / 46f, height.value / 110f)
-            else minOf(width.value / 132f, height.value / 46f)).coerceIn(0.75f, 1.12f)
+        val compactScale = if (vertical) {
+            val usableWidth = (width.value - if (reserveDotsInset) 11f else 8f).coerceAtLeast(12f)
+            minOf(usableWidth / 40f, (height.value - 12f) / 98f).coerceIn(0.42f, 1.12f)
+        } else minOf(width.value / 132f, height.value / 46f).coerceIn(0.75f, 1.12f)
         androidx.compose.runtime.CompositionLocalProvider(
             androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
                 density = density.density * compactScale, fontScale = density.fontScale,
@@ -452,6 +454,7 @@ private fun DockWidgetCapsule(
                 onPreviousTrack = onPreviousTrack,
                 showPrevious = optionIndex == 0,
             )
+            DockWidgetType.TALLY -> DockTallyBody(vertical, isZh, interactive, optionIndex)
             DockWidgetType.TIME_WEATHER -> TimeWeatherCapsuleBody(telemetry, weather, vertical, isZh, accent, fahrenheit = optionIndex == 1)
             DockWidgetType.NET_FPS -> NetFpsCapsuleBody(telemetry, vertical, accent, showRefresh = optionIndex == 0)
         }
@@ -474,8 +477,8 @@ private fun PerfPowerCapsuleBody(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            OpalText(wattText, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = wattColor, fontFamily = FontFamily.Monospace)
-            OpalText(tempText, fontSize = 8.5.sp, color = OpalPalette.TextSecondary, fontFamily = FontFamily.Monospace)
+            OpalText(wattText, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = wattColor, fontFamily = FontFamily.Monospace, maxLines = 1)
+            OpalText(tempText, fontSize = 8.5.sp, color = OpalPalette.TextSecondary, fontFamily = FontFamily.Monospace, maxLines = 1)
             MicroLoadBarRow("C", t.cpuPercent, accent, compact = true)
             MicroLoadBarRow(t.secondaryLoadLabel.take(1), t.secondaryLoadPercent, OpalPalette.AccentCyan, compact = true)
         }
@@ -561,16 +564,16 @@ private fun TimeStatusCapsuleBody(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            OpalText(t.timeText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            OpalText(t.timeText, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1)
             Box(
                 modifier = Modifier
                     .width(22.dp)
                     .height(1.dp)
                     .background(OpalPalette.BorderHairline),
             )
-            OpalText(t.batteryText, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = batColor, fontFamily = FontFamily.Monospace)
-            OpalText(wattText, fontSize = 8.5.sp, color = accent, fontFamily = FontFamily.Monospace)
-            OpalText(metricText, fontSize = 8.sp, color = OpalPalette.TextSecondary, fontFamily = FontFamily.Monospace)
+            OpalText(t.batteryText, fontSize = 9.sp, fontWeight = FontWeight.SemiBold, color = batColor, fontFamily = FontFamily.Monospace, maxLines = 1)
+            OpalText(wattText, fontSize = 8.5.sp, color = accent, fontFamily = FontFamily.Monospace, maxLines = 1)
+            OpalText(metricText, fontSize = 8.sp, color = OpalPalette.TextSecondary, fontFamily = FontFamily.Monospace, maxLines = 1)
         }
     } else {
         Row(
@@ -632,8 +635,8 @@ private fun BatteryChargeCapsuleBody(
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
             MiniBatteryRing(t.batteryPercent, t.isCharging, ringColor, size = 28.dp)
-            OpalText(wattText, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = ringColor, fontFamily = FontFamily.Monospace)
-            OpalText(tempText, fontSize = 8.5.sp, color = OpalPalette.TextSecondary, fontFamily = FontFamily.Monospace)
+            OpalText(wattText, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = ringColor, fontFamily = FontFamily.Monospace, maxLines = 1)
+            OpalText(tempText, fontSize = 8.5.sp, color = OpalPalette.TextSecondary, fontFamily = FontFamily.Monospace, maxLines = 1)
         }
     } else {
         Row(
@@ -864,9 +867,9 @@ private fun TimeWeatherCapsuleBody(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            OpalText(t.timeText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+            OpalText(t.timeText, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, maxLines = 1)
             OpalText(weatherGlyph, fontSize = 14.sp)
-            OpalText(tempText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = accent, fontFamily = FontFamily.Monospace)
+            OpalText(tempText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = accent, fontFamily = FontFamily.Monospace, maxLines = 1)
         }
     } else {
         Row(
@@ -905,10 +908,10 @@ private fun NetFpsCapsuleBody(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(dotColor))
-                OpalText(statusText, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = accent, fontFamily = FontFamily.Monospace)
+                OpalText(statusText, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = accent, fontFamily = FontFamily.Monospace, maxLines = 1)
             }
-            OpalText("↓$downText", fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
-            OpalText("↑$upText", fontSize = 8.sp, color = OpalPalette.TextSecondary, fontFamily = FontFamily.Monospace)
+            OpalText("↓$downText", fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace, maxLines = 1)
+            OpalText("↑$upText", fontSize = 8.sp, color = OpalPalette.TextSecondary, fontFamily = FontFamily.Monospace, maxLines = 1)
         }
     } else {
         Row(

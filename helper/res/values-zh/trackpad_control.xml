@@ -1,0 +1,25 @@
+<resources>
+    <string name="trackpad_control_title">桌面遥控器</string>
+    <string name="trackpad_control_settings">设置</string>
+    <string name="trackpad_done">完成</string>
+    <string name="trackpad_back_action">返回</string>
+    <string name="trackpad_touch_swipe_active">正在触屏滑动</string>
+    <string name="trackpad_hint_touch_swipe">轻点点击 · 双指触屏滑动</string>
+    <string name="trackpad_hint_wheel">轻点点击 · 双指滚动</string>
+    <string name="trackpad_hint_hold">长按后移动即可拖动</string>
+    <string name="trackpad_hint_double_hold">双击按住拖动</string>
+    <string name="trackpad_hint_two_finger_right">双指轻点：鼠标右键</string>
+    <string name="trackpad_hint_two_finger_back">双指轻点：返回</string>
+    <string name="trackpad_edge_description">沿触控板右侧单指滑动即可滚动。</string>
+    <string name="trackpad_touch_swipe_option">双指触屏滑动</string>
+    <string name="trackpad_swipe_unavailable">当前会话需更新并重启匹配的引擎，滚轮模式仍可使用。</string>
+    <string name="trackpad_touch_swipe_description">从光标位置模拟触屏拖动，替代滚轮事件。侧边滚轮仍发送滚轮事件。</string>
+    <string name="trackpad_real_right_option">鼠标右键</string>
+    <string name="trackpad_real_right_description">右键发送鼠标副键而非返回，独立返回按钮仍可使用。</string>
+    <string name="trackpad_haptic">触觉反馈</string>
+    <string name="trackpad_device_settings">显示与设备</string>
+    <string name="trackpad_session_actions">会话操作</string>
+    <string name="trackpad_reset_gestures">恢复手势默认设置</string>
+    <string name="air_mouse_calibration_hint">请以舒适姿势稳住手机后开始控制。重新校准只重置姿态基准，不移动光标。</string>
+    <string name="air_mouse_active_hint">转动手机移动光标，调整握姿前请暂停控制。</string>
+</resources>

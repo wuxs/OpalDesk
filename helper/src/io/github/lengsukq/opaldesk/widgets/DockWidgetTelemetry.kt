@@ -175,7 +175,6 @@ fun rememberDockTelemetrySnapshot(enabled: Boolean): DockTelemetrySnapshot {
                 val nowMs = SystemClock.elapsedRealtime()
                 val dtSec = ((nowMs - prevTimeMs).coerceAtLeast(250L)) / 1000.0
 
-                val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
                 val intent = runCatching {
                     ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
                 }.getOrNull()
@@ -185,12 +184,8 @@ fun rememberDockTelemetrySnapshot(enabled: Boolean): DockTelemetrySnapshot {
                 val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
                 val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                     status == BatteryManager.BATTERY_STATUS_FULL
-                val voltageMv = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
                 val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
-                val currentNow = runCatching {
-                    bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
-                }.getOrDefault(Int.MIN_VALUE)
-                val watts = if (currentNow == Int.MIN_VALUE || voltageMv <= 0) Float.NaN else DockTelemetryMath.computePowerWatts(currentNow, voltageMv)
+                val watts = readBatteryPowerWatts(ctx, intent)
 
                 val curCpu = runCatching {
                     File("/proc/stat").useLines { it.firstOrNull() }
@@ -238,6 +233,16 @@ fun rememberDockTelemetrySnapshot(enabled: Boolean): DockTelemetrySnapshot {
     }
 
     return snapshot
+}
+
+internal fun readBatteryPowerWatts(context: Context, batteryIntent: Intent?): Float {
+    val voltageMv = batteryIntent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0) ?: 0
+    val currentNow = runCatching {
+        (context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager)
+            ?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
+    }.getOrDefault(Int.MIN_VALUE)
+    return if (currentNow == Int.MIN_VALUE || voltageMv <= 0) Float.NaN
+    else DockTelemetryMath.computePowerWatts(currentNow, voltageMv)
 }
 
 private fun readGpuUtilizationPercent(): Int? {

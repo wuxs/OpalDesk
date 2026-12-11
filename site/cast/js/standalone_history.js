@@ -38,6 +38,7 @@ export function makeStandaloneHistoryId(deviceKey, pkg, userId = 0) {
 export function normalizeStandaloneHistory(entries) {
   if (!Array.isArray(entries)) return [];
   const seen = new Set();
+  const counts = new Map();
   return entries
     .filter((item) => item && typeof item.pkg === 'string' && item.pkg.trim().length > 0)
     .map((item) => {
@@ -71,9 +72,11 @@ export function normalizeStandaloneHistory(entries) {
     .filter((item) => {
       if (seen.has(item.id)) return false;
       seen.add(item.id);
+      const count = counts.get(item.deviceKey) || 0;
+      if (count >= MAX_STANDALONE_HISTORY) return false;
+      counts.set(item.deviceKey, count + 1);
       return true;
-    })
-    .slice(0, MAX_STANDALONE_HISTORY);
+    });
 }
 
 export function loadStandaloneHistory(storage) {
@@ -168,7 +171,7 @@ export function getStandalonePinPref(pkgOrAppKey, deviceKey = '', storage, userI
   const matchesEntry = (e) => (e.appKey || formatAppKey(e.pkg, e.userId || 0)) === targetKey;
   if (cleanDevice) {
     const exact = existing.find((e) => matchesEntry(e) && e.deviceKey === cleanDevice);
-    if (exact) return Boolean(exact.pinnedOnTop);
+    return Boolean(exact?.pinnedOnTop);
   }
   const fallback = existing.find(matchesEntry);
   return Boolean(fallback?.pinnedOnTop);

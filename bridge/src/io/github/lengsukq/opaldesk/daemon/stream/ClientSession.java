@@ -182,6 +182,10 @@ final class ClientSession {
         return closed.get();
     }
 
+    boolean usesTransport(Closeable candidate) {
+        return transport == candidate;
+    }
+
     boolean isCompanionEventsSubscribed() {
         return companionEventsSubscribed;
     }

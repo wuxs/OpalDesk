@@ -8,7 +8,8 @@ package io.github.lengsukq.opaldesk.daemon.ipc;
  * standard Android {@code WINDOWING_MODE_FULLSCREEN (1)} inside an isolated {@code VirtualDisplay}.
  */
 public final class BridgeProtocol {
-    public static final int PROTOCOL_VERSION = 2;
+    public static final int PROTOCOL_VERSION = 4;
+    public static final int TRACKPAD_TOUCH_SWIPE = 0x40000000;
 
     // ---- Binder, LocalSocket & Helper IPC identifiers ----
     public static final String BINDER_DESC = "io.github.lengsukq.opaldesk.daemon.IBridgeControl";
@@ -38,6 +39,8 @@ public final class BridgeProtocol {
     public static final String PROVIDER_METHOD_MEDIA_ACTION = "mediaAction";
     public static final String PROVIDER_METHOD_CALL_ACTION = "callAction";
     public static final String PROVIDER_METHOD_INPUT_ACTION = "inputAction";
+    public static final String PROVIDER_METHOD_TRACKPAD_GESTURE = "trackpadGesture";
+    public static final String PROVIDER_METHOD_HOST_BLACKOUT = "hostBlackout";
 
     public static final String EXTRA_SYNC_SCENE_JSON = "sceneJson";
     public static final String EXTRA_SYNC_STATE_SEQ = "stateSeq";
@@ -69,7 +72,8 @@ public final class BridgeProtocol {
     // ---- Universal Compositor Binder Transaction Codes ----
     public static final int TX_GET_DAEMON_STATUS = 10;
     public static final int TX_GET_SCENE_SNAPSHOT = 11;
-    public static final int TX_OPEN_WINDOW = 12;
+    // Transaction 12 retired: old window-profile parcel layout.
+    public static final int TX_OPEN_WINDOW = 68;
     public static final int TX_ATTACH_WINDOW_SURFACE = 13;
     public static final int TX_DETACH_WINDOW_SURFACE = 14;
     public static final int TX_UPDATE_WINDOW_FRAME = 15;
@@ -102,6 +106,32 @@ public final class BridgeProtocol {
     public static final int TX_GET_ADVANCED_CONFIG_STATE = 42;
     public static final int TX_SET_REMOTE_MEDIA_CONFIG = 43;
     public static final int TX_SET_AUDIO_ROUTE_MODE = 44;
+    public static final int TX_SET_CAST_AUDIO_BITRATE = 80;
+    public static final int TX_SET_PSEUDO_BLACKOUT_MODE = 81;
+    public static final int TX_HOST_BLACKOUT_DISMISSED = 82;
+    // 83/84 retired: old parcel layout. Never reuse those transaction IDs.
+    public static final int TX_SET_BETA_PERIPHERAL_LOCK = 93;
+    public static final int TX_GET_BETA_PERIPHERAL_STATE = 94;
+    public static final int TX_GET_GAMESTREAM_STATE = 85;
+    public static final int TX_GAMESTREAM_COMMAND = 86;
+    public static final int TX_OFFICIAL_PLUGIN_STATE = 87;
+    public static final int TX_OFFICIAL_PLUGIN_INSTALL = 88;
+    public static final int TX_OFFICIAL_PLUGIN_UNINSTALL = 89;
+    public static final int TX_OFFICIAL_PLUGIN_VERIFY_MANIFEST = 90;
+    public static final int TX_OFFICIAL_PLUGIN_SETTINGS = 91;
+    public static final int TX_OFFICIAL_PLUGIN_SETTING_CHANGE = 92;
+    public static final int TX_OFFICIAL_PLUGIN_EXPORT_IPV6 = 95;
+    public static final int TX_ACQUIRE_DESKTOP_OWNERSHIP = 96;
+    public static final int TX_RELEASE_DESKTOP_OWNERSHIP = 97;
+    public static final int TX_DESKTOP_RENDERER_READY = 98;
+    public static final int TX_RESERVE_PHYSICAL_LAUNCH = 100;
+    public static final int TX_CANCEL_PHYSICAL_LAUNCH = 101;
+    public static final int TX_INJECT_NATIVE_WINDOW_MOTION = 102;
+    public static final int TX_OPEN_USB_REVERSE = 103;
+    public static final int TX_CLOSE_USB_REVERSE = 104;
+    public static final int TX_USB_REVERSE_STATE = 105;
+    public static final int TX_INJECT_NATIVE_WINDOW_KEY = 106;
+    public static final int TX_REMOTE_INPUT_HIT_MAP = 107;
     public static final int TX_LAUNCH_EXTERNAL_DESKTOP = 45;
     public static final int TX_SET_DEX_IME_CONFIG = 46;
     public static final int TX_SET_DEX_IME_SESSION_ACTIVE = 47;
@@ -117,6 +147,18 @@ public final class BridgeProtocol {
     public static final int TX_INPUT_BINDING_CAPTURE = 57;
     public static final int TX_SET_FORCE_PHONE_SPEAKER = 58;
     public static final int TX_SET_WIRED_DISPLAY_ROTATION = 59;
+    // Transaction 60 retired: old independent-window parcel layout.
+    public static final int TX_OPEN_INDEPENDENT_WINDOW = 69;
+    public static final int TX_HOLD_RESOURCE_RECLAIM = 61;
+    public static final int TX_RELEASE_LOCAL_INPUT = 62;
+    public static final int TX_PREPARE_WIDGET_ACTION = 65;
+    public static final int TX_PREPARE_UNINSTALL = 66;
+    public static final int TX_AUTOMATION_TAP = 67;
+    public static final int TX_SET_MOUSE_AUTO_EDGE_CONFIG = 108;
+    public static final int TX_ENABLE_CONNECTED_EXTERNAL_DISPLAYS = 109;
+    public static final int TX_SET_EXCLUDE_FROM_RECENTS = 110;
+    public static final int TX_QUERY_APP_SHORTCUTS = 111;
+    public static final int TX_OPEN_SHORTCUT_WINDOW = 112;
     public static final int TX_SHUTDOWN = 99;
 
     // ---- Input Binding Capture Mode Ops (TX_INPUT_BINDING_CAPTURE) ----
@@ -141,6 +183,13 @@ public final class BridgeProtocol {
     public static final int TLS_BIND_SCOPE_ALL = 0;
     /** Beta opt-in: bind strictly to the active USB tethering IPv4 interface so Wi-Fi ports stay closed. */
     public static final int TLS_BIND_SCOPE_USB_TETHER_ONLY = 1;
+    /** Explicit opt-in for off-link public IPv6 clients; LAN and USB behavior is retained. */
+    public static final int TLS_BIND_SCOPE_PUBLIC_IPV6 = 2;
+
+    public static int normalizeTlsBindScope(int scope) {
+        return scope == TLS_BIND_SCOPE_USB_TETHER_ONLY || scope == TLS_BIND_SCOPE_PUBLIC_IPV6
+                ? scope : TLS_BIND_SCOPE_ALL;
+    }
 
     // ---- Interactive Pairing Approval Decisions (TX_RESPOND_PAIRING) ----
     public static final int PAIRING_DECISION_REJECT = 0;
@@ -164,6 +213,13 @@ public final class BridgeProtocol {
     public static final int MOUSE_TARGET_UNPIN_LOCAL_DISPLAY0 = 3;
     /** Releases active external/remote display routing back to Display 0 without overwriting saved user prefs. */
     public static final int MOUSE_TARGET_RELEASE_EXTERNAL = 4;
+
+    // ---- Target Entry Edge Constants for Cursor Warp on Auto-Edge Crossing ----
+    public static final int MOUSE_ENTRY_EDGE_NONE = 0;
+    public static final int MOUSE_ENTRY_EDGE_LEFT = 1;
+    public static final int MOUSE_ENTRY_EDGE_TOP = 2;
+    public static final int MOUSE_ENTRY_EDGE_RIGHT = 3;
+    public static final int MOUSE_ENTRY_EDGE_BOTTOM = 4;
 
     // ---- Standard AOSP Windowing Mode (the ONLY mode used per isolated VirtualDisplay) ----
     public static final int WINDOWING_MODE_FULLSCREEN = 1;
@@ -194,12 +250,6 @@ public final class BridgeProtocol {
      */
     public static final int REMOVE_CONTENT_MODE_DESTROY = 2;
 
-    // ---- Window Profiles (Per-Window Independent Resolution & DPI) ----
-    public static final int PROFILE_AUTO = 0;
-    public static final int PROFILE_DESKTOP = 1;
-    public static final int PROFILE_PORTRAIT = 2;
-    public static final int PROFILE_TABLET = 3;
-
     // ---- Window Lifecycle States ----
     public static final String STATE_LIVE = "LIVE";
     public static final String STATE_HIBERNATED = "HIBERNATED";
@@ -207,6 +257,9 @@ public final class BridgeProtocol {
 
     // ---- Window Presentations / Snap States ----
     public static final String PRES_FLOATING = "FLOATING";
+    // Transient frame commands; never persisted as normal window presentation.
+    public static final String PRES_STAGE_AREA = "STAGE_AREA";
+    public static final String PRES_STAGE_RESTORE = "STAGE_RESTORE";
     public static final String PRES_MAXIMIZED = "MAXIMIZED";
     public static final String PRES_FULLSCREEN = "FULLSCREEN";
     public static final String PRES_SNAP_LEFT = "SNAP_LEFT";
@@ -223,12 +276,11 @@ public final class BridgeProtocol {
     public static final int WIN_ACTION_CLOSE = 4;
     public static final int WIN_ACTION_SEND_BACK = 5;
     public static final int WIN_ACTION_WAKE = 6;
-    public static final int WIN_ACTION_SET_PROFILE_DESKTOP = 7;
-    public static final int WIN_ACTION_SET_PROFILE_PORTRAIT = 8;
-    public static final int WIN_ACTION_SET_PROFILE_TABLET = 9;
+    // Actions 7, 8, 9 and 13 are retired; do not reuse them.
     public static final int WIN_ACTION_RELOAD_APP = 10;
     public static final int WIN_ACTION_TOGGLE_FULLSCREEN = 11;
     public static final int WIN_ACTION_TOGGLE_ORIENTATION = 12;
+    public static final int WIN_ACTION_STAGE_PARK = 13;
 
     // ---- Input Backends & Status ----
     public static final int INPUT_BACKEND_AUTO = 0;

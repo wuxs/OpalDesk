@@ -2,9 +2,9 @@
 <html lang="en" data-theme="pure-frost">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title data-i18n="nav.pageTitle">OpalDesk Web — Browser Cast Receiver &amp; LAN Activation Hub</title>
-  <meta name="description" data-i18n-content="nav.pageDesc" content="OpalDesk Web Cast receiver and LAN activation hub: zero-install 60/120fps wireless cast via WebCodecs and cable-free activation." />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title data-i18n="nav.pageTitle">OpalCast Web — Browser Cast Receiver &amp; LAN Activation Hub</title>
+  <meta name="description" data-i18n-content="nav.pageDesc" content="OpalCast Web Cast receiver and LAN activation hub: zero-install 60/120fps wireless cast via WebCodecs and cable-free activation." />
   <link rel="icon" type="image/svg+xml" href="../assets/icon.svg" />
   <script>
     (function () {
@@ -18,6 +18,8 @@
     })();
   </script>
   <link rel="stylesheet" href="./cast.css" />
+  <link rel="stylesheet" href="./workspace.css" />
+  <link rel="stylesheet" href="./device-lobby.css" />
 </head>
 <body>
   <div class="ambient-backdrop" aria-hidden="true">
@@ -41,7 +43,7 @@
     autocapitalize="off"
     spellcheck="false"
     data-i18n-aria="nav.imeAria"
-    aria-label="OpalDesk remote IME bridge"
+    aria-label="OpalCast remote IME bridge"
   ></textarea>
 
   <!-- ==================== LOBBY VIEW ==================== -->
@@ -49,8 +51,8 @@
     <header class="top-nav glass-surface">
       <div class="nav-brand">
         <a href="../index.html" class="brand-link">
-          <img src="../assets/icon.svg" alt="OpalDesk" width="26" height="26" />
-          <span class="brand-title">OpalDesk</span>
+          <img src="../assets/icon.svg" alt="OpalCast" width="26" height="26" />
+          <span class="brand-title">OpalCast</span>
           <span id="brandModeBadge" class="brand-badge mono">Web Cast</span>
         </a>
         <span id="codecBadge" class="status-pill mono" data-i18n="nav.codecChecking">Checking WebCodecs…</span>
@@ -69,8 +71,8 @@
 
     <main class="lobby-main">
       <section class="hero-copy">
-        <h1 id="heroTitle" data-i18n="hero.webTitle">Turn Your Browser into an OpalDesk Wireless Display</h1>
-        <p id="heroSubtitle" data-i18n="hero.webSubtitle">Zero client install · WebCodecs hardware H.264 / HEVC + AAC audio · Cable-free LAN Wireless Debugging activation</p>
+        <h1 id="heroTitle" data-i18n="hero.webTitle">Your devices</h1>
+        <p id="heroSubtitle" data-i18n="hero.webSubtitle">Connect to a device, open its desktop, or launch a remote app.</p>
       </section>
 
       <!-- Browser compatibility warnings -->
@@ -78,13 +80,14 @@
 
       <!-- Primary Glass Card -->
       <section class="lobby-card glass-surface">
-        <div class="segmented-bar three-tabs" role="tablist">
+        <div class="segmented-bar three-tabs workspace-tabs" role="tablist">
           <button id="tabCastBtn" type="button" class="seg-btn active" role="tab" aria-selected="true" data-i18n="tabs.cast">
             Wireless / USB Cast
           </button>
           <button id="tabActivateBtn" type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="tabs.activate">
             LAN Activation
           </button>
+          <button id="tabSettingsBtn" type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="workspace.settingsTab">Settings</button>
           <button id="tabLogsBtn" type="button" class="seg-btn" role="tab" aria-selected="false" data-i18n="tabs.logs">
             Diagnostics &amp; Feedback
           </button>
@@ -92,8 +95,24 @@
 
         <!-- ===== TAB 1: WEB CAST RECEIVER ===== -->
         <div id="paneCast" class="tab-pane">
+          <div id="workspaceConnectionFeedback" class="workspace-connection-feedback" aria-live="polite"></div>
+          <section id="workspaceHome">
+          <div class="workspace-search-row"><label class="field"><span data-i18n="workspace.deviceSearch">Search devices</span><input id="workspaceDeviceSearch" type="search" autocomplete="off" data-i18n-placeholder="workspace.deviceSearch" placeholder="Search devices" /></label><button id="workspaceSettingsBtn" type="button" class="mini-btn" data-i18n="workspace.settings">Connection settings</button></div>
+          <div class="workspace-layout-row"><label class="field"><span data-i18n="workspace.layout">Layout</span><select id="workspaceLayoutSelect"><option value="list" data-i18n="workspace.list">List</option><option value="grid" data-i18n="workspace.grid">Grid</option><option value="large" data-i18n="workspace.large">Large cards</option></select></label><p id="workspaceSearchEmpty" class="hint-text" role="status" data-i18n="workspace.noDevices" hidden>No matching devices</p></div>
           <div class="cast-workspace-grid">
             <div class="cast-primary-col">
+              <header class="device-library-intro">
+                <h2 data-i18n="workspace.deviceLibrary">Devices</h2>
+                <p data-i18n="workspace.chooseDevice">Choose a device to view its desktop and tools.</p>
+              </header>
+          <!-- Saved recent devices -->
+          <div id="recentDevicesWrap" class="recent-wrap workspace-device-card" hidden>
+            <div class="recent-head">
+              <span data-i18n="cast.recentDevicesTitle">Recently Trusted Devices</span>
+              <button id="clearRecentBtn" type="button" class="text-btn" data-i18n="cast.clearRecentBtn">Clear History</button>
+            </div>
+            <div id="recentDevicesList" class="recent-list"></div>
+          </div>
               <div class="sub-toggle-row">
                 <button id="modeWifiBtn" type="button" class="chip-btn active" data-i18n="cast.modeWifi">LAN Wireless (WSS)</button>
                 <button id="modeUsbBtn" type="button" class="chip-btn" data-i18n="cast.modeUsb">USB Local Forward (No Cert)</button>
@@ -142,6 +161,9 @@
             </div>
           </div>
 
+          <details id="workspaceManualConnection" class="device-manual" open>
+          <summary data-i18n="workspace.manualDevice">Connect by address</summary>
+          <div class="device-manual-body">
           <div id="usbHelperBox" class="info-box" hidden>
             <div class="info-box-head">
               <strong data-i18n="cast.usbHelperTitle">USB Cert-Free Fast Channel</strong>
@@ -162,6 +184,9 @@
             </label>
           </div>
 
+          <section id="workspaceSettingsPanel" class="workspace-settings-panel" hidden>
+          <label class="field"><span data-i18n="workspace.settingsSearch">Search settings</span><input id="workspaceSettingsSearch" type="search" data-i18n-placeholder="workspace.settingsSearch" placeholder="Search settings" autocomplete="off" /></label>
+          <h3 class="workspace-setting-heading" data-i18n="workspace.videoSettings">Video quality</h3>
           <div class="form-grid three-col">
             <label class="field">
               <span data-i18n="cast.codecLabel">Video Codec</span>
@@ -200,16 +225,20 @@
             </label>
           </div>
 
+          <h3 class="workspace-setting-heading" data-i18n="workspace.audioSettings">Audio</h3>
           <label class="switch-row">
             <input id="castAudioCheck" type="checkbox" checked />
             <span data-i18n="cast.audioSyncLabel">Stream phone system audio (48kHz stereo AAC-LC)</span>
           </label>
 
+          <h3 id="workspaceDesktopSettingsHeading" class="workspace-setting-heading" data-i18n="workspace.desktopSettings" hidden>Desktop behavior</h3>
           <label id="hideToTrayRow" class="switch-row" hidden>
             <input id="hideToTrayCheck" type="checkbox" checked />
             <span data-i18n="cast.hideToTrayLabel">Minimize to system tray on close (keeps notifications, Call HUD &amp; Companion Mode online)</span>
           </label>
 
+          <p id="workspaceSettingsEmpty" class="hint-text" role="status" data-i18n="workspace.noSettings" hidden>No matching settings</p>
+          </section>
           <!-- Certificate Trust Guided Helper -->
           <div id="castTrustBox" class="alert-banner info" hidden>
             <div class="banner-body">
@@ -221,9 +250,14 @@
 
           <div id="castErrorBox" class="alert-banner danger" hidden></div>
 
+          <label class="switch-row">
+            <input id="reversePairingCheck" type="checkbox" />
+            <span data-i18n="cast.reversePairing">Scan computer QR on phone (new pairing)</span>
+          </label>
           <div class="cta-row">
             <button id="connectCastBtn" type="button" class="primary-btn full" data-i18n="cast.connectWebBtn">Start Web Cast</button>
           </div>
+          </div></details>
             </div><!-- /.cast-primary-col -->
 
             <div class="cast-companion-col">
@@ -231,19 +265,23 @@
           <div id="companionHubCard" class="info-box companion-hub-card">
             <div class="info-box-head">
               <div class="standalone-history-title-group">
-                <strong data-i18n="companion.title">Companion Mode Hub</strong>
+                <strong data-i18n="workspace.background">Background connections</strong>
                 <span id="companionStatusPill" class="status-pill" data-i18n="companion.statusIdle">Disconnected</span>
+                <select id="companionDeviceSelect" aria-label="Device" hidden></select>
+                <span id="companionClipboardOwner" class="hint-text"></span>
               </div>
               <div class="standalone-history-actions">
                 <button id="companionConnectBtn" type="button" class="mini-btn" data-i18n="companion.connectBtn">Companion Only</button>
+                <button id="companionTransfersBtn" type="button" class="mini-btn" data-i18n="fm.taskTitle">Transfers</button>
                 <button id="companionDisconnectBtn" type="button" class="mini-btn" data-i18n="companion.disconnectBtn" hidden>Disconnect</button>
               </div>
             </div>
-            <p class="hint-text" data-i18n="companion.hint">Sync phone notifications, OTP codes, media controls, calls, Phone Files, and wireless APK installs without opening the Cast canvas.</p>
+            <p class="hint-text" data-i18n="workspace.backgroundHint">Files and notifications can stay connected without casting. Choose their device here.</p>
 
             <div id="companionBody" class="companion-body" hidden>
               <div class="companion-tools-row">
                 <button id="companionFilesBtn" type="button" class="btn-pill small primary" data-i18n="companion.btnFiles">Phone Files</button>
+                <button id="companionClipboardBtn" type="button" class="btn-pill small" data-i18n="companion.clipboardManual">Device clipboard</button>
                 <button id="companionStorageBtn" type="button" class="btn-pill small" data-i18n="companion.btnStorage">Storage Analyzer</button>
                 <button id="companionApkBtn" type="button" class="btn-pill small" data-i18n="companion.btnApk">Wireless APK</button>
                 <button id="companionDialerBtn" type="button" class="btn-pill small" data-i18n="companion.btnDialer">Quick Dialer</button>
@@ -304,6 +342,7 @@
           </div>
 
           <!-- Recent Standalone Floating App Windows Bar -->
+          <div id="workspaceHistoryHome">
           <div id="standaloneHistorySection" class="info-box standalone-history-box">
             <div class="info-box-head">
               <div class="standalone-history-title-group">
@@ -321,16 +360,35 @@
             </div>
           </div>
 
-          <!-- Saved recent devices -->
-          <div id="recentDevicesWrap" class="recent-wrap" hidden>
-            <div class="recent-head">
-              <span data-i18n="cast.recentDevicesTitle">Recently Trusted Devices</span>
-              <button id="clearRecentBtn" type="button" class="text-btn" data-i18n="cast.clearRecentBtn">Clear History</button>
-            </div>
-            <div id="recentDevicesList" class="recent-list"></div>
-          </div>
+          </div><!-- workspaceHistoryHome -->
             </div><!-- /.cast-companion-col -->
           </div><!-- /.cast-workspace-grid -->
+          </section>
+          <section id="workspaceDevicePage" class="workspace-device-page" hidden>
+            <button id="workspaceDeviceBack" class="mini-btn" type="button" data-i18n="workspace.backDevices">Back to devices</button>
+            <div class="device-detail-layout">
+            <nav class="device-picker-rail" data-i18n-aria="workspace.deviceLibrary" aria-label="Devices">
+              <h2 data-i18n="workspace.deviceLibrary">Devices</h2>
+              <div id="workspaceDeviceRail"></div>
+            </nav>
+            <div class="device-detail-content">
+            <div class="workspace-device-hero"><p class="device-eyebrow" data-i18n="workspace.selection">Selected device</p><h2 id="workspaceDeviceTitle" tabindex="-1"></h2><p id="workspaceDeviceSubtitle" class="mono"></p>
+              <label id="workspaceRouteField" class="field device-route-field" hidden><span data-i18n="workspace.activeRoute">Connection path</span><select id="workspaceRouteSelect"></select></label>
+              <p id="workspaceDeviceUnavailable" role="status" data-i18n="workspace.unavailable" hidden>Device unavailable. Return to devices to reconnect.</p>
+              <div id="workspaceDeviceActions" class="workspace-detail-actions"></div>
+            </div>
+            <section class="device-tools-panel">
+              <h3 data-i18n="workspace.toolsHeading">Device tools</h3>
+              <div class="device-tool-actions"><span id="workspaceAppAction"></span>
+                <button id="workspaceFilesAction" type="button" class="mini-btn" data-i18n="workspace.filesAction" disabled>Browse files</button>
+                <button id="workspaceChooseBackground" type="button" class="mini-btn" data-i18n="workspace.chooseBackground">Choose a background device</button>
+              </div>
+              <p id="workspaceFilesHint" class="hint-text" data-i18n="workspace.filesOffline">No verified file connection for this device. Choose the device under Background connections instead.</p>
+            </section>
+            <div id="workspaceDeviceHistory"></div>
+            <p id="workspaceHistoryEmpty" class="hint-text" data-i18n="workspace.noHistory" hidden>No recent apps for this device.</p>
+            </div></div>
+          </section>
         </div>
 
         <!-- ===== TAB 2: LAN ACTIVATION HUB ===== -->
@@ -424,13 +482,17 @@
           </div>
         </div>
 
+        <div id="paneSettings" class="tab-pane" role="tabpanel" aria-labelledby="tabSettingsBtn" hidden>
+          <div id="workspaceSettingsSlot"></div>
+        </div>
+
         <!-- ===== TAB 3: DIAGNOSTICS LOGS & FEEDBACK ===== -->
         <div id="paneLogs" class="tab-pane" hidden>
           <div class="diag-hero-card">
             <div class="diag-hero-top">
               <div>
                 <h2 class="diag-title" data-i18n="diag.title">Diagnostics Log &amp; Issue / Feature Feedback</h2>
-                <div id="diagDeviceMeta" class="small-muted mono">OpalDesk Client</div>
+                <div id="diagDeviceMeta" class="small-muted mono">OpalCast Client</div>
               </div>
               <div class="diag-hero-cta">
                 <button id="openBugReportBtn" type="button" class="primary-btn compact" data-i18n="diag.bugReportBtn">Report Issue</button>
@@ -505,6 +567,7 @@
         </div>
       </section>
     </main>
+
   </div>
 
   <!-- ==================== FULLSCREEN CAST STAGE ==================== -->
@@ -517,6 +580,9 @@
     <!-- Floating Top Liquid Glass Pill Bar -->
     <div id="stageToolbar" class="stage-toolbar">
       <div class="tb-left">
+        <button id="tbDragGrip" type="button" class="tb-drag-grip" data-i18n-title="stage.dragToolbar" data-i18n-aria="stage.dragToolbar" title="Drag controls" aria-label="Drag controls">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="5.5" cy="3" r="1.3"/><circle cx="10.5" cy="3" r="1.3"/><circle cx="5.5" cy="8" r="1.3"/><circle cx="10.5" cy="8" r="1.3"/><circle cx="5.5" cy="13" r="1.3"/><circle cx="10.5" cy="13" r="1.3"/></svg>
+        </button>
         <span class="live-dot"></span>
         <strong id="stagePeerName">Android</strong>
         <span id="stageTelemetry" class="mono tb-meta" data-i18n="stage.waitingVideo">Waiting for video…</span>
@@ -557,6 +623,7 @@
         <button id="tbScreenshotBtn" type="button" class="tb-btn" data-i18n="stage.screenshotBtn" data-i18n-title="stage.screenshotTitle" title="Save screenshot to Desktop &amp; copy to clipboard">Shot</button>
         <button id="tbRecordBtn" type="button" class="tb-btn" data-i18n-title="stage.recordTitle" title="Start / Stop screen recording"><span id="tbRecordLabel" data-i18n="cast.recordLabel">Record</span></button>
         <button id="tbInputModeBtn" type="button" class="tb-btn active" data-i18n="stage.touchBtn" data-i18n-title="stage.inputModeTitle" title="Left-drag mode: Touch Swipe (recommended) / Mouse Pointer">Touch</button>
+        <button id="tbStatsBtn" type="button" class="tb-btn" aria-pressed="false" data-i18n="workspace.performance">Performance</button>
         <button id="tbQualityBtn" type="button" class="tb-btn" data-i18n="stage.qualityBtn" data-i18n-title="stage.qualityTitle" title="Resolution &amp; Refresh Rate">Quality</button>
         <span class="tb-sep" aria-hidden="true"></span>
         <button id="tbKeyboardBtn" type="button" class="tb-btn tb-icon-btn" data-i18n-title="stage.keyboardTitle" data-i18n-aria="stage.keyboardAria" title="Toggle soft keyboard" aria-label="Soft Keyboard">
@@ -579,6 +646,7 @@
           <span class="tb-inline-label" data-i18n="stage.fsExitBtnLabel" hidden>Exit</span>
         </button>
         <span class="tb-sep" aria-hidden="true"></span>
+        <button id="tbMoreControlsBtn" type="button" class="tb-btn" aria-expanded="false" data-i18n="workspace.moreControls">More controls</button>
         <button id="tbDisconnectBtn" type="button" class="tb-btn danger" data-i18n="stage.disconnectBtn" data-i18n-title="stage.disconnectTitle" title="Disconnect Cast">Disconnect</button>
       </div>
     </div>
@@ -591,12 +659,18 @@
       </div>
     </div>
 
+    <aside id="workspaceStatsHud" class="workspace-stats-hud" hidden aria-live="off"><strong data-i18n="workspace.performance">Performance</strong><div id="workspaceStatsText" class="mono"></div></aside>
+
     <!-- Waiting for Phone Consent Modal -->
-    <div id="approvalOverlay" class="stage-overlay" hidden>
+    <div id="approvalOverlay" class="stage-overlay workspace-pairing" role="dialog" aria-modal="true" aria-labelledby="approvalTitle" hidden>
       <div class="overlay-card glass-surface">
         <div class="spinner"></div>
         <h2 id="approvalTitle" data-i18n="stage.approvalTitle">Waiting for Phone Approval…</h2>
         <p id="approvalDesc" data-i18n="stage.approvalDesc">Tap "Always Allow" or "Allow Once" on your phone notification or OpalDesk dialog.</p>
+        <div id="reversePairingCard" hidden>
+          <canvas id="reversePairingQr" aria-label="Pairing QR code" style="display:block;max-width:100%;height:auto;margin:12px auto;border-radius:8px;"></canvas>
+          <p data-i18n="stage.reversePairingHint">On the phone, open Interconnect → Share → Scan computer QR. Choose Allow Once or Always Allow.</p>
+        </div>
         <button id="cancelConnectBtn" type="button" class="ghost-btn" data-i18n="stage.cancelConnectBtn">Cancel Connection</button>
       </div>
     </div>
@@ -790,8 +864,12 @@
       <div class="pop-head">
         <div class="standalone-history-title-group">
           <strong data-i18n="fm.modalTitle">Phone Files, Storage Analyzer &amp; Wireless APK</strong>
+          <span id="fmDeviceLabel" class="hint-text"></span>
         </div>
-        <button id="closeFileManagerBtn" type="button" class="mini-btn" data-i18n="common.close">Close</button>
+        <div class="standalone-history-actions">
+          <button id="fmTransfersBtn" type="button" class="mini-btn" data-i18n="fm.taskTitle">Transfers</button>
+          <button id="closeFileManagerBtn" type="button" class="mini-btn" data-i18n="common.close">Close</button>
+        </div>
       </div>
 
       <div class="segmented-bar three-tabs compact-seg" role="tablist">
@@ -880,6 +958,31 @@
   </div>
 
   <!-- File Image Preview Lightbox -->
+  <dialog id="companionClipboardDialog" class="glass-surface fm-transfer-dialog">
+    <div class="pop-head">
+      <strong id="companionClipboardName"></strong>
+      <button id="companionClipboardClose" type="button" class="mini-btn" data-i18n="common.close">Close</button>
+    </div>
+    <p class="hint-text" data-i18n="companion.clipboardHint">Text is copied or sent only when you choose an action.</p>
+    <textarea id="companionClipboardText" rows="6" maxlength="262144" style="width:100%;box-sizing:border-box"></textarea>
+    <div class="standalone-history-actions">
+      <button id="companionClipboardReceive" type="button" class="mini-btn" data-i18n="companion.clipboardReceive">Copy remote text</button>
+      <button id="companionClipboardSend" type="button" class="mini-btn" data-i18n="companion.clipboardSend">Send text</button>
+      <button id="companionClipboardReceiveImage" type="button" class="mini-btn" data-i18n="companion.clipboardReceiveImage">Copy remote PNG</button>
+      <button id="companionClipboardSendImage" type="button" class="mini-btn" data-i18n="companion.clipboardSendImage">Select PNG to send</button>
+      <input id="companionClipboardImageInput" type="file" accept="image/png" hidden />
+    </div>
+  </dialog>
+  <dialog id="fmTransferDialog" class="glass-surface fm-transfer-dialog">
+    <div class="pop-head">
+      <strong data-i18n="fm.taskTitle">Transfers</strong>
+      <button id="fmTransferDialogClose" type="button" class="mini-btn" data-i18n="common.close">Close</button>
+    </div>
+    <p class="hint-text" data-i18n="fm.taskHint">Reconnect the original device to retry. For uploads, select the original file. Removing a record does not delete files.</p>
+    <div id="fmTransferList" class="fm-transfer-list"></div>
+    <input id="fmTransferRetryInput" type="file" hidden />
+  </dialog>
+
   <div id="fmPreviewOverlay" class="stage-overlay" hidden>
     <div class="overlay-card glass-surface fm-preview-card">
       <div class="pop-head">
@@ -925,5 +1028,6 @@
   </div>
 
   <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/workspace_ui.js"></script>
 </body>
 </html>

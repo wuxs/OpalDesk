@@ -38,7 +38,9 @@ internal fun BridgeClient.saveInputBindingsAsyncImpl(
     rules: List<InputBindingRule>,
     onDone: ((Boolean, List<InputBindingRule>) -> Unit)? = null,
 ) {
-    val normalizedRules = rules.map { it.normalized() }.filter { it.isValid() }
+    val normalizedRules = InputBindingRule.stripLegacyDefaults(
+        rules.map { it.normalized() }.filter { it.isValid() },
+    )
     val payload = InputBindingCodec.encodeRules(normalizedRules)
     _inputBindingsFlow.value = normalizedRules
     ioExec.execute {

@@ -20,6 +20,24 @@ internal data class HoverThrottleState(
     val moveEventTimeMs: Long = -1L,
 )
 
+internal enum class WindowMotionTransport { NATIVE, COMPATIBILITY, BLOCKED }
+
+/** A protocol-generated event on the cast desktop is not a physical Android event.
+ * A real peripheral attached to the host remains eligible for native forwarding. */
+internal fun isRemoteProtocolInput(remoteDesktop: Boolean, deviceId: Int, virtualDevice: Boolean): Boolean =
+    remoteDesktop && (deviceId <= 0 || virtualDevice)
+
+/** System mode must never reconstruct an unavailable original event. */
+internal fun selectWindowMotionTransport(
+    strictSystem: Boolean,
+    synthetic: Boolean,
+    nativeEligible: Boolean,
+): WindowMotionTransport = when {
+    nativeEligible -> WindowMotionTransport.NATIVE
+    strictSystem && !synthetic -> WindowMotionTransport.BLOCKED
+    else -> WindowMotionTransport.COMPATIBILITY
+}
+
 internal class WindowHoverInputState {
     private val mouseHoverThrottle = AtomicReference(HoverThrottleState())
     private val stylusHoverThrottle = AtomicReference(HoverThrottleState())
@@ -27,6 +45,50 @@ internal class WindowHoverInputState {
     private var contactDownTime = -1L
     private var contactSource = 0
     private var lastScrollTime = -1L
+    private var nativeDownTime = -1L
+    private var contactTransport = WindowMotionTransport.COMPATIBILITY
+    private var lastRawAction = -1
+    private var lastRawEventTime = -1L
+    private var lastRawDevice = Int.MIN_VALUE
+    private var lastRawObserver = -1
+    private var lastRawPayload = 0
+
+    /** Select the transport at DOWN; never switch halfway through a contact. */
+    @Synchronized
+    fun selectContactTransport(action: Int, downTime: Long, candidate: WindowMotionTransport,
+            strictSystem: Boolean = false): WindowMotionTransport {
+        if (action == 0) {
+            nativeDownTime = downTime
+            contactTransport = candidate
+        }
+        val selected = if (nativeDownTime == downTime) contactTransport else
+            if (strictSystem && candidate != WindowMotionTransport.COMPATIBILITY) WindowMotionTransport.BLOCKED
+            else WindowMotionTransport.COMPATIBILITY
+        if (action == 1 || action == 3) {
+            if (nativeDownTime == downTime) {
+                nativeDownTime = -1L
+                contactTransport = WindowMotionTransport.COMPATIBILITY
+            }
+        }
+        return selected
+    }
+
+    @Synchronized
+    fun hasNativeContact(downTime: Long): Boolean =
+        contactTransport == WindowMotionTransport.NATIVE && nativeDownTime == downTime
+
+    /** Only suppress the second observer of an identical event, never successive events from one observer. */
+    @Synchronized
+    fun claimRawGeneric(action: Int, eventTime: Long, device: Int, observer: Int, payload: Int): Boolean {
+        if (lastRawAction == action && lastRawEventTime == eventTime && lastRawDevice == device &&
+            lastRawPayload == payload && lastRawObserver != observer) return false
+        lastRawAction = action
+        lastRawEventTime = eventTime
+        lastRawDevice = device
+        lastRawObserver = observer
+        lastRawPayload = payload
+        return true
+    }
 
     @Synchronized
     fun resolveContactSource(actionMasked: Int, downTime: Long, candidate: Int): Int {
@@ -56,11 +118,11 @@ internal class WindowHoverInputState {
         return true
     }
 
-    fun tryClaimHover(isStylus: Boolean, actionMasked: Int, eventTimeMs: Long): Boolean {
+    fun tryClaimHover(isStylus: Boolean, actionMasked: Int, eventTimeMs: Long, nativePen: Boolean = false): Boolean {
         val ref = if (isStylus) stylusHoverThrottle else mouseHoverThrottle
         while (true) {
             val prev = ref.get()
-            if (WindowStylusInputPolicy.shouldDropThrottledHover(prev, actionMasked, eventTimeMs)) {
+            if (WindowStylusInputPolicy.shouldDropThrottledHover(prev, actionMasked, eventTimeMs, if (isStylus && nativePen) 1L else 16L)) {
                 return false
             }
             val next = WindowStylusInputPolicy.nextHoverThrottleState(prev, actionMasked, eventTimeMs)
@@ -100,9 +162,10 @@ internal object WindowStylusInputPolicy {
         prev: HoverThrottleState,
         actionMasked: Int,
         eventTimeMs: Long,
+        minIntervalMs: Long = HOVER_MOVE_MIN_INTERVAL_MS,
     ): Boolean = when (actionMasked) {
         ACTION_HOVER_MOVE ->
-            prev.moveEventTimeMs >= 0L && (eventTimeMs - prev.moveEventTimeMs) in 0L until HOVER_MOVE_MIN_INTERVAL_MS
+            prev.moveEventTimeMs >= 0L && (eventTimeMs - prev.moveEventTimeMs) in 0L until minIntervalMs
         ACTION_HOVER_ENTER, ACTION_HOVER_EXIT ->
             prev.actionMasked == actionMasked && prev.eventTimeMs == eventTimeMs
         else -> false
@@ -133,6 +196,13 @@ internal object WindowStylusInputPolicy {
         hasStylusTool(toolTypes) -> SOURCE_TOUCHSCREEN or SOURCE_STYLUS
         else -> SOURCE_TOUCHSCREEN
     }
+
+    /** Preserve Android's contact source; synthesized hover retains the existing fallback. */
+    fun resolveNativeContactCandidate(isMouse: Boolean, toolTypes: IntArray,
+            rawSource: Int, isHover: Boolean, nativePen: Boolean): Int =
+        if (!isMouse && (!isHover || nativePen) &&
+            (rawSource == SOURCE_TOUCHSCREEN || rawSource == SOURCE_STYLUS)) rawSource
+        else resolveMotionSource(isMouse, toolTypes)
 
     fun sanitizeForwardedMotionFlags(rawFlags: Int): Int = rawFlags and FLAG_CANCELED
 

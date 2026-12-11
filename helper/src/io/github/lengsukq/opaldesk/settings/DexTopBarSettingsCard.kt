@@ -2,6 +2,9 @@ package io.github.lengsukq.opaldesk.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +17,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import io.github.lengsukq.opaldesk.bar.BarKind
+import io.github.lengsukq.opaldesk.bar.BarLayoutStore
+import io.github.lengsukq.opaldesk.bar.BarComponentRegistry
+import io.github.lengsukq.opaldesk.bar.BarComponentId
+import io.github.lengsukq.opaldesk.bar.DockCapabilities
+import io.github.lengsukq.opaldesk.bar.DockComponentPolicy
+import io.github.lengsukq.opaldesk.compositor.DockAppearancePolicy
+import io.github.lengsukq.opaldesk.prefs.AppPrefs
+import io.github.lengsukq.opaldesk.widgets.DockWidgetType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,7 +38,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.lengsukq.opaldesk.compositor.TopMenuBarPolicy
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationConfig
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
 import io.github.lengsukq.opaldesk.prefs.DockGlassStyle
@@ -32,60 +45,12 @@ import io.github.lengsukq.opaldesk.prefs.DockPosition
 import io.github.lengsukq.opaldesk.prefs.DockSizePreset
 import io.github.lengsukq.opaldesk.ui.ChromeGlyph
 import io.github.lengsukq.opaldesk.ui.OpalGlyphIcon
+import io.github.lengsukq.opaldesk.ui.OpalBrandIcon
+import io.github.lengsukq.opaldesk.bar.TopBarAppearanceStore
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalStatusBadge
-import io.github.lengsukq.opaldesk.ui.OpalSwitchRow
 import io.github.lengsukq.opaldesk.ui.OpalText
 import kotlin.math.roundToInt
-
-/**
- * Global Top Menu Bar settings card hosted in the "Top Bar & Dock" section of DeX Settings.
- * Applies across all 5 desktop profile slots and coordinates the Top Bar <-> Top Dock exclusion.
- */
-@Composable
-internal fun DexTopBarSettingsCard(
-    topBarVisible: Boolean,
-    isZh: Boolean,
-) {
-    val ctx = LocalContext.current
-    DexSettingsGroupCard(
-        title = if (isZh) "顶部工作站菜单栏" else "Top Workstation Menu Bar",
-        subtitle = if (isZh) {
-            "全局生效（应用于全部 5 个插槽）· 默认关闭，关闭时不占用屏幕空间且不影响正常使用"
-        } else {
-            "Global across all 5 profile slots · Off by default with zero impact when disabled"
-        },
-    ) {
-        OpalSwitchRow(
-            title = if (isZh) "显示顶部菜单栏" else "Show Top Menu Bar",
-            subtitle = if (isZh) {
-                "提供 OpalDesk 品牌菜单、当前窗口状态与分屏、全局搜索及右上角控制中心/通知入口"
-            } else {
-                "Adds OpalDesk menu, active window status & tiling, search, and top-right status tray"
-            },
-            checked = topBarVisible,
-            onCheckedChange = { enabled ->
-                TopMenuBarPolicy.toggleTopBarVisible(ctx, enabled)
-            },
-        )
-        if (topBarVisible) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OpalStatusBadge(
-                    label = if (isZh) "已开启 · 28dp 避让区" else "Enabled · 28dp Safe Inset",
-                    color = OpalPalette.AccentEmerald,
-                )
-                OpalStatusBadge(
-                    label = if (isZh) "顶部 Dock 自动避让" else "Top Dock Guard Active",
-                    color = OpalPalette.AccentBlue,
-                )
-            }
-        }
-    }
-}
 
 @Composable
 internal fun DexDockLivePreviewCard(
@@ -93,6 +58,16 @@ internal fun DexDockLivePreviewCard(
     topBarVisible: Boolean,
     isZh: Boolean,
 ) {
+    val layouts by BarLayoutStore.observe(LocalContext.current).collectAsState()
+    val dockScale by AppPrefs.dockScaleFlow.collectAsState()
+    val dockVisible by AppPrefs.dockVisibleFlow.collectAsState()
+    val dockItems = DockComponentPolicy.resolve(
+        layouts[BarKind.DOCK] ?: BarComponentRegistry.default(BarKind.DOCK),
+        // This is a miniature desktop preview, not a live session with input capabilities.
+        DockCapabilities(shelf = true, keyboard = true,
+            widgets = DockWidgetType.resolveActive(config.dockWidgetIds).isNotEmpty(),
+            canCollapse = config.orbMode, stageMode = false),
+    ).orderedItems
     val isDark = OpalPalette.isDark
     val effectivePos = DockCustomizationStore.resolveEffectivePosition(
         position = config.position,
@@ -108,11 +83,7 @@ internal fun DexDockLivePreviewCard(
         DockGlassStyle.BALANCED -> if (isDark) 0.54f else 0.62f
         DockGlassStyle.FROSTED -> if (isDark) 0.80f else 0.86f
     }
-    val iconSize = when (config.sizePreset) {
-        DockSizePreset.COMPACT -> 20.dp
-        DockSizePreset.STANDARD -> 24.dp
-        DockSizePreset.LARGE -> 28.dp
-    }
+    val iconSize = (24f * DockAppearancePolicy.effectiveScale(dockScale, config.sizePreset)).dp
     val topBarTag = if (topBarVisible) (if (isZh) "顶栏开启 · " else "Top Bar On · ") else ""
 
     DexSettingsGroupCard(
@@ -150,7 +121,9 @@ internal fun DexDockLivePreviewCard(
                     .fillMaxHeight()
                     .padding(top = topPad),
             ) {
-                if (config.orbMode) {
+                if (!dockVisible) {
+                    // Keep the desktop and optional top bar visible in the preview.
+                } else if (config.orbMode) {
                     val orbAlpha = config.clampedOrbOpacity()
                     val effectiveAlpha = if (config.orbIdleDim) (orbAlpha * 0.86f).coerceIn(0.22f, 1f) else orbAlpha
                     val orbDiameter = when (config.sizePreset) {
@@ -221,13 +194,12 @@ internal fun DexDockLivePreviewCard(
                                 .clip(shape)
                                 .background(dockFill)
                                 .border(0.9.dp, dockBorder, shape)
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                .verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterVertically),
                         ) {
-                            MiniDockTile(16.dp, Color(0xFF0A84FF), ChromeGlyph.SEARCH, showDot = false)
-                            MiniDockTile(16.dp, Color(0xFF30D158), ChromeGlyph.HOME_DESKTOP, showDot = config.showRunningDots)
-                            MiniDockTile(16.dp, Color(0xFF0284C7), ChromeGlyph.CONTROL_CENTER, showDot = false)
+                            dockItems.forEach { id -> MiniDockComponent(id, iconSize * (2f / 3f), config.showRunningDots) }
                         }
                     } else {
                         val isTop = effectivePos == DockPosition.TOP
@@ -247,22 +219,12 @@ internal fun DexDockLivePreviewCard(
                                 .clip(dockShape)
                                 .background(dockFill)
                                 .border(0.9.dp, dockBorder, dockShape)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
                         ) {
-                            if (config.showSearchButton) {
-                                MiniDockTile(iconSize, Color(0xFF0A84FF), ChromeGlyph.SEARCH, showDot = false)
-                            }
-                            if (config.showSettingsButton) {
-                                MiniDockTile(iconSize, Color(0xFF64748B), ChromeGlyph.CONTROL_CENTER, showDot = false)
-                            }
-                            if (config.showRunningApps) {
-                                MiniDockTile(iconSize, Color(0xFF30D158), ChromeGlyph.HOME_DESKTOP, showDot = config.showRunningDots)
-                                MiniDockTile(iconSize, Color(0xFFFF9F0A), ChromeGlyph.EXPOSE, showDot = config.showRunningDots)
-                                MiniDockTile(iconSize, Color(0xFFFF375F), ChromeGlyph.MIC, showDot = false)
-                            }
-                            MiniDockTile(iconSize, Color(0xFF0284C7), ChromeGlyph.NOTIFICATIONS, showDot = false)
+                            dockItems.forEach { id -> MiniDockComponent(id, iconSize, config.showRunningDots) }
                         }
                     }
                 }
@@ -272,10 +234,38 @@ internal fun DexDockLivePreviewCard(
 }
 
 @Composable
+private fun MiniDockComponent(id: String, size: Dp, showRunningDots: Boolean) {
+    val glyph = when (id) {
+        BarComponentId.APPS -> ChromeGlyph.APPS_GRID
+        BarComponentId.SEARCH -> ChromeGlyph.SEARCH
+        BarComponentId.CONTROL -> ChromeGlyph.CONTROL_CENTER
+        BarComponentId.SETTINGS -> ChromeGlyph.CONSOLE
+        BarComponentId.SHELF -> ChromeGlyph.FILE_SHELF
+        BarComponentId.KEYBOARD -> ChromeGlyph.KEYBOARD
+        BarComponentId.NOTIFICATION -> ChromeGlyph.NOTIFICATIONS
+        BarComponentId.TILE -> ChromeGlyph.TILE_LEFT
+        BarComponentId.DESKTOP -> ChromeGlyph.HOME_DESKTOP
+        BarComponentId.EXPOSE -> ChromeGlyph.EXPOSE
+        BarComponentId.COLLAPSE -> ChromeGlyph.CHEVRON_DOWN
+        BarComponentId.WIDGETS -> ChromeGlyph.APPS_GRID
+        BarComponentId.PINNED -> ChromeGlyph.HOME_DESKTOP
+        else -> if (BarComponentRegistry.dockAppKey(id) != null) ChromeGlyph.APPS_GRID else return
+    }
+    val isApp = id == BarComponentId.PINNED || BarComponentRegistry.dockAppKey(id) != null
+    val accent = when (id) {
+        BarComponentId.SEARCH -> Color(0xFF0A84FF)
+        BarComponentId.NOTIFICATION -> Color(0xFF0284C7)
+        else -> if (isApp) Color(0xFF30D158) else Color(0xFF64748B)
+    }
+    MiniDockTile(size, accent, glyph, showDot = isApp && showRunningDots)
+}
+
+@Composable
 private fun MiniTopBarPreviewStrip(
     isDark: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val appearance by TopBarAppearanceStore.observe(LocalContext.current).collectAsState()
     val barBg = if (isDark) Color(0xD4121928) else Color(0xD8F8FAFF)
     val barLine = if (isDark) Color.White.copy(alpha = 0.14f) else Color(0x1E0F172A)
     Row(
@@ -292,18 +282,16 @@ private fun MiniTopBarPreviewStrip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(OpalPalette.AccentEmerald),
-            )
-            OpalText(
-                text = "OpalDesk",
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = OpalPalette.TextPrimary,
-            )
+            OpalBrandIcon(modifier = Modifier.size(10.dp))
+            if (appearance.title.isNotBlank()) {
+                OpalText(
+                    text = appearance.title,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = OpalPalette.TextPrimary,
+                    maxLines = 1,
+                )
+            }
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,

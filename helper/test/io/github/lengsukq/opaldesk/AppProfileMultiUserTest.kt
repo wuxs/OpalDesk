@@ -83,4 +83,57 @@ class AppProfileMultiUserTest {
         assertEquals(0, restoredLayout[0].userId)
         assertEquals(999, restoredLayout[1].userId)
     }
+
+    @Test
+    fun appProfileKeyAndShortcutProviderJsonSupportMultiInstanceWindows() {
+        assertEquals("com.kasm.shell", AppProfileKey.format("com.kasm.shell", 0, ""))
+        assertEquals("com.kasm.shell#iapp-vscode", AppProfileKey.format("com.kasm.shell", 0, "app-vscode"))
+        assertEquals("com.kasm.shell#u999#iapp-vscode", AppProfileKey.format("com.kasm.shell", 999, "app-vscode"))
+
+        assertEquals(Triple("com.kasm.shell", 0, "app-vscode"), AppProfileKey.parseFull("com.kasm.shell#iapp-vscode"))
+        assertEquals(Triple("com.kasm.shell", 999, "app-vscode"), AppProfileKey.parseFull("com.kasm.shell#u999#iapp-vscode"))
+        // Legacy 2-tuple parse cleanly strips #i suffix
+        assertEquals("com.kasm.shell" to 0, AppProfileKey.parse("com.kasm.shell#iapp-vscode"))
+
+        val json = """
+            [
+              {"id":"app-1","instanceKey":"app-app-1","label":"VS Code","cls":"com.kasm.shell.WebEntryActivity","action":"com.kasm.shell.OPEN_APP","dataUri":"kasmweb:\/\/app\/app-1"},
+              {"id":"app-2","instanceKey":"app-app-2","label":"Paseo","cls":"com.kasm.shell.WebEntryActivity","action":"com.kasm.shell.OPEN_APP","dataUri":"kasmweb:\/\/app\/app-2"},
+              {"id":"","label":"Broken"}
+            ]
+        """.trimIndent()
+        val parsed = AppProfileKey.parseAppShortcutsJson(json, "com.kasm.shell", "com.kasm.shell.opaldesk.shortcuts")
+        assertEquals(2, parsed.size)
+        assertEquals("com.kasm.shell#iapp-app-1", parsed[0].appKey)
+        assertEquals("VS Code", parsed[0].label)
+        assertEquals("kasmweb://app/app-1", parsed[0].intentDataUri)
+        assertEquals("com.kasm.shell#iapp-app-2", parsed[1].appKey)
+        assertEquals("kasmweb://app/app-2", parsed[1].intentDataUri)
+
+        val w1 = io.github.lengsukq.opaldesk.protocol.CompositorWindow(
+            windowId = 1,
+            pkg = "com.kasm.shell",
+            activityClass = "com.kasm.shell.WebEntryActivity",
+            title = "VS Code",
+            state = "LIVE",
+            presentation = "FLOATING",
+            frame = io.github.lengsukq.opaldesk.protocol.WindowRect(0, 0, 900, 600),
+            contentWidth = 900,
+            contentHeight = 600,
+            contentDpi = 160,
+            displayId = 18,
+            taskId = 101,
+            zOrder = 1,
+            focused = true,
+            snapshotVersion = 0L,
+            hasSnapshot = false,
+            userId = 0,
+            instanceKey = "app-app-1",
+            intentAction = "com.kasm.shell.OPEN_APP",
+            intentDataUri = "kasmweb://app/app-1",
+        )
+        val w2 = w1.copy(windowId = 2, title = "Paseo", instanceKey = "app-app-2", intentDataUri = "kasmweb://app/app-2")
+        assertEquals("com.kasm.shell#iapp-app-1", w1.appKey)
+        assertEquals("com.kasm.shell#iapp-app-2", w2.appKey)
+    }
 }

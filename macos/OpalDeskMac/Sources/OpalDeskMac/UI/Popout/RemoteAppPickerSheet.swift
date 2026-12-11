@@ -20,6 +20,13 @@ public struct RemoteAppPickerSheet: View {
 
     private var activeCount: Int { model.popoutManager.controllers.count }
     private var maxCount: Int { PopoutWindowManager.maxConcurrentWindows }
+    private var deviceControllers: [PopoutAppController] {
+        model.popoutManager.controllers.filter { $0.deviceKey == context.deviceKey }
+    }
+
+    private var deviceHistory: [PopoutHistoryEntry] {
+        model.popoutHistory.filter { $0.deviceKey == context.deviceKey }
+    }
 
     private var favoritePackageRank: [String: Int] {
         let ordered = model.favoriteAppPackages(for: context.deviceKey)
@@ -44,7 +51,7 @@ public struct RemoteAppPickerSheet: View {
             return false
         }
         let favRanks = favoritePackageRank
-        let localCounts = Dictionary(model.popoutHistory.map { ($0.appKey, $0.openCount) }, uniquingKeysWith: max)
+        let localCounts = Dictionary(deviceHistory.map { ($0.appKey, $0.openCount) }, uniquingKeysWith: max)
 
         return base.sorted { lhs, rhs in
             let lFav = favRanks[lhs.appKey]
@@ -75,8 +82,7 @@ public struct RemoteAppPickerSheet: View {
     }
 
     private var relevantHistory: [PopoutHistoryEntry] {
-        let byDevice = model.popoutHistory.filter { $0.deviceKey == context.deviceKey || $0.deviceName == context.deviceName }
-        return byDevice.isEmpty ? Array(model.popoutHistory.prefix(6)) : Array(byDevice.prefix(8))
+        Array(deviceHistory.prefix(8))
     }
 
     public var body: some View {
@@ -105,7 +111,7 @@ public struct RemoteAppPickerSheet: View {
                 }
             }
 
-            if !model.popoutManager.controllers.isEmpty || !relevantHistory.isEmpty {
+            if !deviceControllers.isEmpty || !relevantHistory.isEmpty {
                 quickHistoryStrip
             }
 
@@ -152,9 +158,11 @@ public struct RemoteAppPickerSheet: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
-                if !model.popoutManager.controllers.isEmpty {
+                if !deviceControllers.isEmpty {
                     Button(OpalL10n.text("picker.strip.close_all")) {
-                        model.popoutManager.closeAll(sendDisconnect: true)
+                        for controller in deviceControllers {
+                            model.popoutManager.closeWindow(id: controller.id, sendDisconnect: true)
+                        }
                     }
                     .buttonStyle(.borderless)
                     .font(.caption)
@@ -164,10 +172,10 @@ public struct RemoteAppPickerSheet: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: OpalSpacing.sm) {
-                    ForEach(model.popoutManager.controllers) { ctrl in
+                    ForEach(deviceControllers) { ctrl in
                         activeControllerPill(ctrl)
                     }
-                    ForEach(relevantHistory.filter { !model.isPopoutActive(pkg: $0.appPackage, userId: $0.appUserId) }) { entry in
+                    ForEach(relevantHistory.filter { !model.isPopoutActive(pkg: $0.appPackage, userId: $0.appUserId, deviceKey: $0.deviceKey) }) { entry in
                         historyEntryPill(entry)
                     }
                 }
@@ -339,7 +347,7 @@ public struct RemoteAppPickerSheet: View {
     }
 
     private func appRow(_ app: RemoteAppInfo) -> some View {
-        let isOpen = model.isPopoutActive(pkg: app.pkg, userId: app.userId)
+        let isOpen = model.isPopoutActive(pkg: app.pkg, userId: app.userId, deviceKey: context.deviceKey)
         let isFavorite = model.isFavoriteApp(pkg: app.pkg, userId: app.userId, deviceKey: context.deviceKey)
         let prefSummary = model.popoutPreferenceSummary(pkg: app.pkg, userId: app.userId, deviceKey: context.deviceKey)
         let isLimitHit = !isOpen && activeCount >= maxCount

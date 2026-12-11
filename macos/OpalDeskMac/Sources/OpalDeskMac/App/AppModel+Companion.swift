@@ -77,14 +77,7 @@ extension AppModel {
         }
 
         companionManager.setExternalFrameRouter(controlRouter)
-        fileBrowserClient.setFrameSender(controlRouter)
         callBridge.setFrameSender(controlRouter)
-
-        finderMountManager.setOnStateChanged { [weak self] newState in
-            Task { @MainActor [weak self] in
-                self?.finderMountState = newState
-            }
-        }
 
         callBridge.setOnStateChanged { [weak self] incomingState in
             Task { @MainActor [weak self] in
@@ -142,28 +135,34 @@ extension AppModel {
                     self?.handleCompanionHostTopAppChanged(topApp)
                 }
             },
-            onNotificationEvent: nil,
+            onNotificationEvent: { [weak self] _ in
+                Task { @MainActor [weak self] in self?.backgroundNotificationRevision &+= 1 }
+            },
             onMediaStateChanged: nil,
             onAppListReceived: { [weak self] apps in
                 Task { @MainActor [weak self] in
                     self?.cachedCompanionApps = apps
                 }
             },
-            onClipboardTextReceived: { [weak self] seq, text in
+            onClipboardTextReceived: { [weak self] generation, seq, text in
                 Task { @MainActor [weak self] in
-                    guard let self, !self.isAuthenticated else { return }
+                    guard let self, !self.isAuthenticated,
+                          self.companionManager.ownsClipboardGeneration(generation) else { return }
                     self.clipboardSync.applyRemoteClipboard(seq: seq, text: text)
                 }
             },
-            onClipboardImageReceived: { [weak self] seq, pngData in
+            onClipboardImageReceived: { [weak self] generation, seq, pngData in
                 Task { @MainActor [weak self] in
-                    guard let self, !self.isAuthenticated else { return }
+                    guard let self, !self.isAuthenticated,
+                          self.companionManager.ownsClipboardGeneration(generation) else { return }
                     self.clipboardSync.applyRemoteClipboardImage(seq: seq, pngData: pngData)
                 }
             },
             onFileTransferAck: { [weak self] ack in
                 Task { @MainActor [weak self] in
-                    self?.handleInboundFileTransferAck(ack)
+                    guard let self else { return }
+                    self.handleInboundFileTransferAck(ack, fromCompanion: true,
+                        deviceFingerprint: self.companionManager.activeTarget?.certFingerprint)
                 }
             },
             onApkInstallStatus: nil,
@@ -234,7 +233,7 @@ extension AppModel {
     // MARK: - Preferences Synchronization
 
     public func applyCompanionPreferences() {
-        companionManager.clipboardSyncEnabled = preferences.clipboardSyncEnabled
+        applyScopedClipboardPreferences()
         companionManager.setAutoConnectEnabled(preferences.companionAutoConnectEnabled)
         notificationBridge.isEnabled = preferences.notificationsSyncEnabled
         notificationBridge.autoCopyOtpToClipboard = preferences.autoCopyOtpEnabled
@@ -252,9 +251,12 @@ extension AppModel {
                 _ = await notificationBridge.requestAuthorization()
             }
         }
-        if !preferences.companionAutoConnectEnabled && companionState.isActiveOrAttempting {
+        if !preferences.companionAutoConnectEnabled && (companionState.isActiveOrAttempting || !backgroundDevices.isEmpty) {
+            deviceConnections.disconnectAll()
             companionManager.disconnect()
+            refreshBackgroundDevices()
         }
+        updateDeviceConnections(discovery.bonjourDevices)
         updateClipboardSyncLifecycle()
     }
 
@@ -270,7 +272,7 @@ extension AppModel {
     // MARK: - Explicit Companion Controls
 
     public func connectCompanion(to device: DiscoveredBonjourDevice) {
-        if companionManager.connect(to: device) {
+        if connectBackgroundDevice(device) {
             companionTarget = companionManager.activeTarget
         } else {
             showToast(OpalL10n.format("app.companion.not_trusted_fmt", device.displayName))
@@ -278,22 +280,58 @@ extension AppModel {
     }
 
     public func disconnectCompanion() {
+        backgroundConnectionsSuppressed = true
+        deviceConnections.disconnectAll()
         companionManager.disconnect()
+        releaseBackgroundAdbForwards()
+        refreshBackgroundDevices()
     }
 
     public func reconnectCompanionIfAvailable() {
+        backgroundConnectionsSuppressed = false
+        manuallyDisconnectedBackgroundDevices.removeAll()
         companionManager.setAutoConnectEnabled(true)
-        companionManager.updateDiscoveredDevices(discovery.bonjourDevices)
+        updateDeviceConnections(discovery.bonjourDevices)
     }
 
     // MARK: - Main Session <-> Companion Coordination
 
     func notifyMainSessionAuthChanged(_ authenticated: Bool) {
+        let wasAuthenticated = mainSessionAuthLock.withLock { $0 }
         mainSessionAuthLock.withLock { $0 = authenticated }
         companionManager.setMainSessionActive(authenticated)
+        if !authenticated, deviceFileChannel?.isCompanion == false {
+            invalidateFileDeviceChannel(reason: OpalL10n.text("app.files.disconnected"))
+        }
+        retireDisconnectedFinderMounts()
+        reconcileFileDeviceChannel()
         clipboardSync.resetRemoteSequence()
 
+        // The legacy notification/media UI has one active owner. Clear stale
+        // actions when ownership changes; file leases remain entirely separate.
+        if wasAuthenticated != authenticated {
+            notificationBridge.clearLocalState(removeDelivered: true)
+            mediaBridge.stop()
+            callBridge.handleSessionDisconnected()
+            remoteNotifications = []
+            mediaState = nil
+            callState = .idle
+            callHudCoordinator.hide()
+        }
+
         if authenticated {
+            // Direct-IP hosts may not advertise Bonjour. Use the already
+            // authenticated TLS endpoint, without opening a second video stream.
+            if preferences.companionAutoConnectEnabled, !backgroundConnectionsSuppressed,
+               let active = activeConnection,
+               let trusted = discovery.trustStore.find(byFingerprint: active.fingerprint),
+               !trusted.authToken.isEmpty,
+               !manuallyDisconnectedBackgroundDevices.contains(trusted.certFingerprint),
+               let endpoint = activeSessionEndpoint {
+                if case .tlsPinned = endpoint.security {
+                    connectBackgroundDevice(trusted, endpoint: endpoint)
+                }
+            }
             bleHotspotProbeTask?.cancel()
             bleHotspotProbeTask = nil
             bleHotspotBanner = nil
@@ -309,13 +347,15 @@ extension AppModel {
             } else {
                 // Restore companion's reported host top app when main session ends.
                 hostTopApp = companionManager.hostTopApp
+                ensureSharedBridgesStarted()
+                if preferences.notificationsSyncEnabled { _ = companionManager.syncNotifications() }
             }
         }
     }
 
     func updateClipboardSyncLifecycle() {
         clipboardSync.isEnabled = preferences.clipboardSyncEnabled
-        let shouldRun = preferences.clipboardSyncEnabled && isAnyChannelConnected
+        let shouldRun = preferences.clipboardSyncEnabled && isAuthenticated
 
         guard shouldRun else {
             if isClipboardSyncRunning {
@@ -332,8 +372,6 @@ extension AppModel {
                 guard let self else { return }
                 if self.isAuthenticated {
                     self.session.send(.inputText(InputTextPayload(mode: .setClipboardOnly, seq: seq, text: text)))
-                } else if self.companionManager.isAuthenticated {
-                    _ = self.companionManager.sendClipboardText(seq: seq, text: text)
                 }
             },
             onLocalImageChange: { [weak self] seq, pngData in
@@ -345,14 +383,21 @@ extension AppModel {
                     } catch {
                         OpalDeskLog.clipboard.error("Failed to encode clipboard image frame: \(error.localizedDescription, privacy: .public)")
                     }
-                } else if self.companionManager.isAuthenticated {
-                    _ = self.companionManager.sendClipboardImage(seq: seq, pngData: pngData)
                 }
             }
         )
     }
 
     // MARK: - Notification, Media & Handoff User Actions
+
+    func applyScopedClipboardPreferences() {
+        companionManager.clipboardSyncEnabled = false
+        companionManager.setScopedClipboardEnabled(preferences.clipboardSyncEnabled)
+        for id in deviceConnections.fingerprints {
+            deviceConnections.existing(id)?.clipboardSyncEnabled = false
+            deviceConnections.existing(id)?.setScopedClipboardEnabled(preferences.clipboardSyncEnabled)
+        }
+    }
 
     public func copyNotificationOtp(_ item: RemoteNotificationItem) {
         guard !item.otpCode.isEmpty else { return }
@@ -601,7 +646,7 @@ extension AppModel {
                             security: .tlsPinned(expectedFingerprint: trusted.certFingerprint),
                             autoReconnect: true
                         )
-                        self.companionManager.connect(to: trusted, endpoint: endpoint)
+                        self.connectBackgroundDevice(trusted, endpoint: endpoint)
                         self.bleHotspotBanner = BleHotspotBannerState(
                             kind: .success,
                             title: OpalL10n.format("app.ble.joined_title_fmt", trusted.deviceName),
@@ -657,7 +702,7 @@ extension AppModel {
         let normalizedUid = max(0, userId)
         let displayLabel = appLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? cleanPkg : appLabel
 
-        if let existing = popoutManager.existingController(for: cleanPkg, userId: normalizedUid) {
+        if let key = preferredDeviceKey, !key.isEmpty, let existing = popoutManager.existingController(for: cleanPkg, userId: normalizedUid, deviceKey: key) {
             popoutManager.focusWindow(id: existing.id)
             return
         }
@@ -739,8 +784,12 @@ extension AppModel {
     }
 
     private func handleCompanionStateChanged(_ newState: CompanionConnectionState) {
+        // Callbacks are queued on the main actor. Read the current snapshot to
+        // avoid a stale callback tearing down a newly connected device.
+        let newState = companionManager.connectionState
         companionState = newState
         companionTarget = companionManager.activeTarget
+        refreshBackgroundDevices()
 
         switch newState {
         case .connected(let deviceName):
@@ -754,7 +803,7 @@ extension AppModel {
             ensureSharedBridgesStarted()
             _ = companionManager.requestAppList()
             updateClipboardSyncLifecycle()
-            if !fileBrowserItems.isEmpty || isLoadingFileBrowser {
+            if isFileDeviceConnected && (!fileBrowserItems.isEmpty || isLoadingFileBrowser) {
                 refreshFileBrowser(path: fileBrowserCurrentPath)
             }
         case .disconnected, .failed:
@@ -770,13 +819,13 @@ extension AppModel {
     }
 
     private func handleCompanionHostTopAppChanged(_ topApp: HostTopAppState) {
-        if !isAuthenticated || deviceState.hostTopAppPackage.isEmpty {
+        if !isAuthenticated {
             hostTopApp = topApp
         }
     }
 
     private func resetSharedCompanionPayloads(reason: String) {
-        fileBrowserClient.handleSessionDisconnected(reason: reason)
+        if !isFileDeviceConnected { fileBrowserClient.handleSessionDisconnected(reason: reason) }
         notificationBridge.clearLocalState(removeDelivered: true)
         mediaBridge.stop()
         callBridge.handleSessionDisconnected()
@@ -786,11 +835,7 @@ extension AppModel {
         mediaState = nil
         hostTopApp = HostTopAppState()
         cachedCompanionApps = []
-        fileSender.cancelAll(onProgress: { [weak self] progress in
-            Task { @MainActor [weak self] in self?.handleFileSenderProgress(progress) }
-        })
-        fileBrowserUploadTransferMap.removeAll()
-        cancelPendingFileTransferWaiters(reason: reason)
-        Task { await self.unmountFinderIfNeeded(showToastOnSuccess: false) }
+        // Other device channels and their transfers have independent lifetimes.
+        refreshBackgroundDevices()
     }
 }

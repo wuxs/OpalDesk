@@ -16,9 +16,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,6 +34,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.BridgeClient
@@ -38,7 +44,10 @@ import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.compositor.AppCatalogRepository
 import io.github.lengsukq.opaldesk.external.ExternalDisplayPolicy
 import io.github.lengsukq.opaldesk.external.ExternalDisplayTransport
+import io.github.lengsukq.opaldesk.external.ExternalInputRescue
+import io.github.lengsukq.opaldesk.external.MouseTargetSelectionPolicy
 import io.github.lengsukq.opaldesk.external.WirelessDisplayHelper
+import io.github.lengsukq.opaldesk.external.applyMouseTargetSelection
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.prefs.WallpaperStorage
@@ -123,15 +132,38 @@ internal fun ConsoleExternalDisplayCard(
             color = OpalPalette.TextMuted,
         )
         Spacer(Modifier.height(6.dp))
-        val overscanOpts = listOf(0f, 2f, 3.5f, 5f)
-        val overscanIdx = overscanOpts.indexOfFirst { abs(it - overscanPct) < 0.25f }.let { if (it >= 0) it else 0 }
-        OpalSegmentedRow(
-            options = listOf(stringResource(R.string.display_overscan_off), "2%", "3.5%", "5%"),
-            selectedIndex = overscanIdx,
-            onSelect = { idx -> AppPrefs.setExternalOverscanPct(ctx, overscanOpts[idx]) },
+        OpalNumericControl(
+            value = overscanPct, range = AppPrefs.MIN_OVERSCAN_PCT..AppPrefs.MAX_OVERSCAN_PCT,
+            defaultValue = AppPrefs.DEFAULT_OVERSCAN_PCT, suffix = "%", decimals = 1,
+            onCommit = { AppPrefs.setExternalOverscanPct(ctx, it) },
         )
 
         Spacer(Modifier.height(12.dp))
+        OpalButton(
+            label = stringResource(R.string.display_wake_ext_btn),
+            filled = detectedExtDisplays.isEmpty(),
+            compact = true,
+            accent = OpalPalette.AccentEmerald,
+            onClick = {
+                if (!status.connected) {
+                    Toast.makeText(ctx, ctx.getString(R.string.toast_activate_engine_first), Toast.LENGTH_SHORT).show()
+                } else {
+                    BridgeClient.enableConnectedExternalDisplaysAsync { enabledCount ->
+                        BridgeService.requestExternalDisplayRescan(0L)
+                        BridgeService.requestExternalDisplayRescan(500L)
+                        val msg = if (enabledCount > 0) {
+                            ctx.getString(R.string.display_wake_ext_success_toast, enabledCount)
+                        } else {
+                            ctx.getString(R.string.display_wake_ext_none_toast)
+                        }
+                        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(8.dp))
         OpalButton(
             label = stringResource(R.string.display_open_miracast_btn),
             filled = false,
@@ -252,19 +284,12 @@ internal fun ConsolePerAppDpiCard(
         )
         if (isCustomGlobal) {
             Spacer(Modifier.height(8.dp))
-            OpalGlassSlider(
-                value = draftGlobalDpi.toFloat(),
-                valueRange = ProfileConfigStore.MIN_DPI.toFloat()..ProfileConfigStore.MAX_DPI.toFloat(),
-                onValueChange = { v ->
-                    draftGlobalDpi = ((v / 10f).roundToInt() * 10)
-                        .coerceIn(ProfileConfigStore.MIN_DPI, ProfileConfigStore.MAX_DPI)
-                },
-                onValueChangeFinished = {
-                    if (draftGlobalDpi != workingProfile.globalCustomDpi) {
-                        BridgeClient.setGlobalCustomDpiAsync(ctx, draftGlobalDpi)
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
+            OpalNumericControl(
+                value = workingProfile.globalCustomDpi.toFloat(),
+                range = ProfileConfigStore.MIN_DPI.toFloat()..ProfileConfigStore.MAX_DPI.toFloat(),
+                defaultValue = 240f, suffix = " DPI", step = 1f,
+
+                onCommit = { BridgeClient.setGlobalCustomDpiAsync(ctx, it.roundToInt()) },
             )
             Spacer(Modifier.height(6.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -282,6 +307,14 @@ internal fun ConsolePerAppDpiCard(
                     )
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            GlobalDpiManualInputRow(
+                currentDpi = draftGlobalDpi,
+                onApplyDpi = { dpi ->
+                    draftGlobalDpi = dpi
+                    BridgeClient.setGlobalCustomDpiAsync(ctx, dpi)
+                },
+            )
         }
 
         Spacer(Modifier.height(12.dp))
@@ -356,7 +389,7 @@ internal fun ConsolePerAppDpiCard(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             OpalText(
-                                text = "$dpi DPI",
+                                text = ProfileConfigStore.appDisplayPreferenceLabel(dpi),
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace,
@@ -393,7 +426,16 @@ internal fun ConsolePeripheralsWallpaperCard(
     onPickCustomWallpaper: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val mouseShort = stringResource(if (mouseTarget == AppPrefs.MOUSE_TARGET_EXTERNAL) R.string.display_mouse_ext_short else R.string.display_mouse_local_short)
+    val autoEdge by AppPrefs.mouseAutoEdgeFlow.collectAsState()
+    val rescueSession by ExternalInputRescue.session.collectAsState()
+    val rescueActive = rescueSession?.displayId?.let(ExternalInputRescue::owns) == true
+    val effectiveTarget = if (rescueActive) status.mouseTargetMode
+        else MouseTargetSelectionPolicy.selectedIndex(autoEdge, mouseTarget)
+    val mouseShort = when {
+        effectiveTarget == MouseTargetSelectionPolicy.OPTION_AUTO -> stringResource(R.string.display_mouse_auto_short)
+        effectiveTarget == AppPrefs.MOUSE_TARGET_EXTERNAL -> stringResource(R.string.display_mouse_ext_short)
+        else -> stringResource(R.string.display_mouse_local_short)
+    }
     val periSummary = if (customWallpaperPath.isNotBlank()) {
         stringResource(R.string.display_album_wallpaper_short, String.format(Locale.US, "%.2f×", trackpadSens))
     } else {
@@ -416,9 +458,12 @@ internal fun ConsolePeripheralsWallpaperCard(
         Spacer(Modifier.height(3.dp))
         OpalText(
             text = when {
+                rescueActive -> stringResource(R.string.input_rescue_countdown, rescueSession?.remainingSeconds ?: 0)
+                effectiveTarget == MouseTargetSelectionPolicy.OPTION_AUTO ->
+                    stringResource(R.string.display_mouse_auto_hint)
                 status.boundMouseCount > 0 ->
                     stringResource(R.string.display_mouse_bound_hint, status.boundMouseCount)
-                status.connectedMouseCount > 0 && mouseTarget == AppPrefs.MOUSE_TARGET_EXTERNAL ->
+                status.connectedMouseCount > 0 && effectiveTarget == AppPrefs.MOUSE_TARGET_EXTERNAL ->
                     stringResource(R.string.display_mouse_detected_ext_hint, status.connectedMouseCount)
                 status.connectedMouseCount > 0 ->
                     stringResource(R.string.display_mouse_detected_local_hint, status.connectedMouseCount)
@@ -426,26 +471,42 @@ internal fun ConsolePeripheralsWallpaperCard(
                     stringResource(R.string.display_mouse_idle_hint)
             },
             fontSize = 11.sp,
-            color = if (status.boundMouseCount > 0) OpalPalette.AccentEmerald else OpalPalette.TextMuted,
+            color = if (rescueActive) OpalPalette.AccentAmber
+                else if (effectiveTarget == MouseTargetSelectionPolicy.OPTION_AUTO || status.boundMouseCount > 0) OpalPalette.AccentEmerald else OpalPalette.TextMuted,
         )
         Spacer(Modifier.height(6.dp))
         OpalSegmentedRow(
-            options = listOf(stringResource(R.string.display_mouse_opt_local), stringResource(R.string.display_mouse_opt_ext)),
-            selectedIndex = mouseTarget.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL),
-            onSelect = { nextMode ->
-                AppPrefs.setMouseTarget(ctx, nextMode)
+            options = listOf(
+                stringResource(R.string.display_mouse_opt_local),
+                stringResource(R.string.display_mouse_opt_ext),
+                stringResource(R.string.display_mouse_opt_auto),
+            ),
+            selectedIndex = effectiveTarget,
+            onSelect = { nextIndex ->
                 val activeExtId = resolveActiveExternalDisplayId(extDisplay)
-                BridgeClient.setMouseTargetAsync(nextMode, activeExtId) { bound ->
+                val plan = applyMouseTargetSelection(
+                    ctx = ctx,
+                    clickedIndex = nextIndex,
+                    activeExternalDisplayId = activeExtId,
+                    currentManualMode = mouseTarget,
+                ) { bound ->
+                    val manualMode = MouseTargetSelectionPolicy.daemonModeFor(nextIndex)
+                        ?: AppPrefs.MOUSE_TARGET_LOCAL
                     val msg = when {
-                        nextMode == AppPrefs.MOUSE_TARGET_LOCAL -> ctx.getString(R.string.display_mouse_toast_local)
+                        manualMode == AppPrefs.MOUSE_TARGET_LOCAL -> ctx.getString(R.string.display_mouse_toast_local)
                         bound > 0 -> ctx.getString(R.string.display_mouse_toast_ext_bound)
                         else -> ctx.getString(R.string.display_mouse_toast_ext_pending)
                     }
                     Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                 }
+                if (plan.autoEnabled) {
+                    Toast.makeText(ctx, ctx.getString(R.string.display_mouse_toast_auto), Toast.LENGTH_SHORT).show()
+                }
             },
         )
 
+        Spacer(Modifier.height(14.dp))
+        MousePointerSettings()
         Spacer(Modifier.height(14.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -453,7 +514,7 @@ internal fun ConsolePeripheralsWallpaperCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             OpalText(
-                text = stringResource(R.string.display_pointer_speed_title),
+                text = stringResource(R.string.mouse_trackpad_speed),
                 fontSize = 12.sp,
                 color = OpalPalette.TextSecondary,
                 modifier = Modifier.weight(1f),
@@ -468,19 +529,15 @@ internal fun ConsolePeripheralsWallpaperCard(
                 maxLines = 1,
                 modifier = Modifier.clickable {
                     AppPrefs.setTrackpadSensitivity(ctx, AppPrefs.DEFAULT_TRACKPAD_SENSITIVITY)
-                    BridgeClient.setPointerSpeedAsync(AppPrefs.DEFAULT_TRACKPAD_SENSITIVITY)
+
                 },
             )
         }
         Spacer(Modifier.height(6.dp))
-        OpalGlassSlider(
-            value = trackpadSens,
-            valueRange = AppPrefs.MIN_TRACKPAD_SENSITIVITY..AppPrefs.MAX_TRACKPAD_SENSITIVITY,
-            onValueChange = { next ->
-                AppPrefs.setTrackpadSensitivity(ctx, next)
-                BridgeClient.setPointerSpeedAsync(next)
-            },
-            modifier = Modifier.fillMaxWidth(),
+        OpalNumericControl(
+            value = trackpadSens, range = AppPrefs.MIN_TRACKPAD_SENSITIVITY..AppPrefs.MAX_TRACKPAD_SENSITIVITY,
+            defaultValue = AppPrefs.DEFAULT_TRACKPAD_SENSITIVITY, suffix = "×", decimals = 2,
+            onCommit = { AppPrefs.setTrackpadSensitivity(ctx, it) },
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -575,5 +632,83 @@ internal fun ConsolePeripheralsWallpaperCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun GlobalDpiManualInputRow(
+    currentDpi: Int,
+    onApplyDpi: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ctx = LocalContext.current
+    DpiManualInputRow(
+        currentDpi = currentDpi,
+        onApplyDpi = onApplyDpi,
+        appliedToastText = { parsed -> ctx.getString(R.string.display_dpi_manual_applied_toast, parsed) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun DpiManualInputRow(
+    currentDpi: Int,
+    onApplyDpi: (Int) -> Unit,
+    appliedToastText: (Int) -> String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val ctx = LocalContext.current
+    var text by remember(currentDpi) {
+        mutableStateOf(if (currentDpi in ProfileConfigStore.MIN_DPI..ProfileConfigStore.MAX_DPI) currentDpi.toString() else "")
+    }
+    val commit = {
+        val parsed = ProfileConfigStore.parseManualDpiInput(text)
+        if (parsed != null) {
+            onApplyDpi(parsed)
+            Toast.makeText(ctx, appliedToastText(parsed), Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(
+                ctx,
+                ctx.getString(
+                    R.string.display_dpi_manual_invalid_toast,
+                    ProfileConfigStore.MIN_DPI,
+                    ProfileConfigStore.MAX_DPI,
+                ),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            OpalTextInput(
+                value = text,
+                onValueChange = { next -> text = ProfileConfigStore.sanitizeManualDpiInput(next) },
+                placeholder = stringResource(
+                    R.string.display_dpi_manual_placeholder,
+                    ProfileConfigStore.MIN_DPI,
+                    ProfileConfigStore.MAX_DPI,
+                ),
+                enabled = enabled,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { if (enabled) commit() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        OpalButton(
+            label = stringResource(R.string.display_dpi_manual_apply),
+            compact = true,
+            filled = true,
+            enabled = enabled,
+            accent = OpalPalette.AccentBlue,
+            onClick = commit,
+        )
     }
 }

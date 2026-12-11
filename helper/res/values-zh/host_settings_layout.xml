@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="console_group_engine">引擎状态</string>
+    <string name="console_group_desktop">桌面与启动</string>
+    <string name="console_startup_summary">自动进入桌面、应用列表与窗口按钮</string>
+    <string name="console_group_connectivity">设备联动与权限</string>
+    <string name="console_companion_title">通知、通话与附近设备</string>
+    <string name="console_companion_summary">管理通知权限、通话控制与蓝牙发现</string>
+    <string name="console_group_support">更新与帮助</string>
+    <string name="console_group_home_help">帮助与退出</string>
+    <string name="console_group_tools">开发工具与维护</string>
+    <string name="console_maintenance_title">会话维护与卸载</string>
+    <string name="console_maintenance_summary">关闭所有窗口、停止引擎或准备卸载</string>
+    <string name="console_home_connections">显示器与设备配对</string>
+    <string name="console_expanded">已展开</string>
+    <string name="console_collapsed">已折叠</string>
+    <string name="console_search_label">搜索设置和操作</string>
+</resources>

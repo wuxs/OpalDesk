@@ -1,5 +1,6 @@
 package io.github.lengsukq.opaldesk.external
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -84,5 +85,37 @@ class ExternalDisplayStabilityPolicyTest {
         nowMs += 25_000L
         assertFalse(tracker.onExternalDisplayRemoved(displayId = 5))
         assertFalse(tracker.isPresentationFallbackLatched())
+    }
+
+    @Test
+    fun `physical external displays anchor logical density to 1to1 160dpi baseline regardless of EDID dpi`() {
+        // 1080p monitor with bogus 100dpi EDID (baseDensity=0.625f): 100% scale must be strict 1.0f (160dpi)
+        assertEquals(
+            1.0f,
+            ExternalDisplayPolicy.resolveExternalDesktopDensity(baseDensity = 0.625f, uiScale = 1.0f),
+            0.0001f,
+        )
+        // 2K monitor reporting 213dpi (1.33125f): 100% scale still gives strict 1.0f (1dp = 1px)
+        assertEquals(
+            1.0f,
+            ExternalDisplayPolicy.resolveExternalDesktopDensity(baseDensity = 1.33125f, uiScale = 1.0f),
+            0.0001f,
+        )
+        // 4K monitor scaled to 200% yields exact 2.0f (320dpi)
+        assertEquals(
+            2.0f,
+            ExternalDisplayPolicy.resolveExternalDesktopDensity(baseDensity = 0.625f, uiScale = 2.0f),
+            0.0001f,
+        )
+        // Wireless/remote cast virtual displays preserve their stream's own baseDensity
+        assertEquals(
+            1.875f,
+            ExternalDisplayPolicy.resolveExternalDesktopDensity(
+                baseDensity = 1.5f,
+                uiScale = 1.25f,
+                isRemoteCastDisplay = true,
+            ),
+            0.0001f,
+        )
     }
 }

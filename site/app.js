@@ -1,6 +1,6 @@
 /* ==========================================================================
    OpalDesk 2D Interactive Showcase Controller
-   - Live Draggable 120fps Multi-Window Compositor Simulator
+   - Illustrative Draggable Multi-Window Layout Demo
    - Real-Device Xiaomi Pad 8 Pro & Xiaomi 14 Pro Interactive Gallery + Lightbox
    - Architecture Blueprint Inspector · 4-Channel Activation Studio
    - Shared Dual-Theme Circular Iris Transition & ZH/EN Bilingual Sync
@@ -124,14 +124,10 @@ const THEME_KEY = 'opaldesk-showcase-theme-v1';
   }
 
   function updateSimTelemetry() {
-    const visible = SIM_WINDOWS.filter((w) => {
-      const el = winEls.get(w.id);
-      return el && el.style.display !== 'none';
-    });
-    const live = visible.filter((w) => !w.hibernated).length;
-    const hib = visible.filter((w) => w.hibernated).length;
     if (simTelemetry) {
-      simTelemetry.textContent = `RenderNode: 120fps · Drag IPC: 0 · Active VD: ${live}/6 · Snapshot: ${hib}`;
+      simTelemetry.textContent = state.lang === 'en'
+        ? 'Illustrative preview · no Android device connection'
+        : '交互式示意 · 未连接 Android 设备';
     }
   }
 
@@ -158,8 +154,8 @@ const THEME_KEY = 'opaldesk-showcase-theme-v1';
           <span class="sim-win-badge mono">VirtualDisplay · FULLSCREEN (1)</span>
           ${win.hibernated ? `
             <div class="sim-hib-overlay">
-              <span class="sim-hib-pill mono">TaskSnapshot 休眠中 (0 VD)</span>
-              <span class="sim-win-sub">${state.lang === 'en' ? 'Click for 150ms instant wake' : '点击 150ms 无缝唤醒'}</span>
+              <span class="sim-hib-pill mono">Snapshot preview</span>
+              <span class="sim-win-sub">${state.lang === 'en' ? 'Preview snapshot state' : '模拟快照状态'}</span>
             </div>` : ''}
         </div>
       `;
@@ -181,7 +177,7 @@ const THEME_KEY = 'opaldesk-showcase-theme-v1';
           win.hibernated = false;
           win.z = ++topZ;
           if (window.OpalSound) window.OpalSound.playPulse(2, 0);
-          showToast(state.lang === 'en' ? `${win.en} woke from TaskSnapshot in 150ms` : `${win.zh} 已从 TaskSnapshot 150ms 唤醒`);
+          showToast((state.lang === 'en' ? win.en : win.zh) + (state.lang === 'en' ? ' preview is active' : ' 示意状态已恢复'));
           renderSimWindows();
           applySimLayout(state.layout);
         });
@@ -262,8 +258,8 @@ const THEME_KEY = 'opaldesk-showcase-theme-v1';
       renderSimWindows();
       applySimLayout(state.layout);
       showToast(target.hibernated
-        ? (state.lang === 'en' ? 'Background window hibernated to TaskSnapshot (0 VD)' : '后台窗口已冻结为 TaskSnapshot 快照（释放 1 个虚拟屏槽位）')
-        : (state.lang === 'en' ? 'Woke VirtualDisplay in 150ms' : '已 150ms 热唤醒实时虚拟屏'));
+        ? (state.lang === 'en' ? 'Preview switched to snapshot state' : '示意切换为快照状态')
+        : (state.lang === 'en' ? 'Preview switched to active state' : '示意切换为活动状态'));
     });
   }
 

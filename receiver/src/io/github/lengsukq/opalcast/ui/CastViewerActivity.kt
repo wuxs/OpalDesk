@@ -26,6 +26,7 @@ import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import android.widget.FrameLayout
+import android.widget.TextView
 import android.widget.Toast
 import io.github.lengsukq.opalcast.R
 import io.github.lengsukq.opalcast.compat.AndroidApiCompat
@@ -53,6 +54,8 @@ class CastViewerActivity : Activity() {
         const val EXTRA_INITIAL_DISPLAY_MODE = "initial_display_mode"
         private const val REQ_MIC = 101
         private const val REQ_CAM = 102
+        @JvmStatic
+        fun canStartUsbReceiver(): Boolean = !io.github.lengsukq.opalcast.net.CastTargetGate.shared.hasActiveMedia()
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -64,6 +67,8 @@ class CastViewerActivity : Activity() {
     private var backInvokedCallback: Any? = null
 
     private var targetHost = ""
+    private var usbAdbFingerprint = ""
+    private var usbAdbSecret = ""
     private var targetPort = ReceiverPolicy.DEFAULT_CAST_PORT
     private var targetLabel = ""
     private var initialDisplayMode = OpalCastClient.DISPLAY_MODE_DEX
@@ -94,9 +99,43 @@ class CastViewerActivity : Activity() {
     private lateinit var surfaceView: SurfaceView
     private lateinit var imeBridgeView: CastImeBridgeView
     private lateinit var chrome: CastViewerChromeViews
+    private lateinit var performanceHud: TextView
+    private var performanceEnabled = false
+    private var hudSampleFrames = 0L
+    private var hudSampleTime = 0L
+    private val performanceTick = object : Runnable {
+        override fun run() {
+            if (!performanceEnabled || !connected || !hasWindowFocus()) return
+            val now = SystemClock.uptimeMillis()
+            val frames = client?.submittedVideoFrameCount() ?: 0L
+            if (hudSampleTime > 0 && now > hudSampleTime) {
+                val fps = ((frames - hudSampleFrames).coerceAtLeast(0L) * 1000 / (now - hudSampleTime)).toInt()
+                performanceHud.text = getString(R.string.workspace_decoded_fps, fps) + "\n${videoW}×${videoH}"
+            }
+            hudSampleFrames = frames
+            hudSampleTime = now
+            mainHandler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun refreshPerformanceHud() {
+        mainHandler.removeCallbacks(performanceTick)
+        if (!::performanceHud.isInitialized) return
+        val visible = performanceEnabled && connected && hasWindowFocus()
+        performanceHud.visibility = if (visible) View.VISIBLE else View.GONE
+        hudSampleTime = 0L
+        if (visible) {
+            performanceHud.text = "${videoW}×${videoH}"
+            performanceTick.run()
+        }
+    }
+
+    private fun toolbarOwnsFocus(): Boolean =
+        ::chrome.isInitialized && (chrome.expandedToolbar.hasFocus() || chrome.bitratePickerBar.hasFocus())
 
     private val autoCollapseRunnable = Runnable {
-        if (connected && toolbarExpanded) {
+        if (connected && toolbarExpanded && hasWindowFocus() && !toolbarOwnsFocus() &&
+            chrome.bitratePickerBar.visibility != View.VISIBLE && !chrome.expandedToolbar.isPressed) {
             setToolbarExpanded(false)
         }
     }
@@ -110,6 +149,14 @@ class CastViewerActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         targetHost = intent.getStringExtra(EXTRA_HOST).orEmpty().trim()
+        usbAdbFingerprint = intent.getStringExtra(io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.EXTRA_FINGERPRINT).orEmpty()
+        usbAdbSecret = intent.getStringExtra(io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.EXTRA_SECRET).orEmpty()
+        if (usbAdbFingerprint.isNotEmpty() && (targetHost != "127.0.0.1" ||
+                !io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.validSecret(usbAdbSecret) ||
+                !io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.validFingerprint(usbAdbFingerprint))) {
+            finish()
+            return
+        }
         targetPort = intent.getIntExtra(EXTRA_PORT, ReceiverPolicy.DEFAULT_CAST_PORT).coerceIn(1, 65535)
         targetLabel = intent.getStringExtra(EXTRA_LABEL).orEmpty().ifBlank { targetHost }
         initialDisplayMode = if (intent.getIntExtra(EXTRA_INITIAL_DISPLAY_MODE, OpalCastClient.DISPLAY_MODE_DEX) == OpalCastClient.DISPLAY_MODE_MIRROR) {
@@ -123,7 +170,7 @@ class CastViewerActivity : Activity() {
         }
         displayMode = initialDisplayMode
         peerName = targetLabel
-        ReceiverPrefs.recordRecentPeer(this, targetHost, targetPort, targetLabel)
+        if (usbAdbFingerprint.isEmpty()) ReceiverPrefs.recordRecentPeer(this, targetHost, targetPort, targetLabel)
 
         val dm = resources.displayMetrics
         val (rawW, rawH) = AndroidApiCompat.resolveWindowBoundsPx(this)
@@ -172,14 +219,20 @@ class CastViewerActivity : Activity() {
 
     override fun onPause() {
         releaseHeldKeysAndResetIme()
+        mainHandler.removeCallbacks(performanceTick)
+        mainHandler.removeCallbacks(autoCollapseRunnable)
+        if (::performanceHud.isInitialized) performanceHud.visibility = View.GONE
         super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        refreshPerformanceHud()
         if (hasFocus) {
             AndroidApiCompat.applyPeakRefreshAndImmersive(this)
+            if (::chrome.isInitialized && toolbarExpanded) scheduleAutoCollapse(5_000L)
         } else {
+            mainHandler.removeCallbacks(autoCollapseRunnable)
             releaseHeldKeysAndResetIme()
         }
     }
@@ -293,6 +346,7 @@ class CastViewerActivity : Activity() {
                 onToggleCamera = ::toggleRemoteCamera,
                 onFlipCamera = ::flipRemoteCamera,
                 onOpenAppPicker = {
+                    if (usbAdbFingerprint.isEmpty()) {
                     setToolbarExpanded(false)
                     client?.requestAppList()
                     RemoteAppPickerDialog(
@@ -302,18 +356,34 @@ class CastViewerActivity : Activity() {
                         peerLabel = peerName,
                         preloadedApps = remoteApps.takeIf { it.isNotEmpty() },
                     ).show()
+                    }
                 },
                 onRefreshKeyFrame = { client?.requestKeyFrame() },
+                onTogglePerformance = { performanceEnabled = !performanceEnabled; refreshPerformanceHud() },
                 onDisconnect = { finish() },
                 onExitFullscreen = {
                     remoteFullscreenTitle = ""
                     chrome.fullscreenExitChip.visibility = View.GONE
-                    client?.sendSystemAction(OpalCastClient.SYS_HOME)
+                    client?.sendSystemAction(OpalCastClient.SYS_HOME, OpalCastClient.SYS_HOME_EXIT_FULLSCREEN_ONLY)
                 },
                 onRetryConnect = ::startPeerSession,
             ),
         )
 
+        performanceHud = TextView(this).apply {
+            setTextColor(0xFFE8EDF5.toInt())
+            setTextSize(12f)
+            typeface = android.graphics.Typeface.MONOSPACE
+            background = OpalCastTheme.roundedDrawable(this@CastViewerActivity, 0xE6171E29.toInt(), 14, 0xFF52637C.toInt(), 1f)
+            setPadding(OpalCastTheme.dp(this@CastViewerActivity, 12), OpalCastTheme.dp(this@CastViewerActivity, 8),
+                OpalCastTheme.dp(this@CastViewerActivity, 12), OpalCastTheme.dp(this@CastViewerActivity, 8))
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        rootFrame.addView(performanceHud, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END
+        ).apply { rightMargin = OpalCastTheme.dp(this@CastViewerActivity, 12); bottomMargin = OpalCastTheme.dp(this@CastViewerActivity, 12) })
         setContentView(rootFrame)
         refreshToolbarStates(imeVis = false)
     }
@@ -322,17 +392,10 @@ class CastViewerActivity : Activity() {
         val parentW = rootFrame.width
         val parentH = rootFrame.height
         if (parentW <= 0 || parentH <= 0 || videoW <= 0 || videoH <= 0) return
-        val videoAspect = (videoW.toFloat() / videoH.toFloat()).coerceIn(0.35f, 3.0f)
-        val parentAspect = parentW.toFloat() / parentH.toFloat()
-        val targetW: Int
-        val targetH: Int
-        if (videoAspect > parentAspect) {
-            targetW = parentW
-            targetH = (parentW / videoAspect).roundToInt().coerceIn(2, parentH)
-        } else {
-            targetH = parentH
-            targetW = (parentH * videoAspect).roundToInt().coerceIn(2, parentW)
-        }
+        val size = io.github.lengsukq.opaldesk.input.DisplayGeometryCore.fitContainedSize(
+            parentW, parentH, videoW, videoH, 0.35f, 3.0f)
+        val targetW = size[0]
+        val targetH = size[1]
         val lp = surfaceView.layoutParams as? FrameLayout.LayoutParams ?: return
         if (lp.width != targetW || lp.height != targetH) {
             lp.width = targetW
@@ -345,6 +408,7 @@ class CastViewerActivity : Activity() {
         client?.stop()
         client = null
         connected = false
+        refreshPerformanceHud()
         displayMode = initialDisplayMode
         remoteBlackout = false
         chrome.overlayTitle.text = peerName
@@ -352,7 +416,8 @@ class CastViewerActivity : Activity() {
         chrome.overlayRetryBtn.visibility = View.GONE
         chrome.overlayCard.visibility = View.VISIBLE
 
-        val boundNet = if (ReceiverPrefs.isUsbTetherEnabled(this)) {
+        val usbForward = io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.isRoute(targetHost)
+        val boundNet = if (!usbForward && usbAdbFingerprint.isEmpty() && ReceiverPrefs.isUsbTetherEnabled(this)) {
             UsbTetherDiscovery.resolveBoundNetworkForHost(targetHost)
         } else {
             null
@@ -360,12 +425,15 @@ class CastViewerActivity : Activity() {
         val wifiLock = wifiLowLatencyLock ?: WifiLowLatencyLock(this, "OpalCast:ViewerRx").also {
             wifiLowLatencyLock = it
         }
-        if (boundNet == null) wifiLock.acquire() else wifiLock.release()
+        if (boundNet == null && !usbForward && usbAdbFingerprint.isEmpty()) wifiLock.acquire() else wifiLock.release()
 
         val peerClient = OpalCastClient(
             host = targetHost,
             port = targetPort,
-            savedAuthToken = ReceiverPrefs.getPeerAuthToken(this, targetHost),
+            savedAuthToken = if (usbAdbFingerprint.isEmpty()) ReceiverPrefs.getPeerAuthToken(this, targetHost) else "",
+            usbAdbFingerprint = usbAdbFingerprint,
+            usbAdbSecret = usbAdbSecret,
+            pinContext = applicationContext,
             clientId = ReceiverPrefs.getOrCreateClientId(this),
             reqWidth = reqWidth,
             reqHeight = reqHeight,
@@ -387,16 +455,19 @@ class CastViewerActivity : Activity() {
                 }
 
                 override fun onAuthenticated(peerName: String, authToken: String, permanent: Boolean, certFingerprint: String) {
-                    if (permanent && authToken.isNotBlank()) {
+                    if (usbAdbFingerprint.isNotEmpty()) {
+                        // Ephemeral USB loopback ports must never be saved as network peers.
+                    } else if (permanent && authToken.isNotBlank()) {
                         ReceiverPrefs.savePeerAuthToken(this@CastViewerActivity, targetHost, authToken)
                     } else if (!permanent) {
                         ReceiverPrefs.clearPeerAuthToken(this@CastViewerActivity, targetHost)
                     }
                     val resolvedName = peerName.ifBlank { targetLabel }
-                    ReceiverPrefs.recordRecentPeer(this@CastViewerActivity, targetHost, targetPort, resolvedName)
+                    if (usbAdbFingerprint.isEmpty()) ReceiverPrefs.recordRecentPeer(this@CastViewerActivity, targetHost, targetPort, resolvedName)
                     runOnUiThread {
                         this@CastViewerActivity.peerName = resolvedName
                         connected = true
+                        refreshPerformanceHud()
                         chrome.overlayTitle.text = resolvedName
                         chrome.overlaySubtitle.text = getString(R.string.viewer_connected_waiting_frame)
                         chrome.statusLabel.text = getString(R.string.viewer_status_connected_fmt, resolvedName)
@@ -477,10 +548,13 @@ class CastViewerActivity : Activity() {
 
                 override fun onRemoteFullscreenChanged(windowTitle: String) {
                     runOnUiThread {
+                        val entered = remoteFullscreenTitle.isEmpty() && windowTitle.isNotEmpty()
                         remoteFullscreenTitle = windowTitle
                         if (windowTitle.isNotEmpty()) {
-                            chrome.fullscreenExitChip.text = getString(R.string.viewer_exit_fullscreen_fmt, windowTitle)
+                            chrome.fullscreenExitChip.text = getString(R.string.viewer_exit_fullscreen)
+                            chrome.fullscreenExitChip.contentDescription = getString(R.string.viewer_exit_fullscreen_fmt, windowTitle)
                             chrome.fullscreenExitChip.visibility = View.VISIBLE
+                            if (entered && connected) setToolbarExpanded(true)
                         } else {
                             chrome.fullscreenExitChip.visibility = View.GONE
                         }
@@ -517,7 +591,15 @@ class CastViewerActivity : Activity() {
 
                 override fun onDisconnected(reason: String) {
                     runOnUiThread {
+                        if (usbAdbFingerprint.isNotEmpty()) {
+                            if (!isFinishing && !isDestroyed) {
+                                Toast.makeText(this@CastViewerActivity, R.string.viewer_disconnected_title, Toast.LENGTH_SHORT).show()
+                                finish()
+                            }
+                            return@runOnUiThread
+                        }
                         connected = false
+                        refreshPerformanceHud()
                         heldForwardedKeyCodes.clear()
                         if (::imeBridgeView.isInitialized) imeBridgeView.hideIme()
                         stopLocalMicCaptureOnly()
@@ -552,7 +634,11 @@ class CastViewerActivity : Activity() {
     private fun setToolbarExpanded(expanded: Boolean) {
         toolbarExpanded = expanded
         chrome.expandedToolbar.visibility = if (expanded) View.VISIBLE else View.GONE
-        if (!expanded) chrome.bitratePickerBar.visibility = View.GONE
+        if (!expanded) {
+            chrome.bitratePickerBar.visibility = View.GONE
+            chrome.resetSecondaryControls()
+            if (toolbarOwnsFocus()) surfaceView.requestFocus()
+        }
         chrome.collapsedHandle.visibility = if (expanded) View.GONE else View.VISIBLE
         mainHandler.removeCallbacks(autoCollapseRunnable)
         if (expanded && connected) scheduleAutoCollapse(5_000L)
@@ -596,6 +682,7 @@ class CastViewerActivity : Activity() {
     }
 
     private fun popOutMirrorToFloating() {
+        if (usbAdbFingerprint.isNotEmpty()) return
         if (!AndroidApiCompat.canDrawOverlays(this)) {
             Toast.makeText(this, getString(R.string.perm_overlay_required), Toast.LENGTH_LONG).show()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -733,6 +820,20 @@ class CastViewerActivity : Activity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (::chrome.isInitialized && (toolbarOwnsFocus() || chrome.collapsedHandle.hasFocus())) {
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE || event.keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && toolbarExpanded) setToolbarExpanded(false)
+                return true
+            }
+            if (event.keyCode in setOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_SPACE)) {
+                if (event.action == KeyEvent.ACTION_DOWN) mainHandler.removeCallbacks(autoCollapseRunnable)
+                if (event.keyCode == KeyEvent.KEYCODE_BUTTON_A) {
+                    if (event.action == KeyEvent.ACTION_UP) currentFocus?.performClick()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }
         val now = SystemClock.uptimeMillis()
         if (OpalCastClient.sharedSideBackDedup.shouldSuppressDuplicateBackKey(event.keyCode, event.action, now)) {
             return true
@@ -823,6 +924,7 @@ class CastViewerActivity : Activity() {
             backInvokedCallback = null
         }
         mainHandler.removeCallbacks(autoCollapseRunnable)
+        mainHandler.removeCallbacks(performanceTick)
         stopLocalMicCaptureOnly()
         stopLocalCameraCaptureOnly()
         client?.stop()

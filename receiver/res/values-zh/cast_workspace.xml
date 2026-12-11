@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cast_all_devices">所有设备</string>
+    <string name="cast_all_devices_hint">查看各台设备的传输任务和通知。</string>
+    <string name="cast_device_tools">此设备的工具</string>
+    <string name="cast_device_tools_hint">后台连接后即可管理文件，不需要开启投屏。</string>
+</resources>

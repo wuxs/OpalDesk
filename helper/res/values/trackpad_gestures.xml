@@ -1,0 +1,4 @@
+<resources>
+    <string name="trackpad_edge_scroll">Edge wheel</string>
+    <string name="trackpad_hold_drag">Hold to drag</string>
+</resources>

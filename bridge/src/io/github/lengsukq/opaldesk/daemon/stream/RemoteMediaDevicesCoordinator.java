@@ -45,6 +45,7 @@ final class RemoteMediaDevicesCoordinator {
     private final Map<Integer, OpalCastCompositorBridge.ActiveRemoteSession> sessions;
     private final IntSupplier desktopSessionIdSupplier;
     private final ExecutorService worker;
+    private final Runnable audioStateChanged;
 
     private final Object audioOpLock = new Object();
     private final Object audioLock = new Object();
@@ -70,7 +71,7 @@ final class RemoteMediaDevicesCoordinator {
             RemoteStreamServer server,
             Map<Integer, OpalCastCompositorBridge.ActiveRemoteSession> sessions,
             IntSupplier desktopSessionIdSupplier,
-            ExecutorService worker) {
+            ExecutorService worker, Runnable audioStateChanged) {
         this.services = services;
         this.config = config;
         this.compositor = compositor;
@@ -79,6 +80,7 @@ final class RemoteMediaDevicesCoordinator {
         this.sessions = sessions;
         this.desktopSessionIdSupplier = desktopSessionIdSupplier;
         this.worker = worker;
+        this.audioStateChanged = audioStateChanged;
     }
 
     void shutdown() {
@@ -106,12 +108,26 @@ final class RemoteMediaDevicesCoordinator {
         return false;
     }
 
-    boolean isAudioActive() {
-        AudioStreamCapturer cap = audioCapturer;
-        return cap != null && cap.isActive();
+    boolean isAudioActiveForSession(int sessionId) {
+        synchronized (audioLock) {
+            return audioOwnerSessionId == sessionId && audioCapturer != null && audioCapturer.isActive();
+        }
     }
 
     void reconcileAudioOwner() {
+        try {
+            reconcileAudioOwnerInternal();
+        } finally {
+            notifyAudioStateChanged();
+        }
+    }
+
+    private void notifyAudioStateChanged() {
+        try { worker.execute(audioStateChanged); }
+        catch (java.util.concurrent.RejectedExecutionException ignored) { /* shutting down */ }
+    }
+
+    private void reconcileAudioOwnerInternal() {
         synchronized (audioOpLock) {
             List<AudioRoutingPolicy.AudioSessionCandidate> candidates = new ArrayList<>();
             for (OpalCastCompositorBridge.ActiveRemoteSession session : sessions.values()) {
@@ -192,8 +208,10 @@ final class RemoteMediaDevicesCoordinator {
             @Override
             public void onAudioStateChanged(boolean active) {
                 int ownerAfter;
+                boolean current;
                 synchronized (audioLock) {
-                    if (!active && audioCapturer == holder[0]) {
+                    current = audioCapturer == holder[0];
+                    if (!active && current) {
                         audioCapturer = null;
                         audioOwnerSessionId = -1;
                         lastAudioConfig = null;
@@ -201,8 +219,9 @@ final class RemoteMediaDevicesCoordinator {
                     ownerAfter = audioOwnerSessionId;
                 }
                 System.out.println("OPALDESK_REMOTE_AUDIO_STATE active=" + active + " owner=" + ownerAfter);
+                if (current) notifyAudioStateChanged();
             }
-        });
+        }, config.getCastAudioBitrate());
         holder[0] = cap;
         synchronized (audioLock) {
             this.audioOwnerSessionId = ownerSessionId;
@@ -278,7 +297,7 @@ final class RemoteMediaDevicesCoordinator {
         });
     }
 
-    private List<Integer> collectDexAppUids() {
+    List<Integer> collectDexAppUids() {
         Map<String, CompositorEngine.WindowAppTarget> targets = new LinkedHashMap<>();
         for (CompositorEngine.WindowAppTarget t : compositor.getOpenWindowAppTargets()) {
             if (t != null && !t.pkg.isEmpty()) {

@@ -1,7 +1,7 @@
 /* ==========================================================================
    OpalDesk — Signature 3D Spatial Hardware & Wayland Compositor Stage
    - Precision Chamfered 3D Tablet (Xiaomi Pad 8 Pro) & Phone (Xiaomi 14 Pro)
-   - Real Captured OpalDesk Screen Textures (Auto-Synced Light / Dark!)
+   - Generated interactive workspace textures, light and dark
    - Exploded Z-Depth Wayland Multi-Window RenderNode Layers
    - Interactive VirtualDisplayPool Spatial Window Carousel (Live vs Snapshot)
    - Live Multi-Device Casting Desk with Optical Ribbon & Floating App Flight
@@ -11,10 +11,13 @@
 
 import { loadThree } from './experience/scene_data.js';
 import { createGuidePlayer, mountCanvasFallback } from './experience/guide_player.js';
+import { chapterWeights, damp } from './experience/motion.js';
+import { makeWorkspaceTexture, workspaceHit } from './experience/workspace_texture.js';
 import {
   buildStageEntities,
   makeDockTexture,
   makeStudioEnvTexture,
+  makeRoundedPlaneGeo,
 } from './experience/window_sim.js';
 
 const player = createGuidePlayer();
@@ -27,7 +30,7 @@ function smoothstep(a, b, x) { const t = clamp01((x - a) / (b - a)); return t * 
 
 function mountSignature3D(THREE) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', alpha: false });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, window.innerWidth < 960 ? 1.5 : 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
   if ('toneMapping' in renderer) {
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -70,6 +73,69 @@ function mountSignature3D(THREE) {
     waferGroup, waferRecords, pillarMat, archBeads,
   } = entities;
 
+  // The screen materials are directly updated by the texture-switch code;
+  // preserve their identity and clone just the shared bezel in the phone.
+  const sharedPhoneBezel = phoneRig.children.find(node => node.material && tabletRig.children.some(other => other.material === node.material));
+  if (sharedPhoneBezel) sharedPhoneBezel.material = sharedPhoneBezel.material.clone();
+  function fadeHardware(group, weight) {
+    group.children.forEach(node => {
+      if (!node.isMesh || !node.material || node === layerDock || node === workspaceScreen || node === workspaceBack) return;
+      const mat = node.material;
+      const original = node.userData.baseOpacity ?? (node.userData.baseOpacity = mat.opacity);
+      const originallyTransparent = node.userData.baseTransparent ?? (node.userData.baseTransparent = mat.transparent);
+      const originalDepth = node.userData.baseDepthWrite ?? (node.userData.baseDepthWrite = mat.depthWrite);
+      const transparent = originallyTransparent || weight < .995;
+      if (mat.transparent !== transparent) { mat.transparent = transparent; mat.needsUpdate = true; }
+      mat.opacity = original * weight;
+      mat.depthWrite = originalDepth && weight >= .995;
+    });
+  }
+  // Cross-fade a schematic workspace on the actual tablet mesh; do not
+  // represent it as a new device screenshot or rebuild geometry on selection.
+  const textures = new Map();
+  const workspaceScreen = new THREE.Mesh(
+    makeRoundedPlaneGeo(THREE, scrW, 2.72, .13),
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+  );
+  workspaceScreen.position.z = .115;
+  tabletRig.add(workspaceScreen);
+  const workspaceBack = new THREE.Mesh(workspaceScreen.geometry,
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+  workspaceBack.position.z = .113;
+  tabletRig.add(workspaceBack);
+  workspaceScreen.renderOrder = 4;
+  workspaceBack.renderOrder = 3;
+  let workspaceKey = '', workspaceMix = 1, workspaceAlpha = 0;
+  function updateWorkspaceScreen(dt, weight) {
+    const mode = state.workspaceMode;
+    const key = [mode, state.theme, state.lang, state.demoActive, state.demoPicker, state.demoRatio.toFixed(2)].join(':');
+    const target = mode === 'engine' ? 0 : weight;
+    workspaceAlpha = state.reducedMotion ? target : damp(workspaceAlpha, target, dt, 9);
+    if (mode !== 'engine' && key !== workspaceKey) {
+      if (!textures.has(key)) textures.set(key, makeWorkspaceTexture(THREE, mode, state.theme === 'pure-frost', state.lang, {
+        active: state.demoActive, picker: state.demoPicker, ratio: state.demoRatio
+      }));
+      workspaceBack.material.map = workspaceScreen.material.map;
+      workspaceBack.material.needsUpdate = true;
+      workspaceScreen.material.map = textures.get(key);
+      workspaceScreen.material.needsUpdate = true;
+      workspaceMix = state.reducedMotion || dividerDrag || !workspaceBack.material.map ? 1 : 0;
+      workspaceKey = key;
+      for (const [oldKey, tex] of textures) {
+        if (textures.size <= 12) break;
+        if (tex !== workspaceScreen.material.map && tex !== workspaceBack.material.map) {
+          tex.dispose(); textures.delete(oldKey);
+        }
+      }
+    }
+    workspaceMix = Math.min(1, workspaceMix + dt * 3.5);
+    const blend = workspaceMix * workspaceMix * (3 - 2 * workspaceMix);
+    workspaceScreen.visible = workspaceAlpha > .005 && Boolean(workspaceScreen.material.map);
+    workspaceBack.visible = workspaceAlpha > .005 && blend < .995 && Boolean(workspaceBack.material.map);
+    workspaceScreen.material.opacity = workspaceAlpha * blend;
+    workspaceBack.material.opacity = workspaceAlpha;
+  }
+
   callbacks.onThemeChange = (nextTheme) => {
     targetBlend = nextTheme === 'pure-frost' ? 1.0 : 0.0;
     const isLight = nextTheme === 'pure-frost';
@@ -83,6 +149,59 @@ function mountSignature3D(THREE) {
 
   const raycaster = new THREE.Raycaster();
   const ptrVec = new THREE.Vector2();
+  let dividerDrag = false, pressedHit = null, pressedPool = null;
+  function hitPool(e) {
+    if (state.activeScene !== 2) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    ptrVec.set((e.clientX-rect.left)/rect.width*2-1, -(e.clientY-rect.top)/rect.height*2+1);
+    raycaster.setFromCamera(ptrVec,camera);
+    const hit=raycaster.intersectObjects(poolCards.map(card=>card.plane),false)
+      .find(h=>h.object.material.opacity>.28 && poolCarousel.visible);
+    return hit?.object.userData.index ?? null;
+  }
+  function hitScreen(e) {
+    if (state.activeScene !== 1 || state.workspaceMode === 'engine' || workspaceAlpha < .65) return null;
+    const rect = renderer.domElement.getBoundingClientRect();
+    ptrVec.set((e.clientX-rect.left)/rect.width*2-1, -(e.clientY-rect.top)/rect.height*2+1);
+    raycaster.setFromCamera(ptrVec, camera);
+    return raycaster.intersectObject(workspaceScreen, false)[0] || null;
+  }
+  renderer.domElement.addEventListener('pointerdown', e => {
+    pressedPool = hitPool(e);
+    if (pressedPool !== null) {
+      e.preventDefault(); e.stopPropagation();
+      renderer.domElement.setPointerCapture(e.pointerId);
+      return;
+    }
+    const found=hitScreen(e);
+    const hit=found && workspaceHit(workspaceScreen.material.map?.image,found.uv.x,found.uv.y);
+    if (!hit) return;
+    e.preventDefault(); e.stopPropagation();
+    pressedHit=hit;
+    dividerDrag=hit.action==='divider';
+    renderer.domElement.setPointerCapture(e.pointerId);
+  });
+  renderer.domElement.addEventListener('pointermove',e=>{
+    const found=hitScreen(e);
+    if(dividerDrag && found){
+      state.demoRatio=Math.round(Math.max(.34,Math.min(.66,(found.uv.x*1440-244)/1164))*100)/100;
+      e.preventDefault();
+    }
+    const hit=found&&workspaceHit(workspaceScreen.material.map?.image,found.uv.x,found.uv.y);
+    renderer.domElement.style.cursor=dividerDrag||hit?.action==='divider'?'col-resize':hit||hitPool(e)!==null?'pointer':'grab';
+  });
+  renderer.domElement.addEventListener('pointerup',e=>{
+    if (pressedPool !== null && hitPool(e) === pressedPool) state.togglePool(pressedPool);
+    pressedPool = null;
+    if(pressedHit&&!dividerDrag){
+      const found=hitScreen(e);
+      const released=found&&workspaceHit(workspaceScreen.material.map?.image,found.uv.x,found.uv.y);
+      if(released?.action===pressedHit.action&&released.value===pressedHit.value) state.demoAction(released);
+    }
+    pressedHit=null;dividerDrag=false;
+  });
+  renderer.domElement.addEventListener('pointercancel',()=>{pressedHit=null;dividerDrag=false;pressedPool=null;});
+  container.dataset.renderer='webgl';
   let lastHitUuid = null;
 
   function updateHover() {
@@ -198,13 +317,20 @@ function mountSignature3D(THREE) {
   });
 
   const clock = new THREE.Clock();
-  let smoothMorph = 0;
+  let smoothMorph = state.morph;
   let smoothExplode = 0;
+  let pointerX = 0, pointerY = 0;
+  let floatBlend = 0, macBlend = 0;
 
   function animate() {
     requestAnimationFrame(animate);
     const dt = Math.min(clock.getDelta(), 0.05);
     const t = clock.elapsedTime;
+    if (document.hidden) return;
+    pointerX = state.reducedMotion ? 0 : damp(pointerX, state.pointerX, dt, 5);
+    pointerY = state.reducedMotion ? 0 : damp(pointerY, state.pointerY, dt, 5);
+    floatBlend = state.reducedMotion ? Number(state.topo === 'float') : damp(floatBlend, Number(state.topo === 'float'), dt, 8);
+    macBlend = state.reducedMotion ? Number(state.topo === 'mac') : damp(macBlend, Number(state.topo === 'mac'), dt, 8);
 
     themeBlend = lerp(themeBlend, targetBlend, Math.min(1, dt * 6));
     liveBg.copy(darkBg).lerp(lightBg, themeBlend);
@@ -215,7 +341,7 @@ function mountSignature3D(THREE) {
       state.orbitPitch = lerp(state.orbitPitch, 0, Math.min(1, dt * 2.2));
     }
 
-    smoothMorph = lerp(smoothMorph, state.morph, Math.min(1, dt * 6.0));
+    smoothMorph = state.reducedMotion ? state.morph : damp(smoothMorph, state.morph, dt, 8);
     state.explodePulse = Math.max(0, state.explodePulse - dt * 1.5);
     state.castPulse = Math.max(0, state.castPulse - dt * 1.1);
 
@@ -233,17 +359,14 @@ function mountSignature3D(THREE) {
     const s4 = Math.max(0.26, Math.min(0.98, b4.availW / 4.75, b4.availH / 4.35));
     const s5 = Math.max(0.26, Math.min(0.95, b5.availW / 6.65, b5.availH / 3.35));
 
-    const w0 = 1 - smoothstep(0.15, 0.85, smoothMorph);
-    const w1 = smoothstep(0.25, 0.95, smoothMorph) * (1 - smoothstep(1.25, 1.9, smoothMorph));
-    const w2 = smoothstep(1.3, 1.95, smoothMorph) * (1 - smoothstep(2.25, 2.9, smoothMorph));
-    const w3 = smoothstep(2.3, 2.95, smoothMorph) * (1 - smoothstep(3.25, 3.9, smoothMorph));
-    const w4 = smoothstep(3.3, 3.95, smoothMorph) * (1 - smoothstep(4.25, 4.9, smoothMorph));
-    const w5 = smoothstep(4.35, 4.95, smoothMorph);
+    const [w0, w1, w2, w3, w4, w5] = chapterWeights(smoothMorph, 6);
+    updateWorkspaceScreen(dt, w1);
 
     /* 1. Tablet Rig Choreography */
     const tabSum = w0 + w1 + w3 + w5;
-    const tabVis = clamp01(tabSum);
-    tabletRig.visible = tabVis > 0.02;
+    const tabVis = clamp01(tabSum - w3 * macBlend);
+    tabletRig.visible = tabVis > 0.005;
+    fadeHardware(tabletRig, tabVis);
     if (tabletRig.visible) {
       let desiredTex = state.theme === 'pure-frost' ? SHOTS.dexLight : SHOTS.dexDark;
       if (w3 > 0.45) desiredTex = state.topo === 'float' ? SHOTS.castFloat : SHOTS.castDesktop;
@@ -259,19 +382,18 @@ function mountSignature3D(THREE) {
       }
 
       const n0 = w0 / tabSum, n1 = w1 / tabSum, n3 = w3 / tabSum, n5 = w5 / tabSum;
-      const isFlt = state.topo === 'float';
-      const tx = n0 * (b0.cx - 0.82 * s0) + n1 * (b1.cx - 0.14 * s1) + n3 * (b3.cx + (isFlt ? 0.30 : 0.50) * s3) + n5 * (b5.cx - 0.82 * s5);
-      const ty = n0 * (b0.cy + 0.02 * s0) + n1 * b1.cy + n3 * (b3.cy + 0.16 * s3) + n5 * (b5.cy + 0.02 * s5) + Math.sin(t * 1.1) * 0.035;
-      const tz = n0 * -0.35 + n1 * -0.38 + n3 * (isFlt ? -0.55 : -0.42) + n5 * -0.35;
-      const ry = (n0 * 0.15) + (n1 * -0.30) + (n3 * -0.18) + (n5 * 0.15) + state.pointerX * 0.12 + state.orbitYaw;
-      const rx = (n0 * -0.05) + (n1 * 0.12) + (n3 * 0.05) + (n5 * -0.05) - state.pointerY * 0.07 + state.orbitPitch;
-      const sc = (n0 * 0.86 * s0 + n1 * 0.90 * s1 + n3 * (isFlt ? 0.84 : 0.86) * s3 + n5 * 0.86 * s5) * (0.65 + 0.35 * tabVis);
+      const tx = n0 * (b0.cx - 0.82 * s0) + n1 * (b1.cx - 0.14 * s1) + n3 * (b3.cx + (0.50 - .20 * floatBlend) * s3) + n5 * (b5.cx - 0.82 * s5);
+      const ty = n0 * (b0.cy + 0.02 * s0) + n1 * b1.cy + n3 * (b3.cy + 0.16 * s3) + n5 * (b5.cy + 0.02 * s5) + (state.reducedMotion ? 0 : Math.sin(t * .8) * .025);
+      const tz = n0 * -0.35 + n1 * -0.38 + n3 * (-0.42 - .13 * floatBlend) + n5 * -0.35 - (1 - tabVis) * .65;
+      const ry = (n0 * 0.12) + (n1 * -0.20) + (n3 * -0.16) + (n5 * 0.12) + pointerX * 0.085 + state.orbitYaw;
+      const rx = (n0 * -0.04) + (n1 * 0.06) + (n3 * 0.04) + (n5 * -0.04) - pointerY * 0.045 + state.orbitPitch;
+      const sc = (n0 * 0.92 * s0 + n1 * 0.97 * s1 + n3 * (0.86 - .02 * floatBlend) * s3 + n5 * 0.92 * s5) * (0.82 + 0.18 * tabVis);
 
       tabletRig.position.set(tx, ty, tz);
       tabletRig.rotation.set(rx, ry, 0);
       tabletRig.scale.setScalar(sc);
 
-      const targetExp = clamp01(w1 + (w0 > 0.5 && state.explodeToggle ? 0.95 : 0) + state.explodePulse * 0.25);
+      const targetExp = clamp01((state.workspaceMode === 'engine' ? w1 : 0) + (w0 > 0.5 && state.explodeToggle ? 0.95 : 0) + state.explodePulse * 0.12);
       smoothExplode = lerp(smoothExplode, targetExp, Math.min(1, dt * 6.5));
       const showExp = smoothExplode > 0.04;
       layerClock.grp.visible = showExp;
@@ -281,30 +403,31 @@ function mountSignature3D(THREE) {
 
       layerClock.grp.position.z = 0.09 + smoothExplode * 0.56;
       layerClock.grp.position.x = -scrW * 0.248 - smoothExplode * 0.10;
-      layerClock.screenMat.opacity = smoothExplode * 0.96;
-      layerClock.backMat.opacity = smoothExplode * 0.72;
-      layerClock.rimMat.opacity = smoothExplode * 0.78;
+      layerClock.screenMat.opacity = smoothExplode * 0.96 * tabVis;
+      layerClock.backMat.opacity = smoothExplode * 0.72 * tabVis;
+      layerClock.rimMat.opacity = smoothExplode * 0.78 * tabVis;
 
       layerCalc.grp.position.z = 0.09 + smoothExplode * 0.94;
       layerCalc.grp.position.x = scrW * 0.248 + smoothExplode * 0.08;
-      layerCalc.screenMat.opacity = smoothExplode * 0.96;
-      layerCalc.backMat.opacity = smoothExplode * 0.72;
-      layerCalc.rimMat.opacity = smoothExplode * 0.78;
+      layerCalc.screenMat.opacity = smoothExplode * 0.96 * tabVis;
+      layerCalc.backMat.opacity = smoothExplode * 0.72 * tabVis;
+      layerCalc.rimMat.opacity = smoothExplode * 0.78 * tabVis;
 
       layerCtrl.grp.position.z = 0.12 + smoothExplode * 1.36;
       layerCtrl.grp.position.x = scrW * 0.29 + smoothExplode * 0.12;
-      layerCtrl.screenMat.opacity = smoothExplode * 0.94;
-      layerCtrl.backMat.opacity = smoothExplode * 0.78;
-      layerCtrl.rimMat.opacity = smoothExplode * 0.68;
+      layerCtrl.screenMat.opacity = smoothExplode * 0.94 * tabVis;
+      layerCtrl.backMat.opacity = smoothExplode * 0.78 * tabVis;
+      layerCtrl.rimMat.opacity = smoothExplode * 0.68 * tabVis;
 
       layerDock.position.z = 0.14 + smoothExplode * 1.66;
-      dockMat.opacity = smoothExplode * 0.96;
+      dockMat.opacity = smoothExplode * 0.96 * tabVis;
     }
 
     /* 2. Phone Rig Choreography */
     const phSum = w0 + w3 + w5;
     const phVis = clamp01(phSum);
-    phoneRig.visible = phVis > 0.02;
+    phoneRig.visible = phVis > 0.005;
+    fadeHardware(phoneRig, phVis);
     if (phoneRig.visible) {
       const desiredPh = (w3 > 0.4 && state.topo === 'float') ? SHOTS.phoneCasting : SHOTS.phoneTrackpad;
       if (phScreenMat.map !== desiredPh) {
@@ -316,7 +439,7 @@ function mountSignature3D(THREE) {
       const py = p0 * (b0.cy - 0.04 * s0) + p3 * (b3.cy - 0.46 * s3) + p5 * (b5.cy - 0.04 * s5) + Math.cos(t * 1.25) * 0.035;
       const pz = p0 * 0.35 + p3 * 0.72 + p5 * 0.35;
       const prx = (p0 * -0.05) + (p3 * -0.40) + (p5 * -0.05) - state.pointerY * 0.07 + state.orbitPitch;
-      const pry = (p0 * -0.22) + (p3 * 0.24) + (p5 * -0.22) + state.pointerX * 0.14 + state.orbitYaw;
+      const pry = (p0 * -0.22) + (p3 * 0.24) + (p5 * -0.22) + pointerX * 0.09 + state.orbitYaw;
       const psc = (p0 * 0.76 * s0 + p3 * 0.74 * s3 + p5 * 0.76 * s5) * (0.65 + 0.35 * phVis);
 
       phoneRig.position.set(px, py, pz);
@@ -325,7 +448,7 @@ function mountSignature3D(THREE) {
     }
 
     /* 3. Floating App & External Mac Display */
-    const fltW = w3 * (state.topo === 'float' ? 1.0 : 0.0);
+    const fltW = w3 * floatBlend;
     floatAppCard.grp.visible = fltW > 0.03;
     if (floatAppCard.grp.visible) {
       floatAppCard.screenMat.opacity = fltW * 0.98;
@@ -340,7 +463,7 @@ function mountSignature3D(THREE) {
       floatAppCard.grp.rotation.set(0.05 - state.pointerY * 0.07, -0.20 + state.pointerX * 0.11 + state.orbitYaw, 0);
     }
 
-    const macW = w3 * (state.topo === 'mac' ? 1.0 : 0.0);
+    const macW = w3 * macBlend;
     macRig.visible = macW > 0.03;
     if (macRig.visible) {
       macFrameMat.opacity = macW * 0.95;
@@ -349,16 +472,15 @@ function mountSignature3D(THREE) {
       macRig.scale.setScalar(0.90 * s3);
       macRig.position.set(b3.cx + 0.44 * s3, b3.cy + 0.22 * s3 + Math.sin(t) * 0.035, -0.35);
       macRig.rotation.set(0.05 - state.pointerY * 0.06, -0.18 + state.pointerX * 0.11 + state.orbitYaw, 0);
-      if (state.topo === 'mac') tabletRig.visible = false;
     }
 
     /* 4. VirtualDisplayPool Carousel */
     poolCarousel.visible = w2 > 0.03;
     if (poolCarousel.visible) {
-      poolCarousel.position.set(b2.cx, b2.cy, 0.0);
-      poolCarousel.scale.setScalar(s2);
-      poolCarousel.rotation.y = 0.26 + state.pointerX * 0.12 + state.orbitYaw;
-      poolCarousel.rotation.x = -0.04 - state.pointerY * 0.06 + state.orbitPitch;
+      poolCarousel.position.set(b2.cx + (w1 - w3) * .45, b2.cy - (1-w2) * .18, -(1-w2) * .7);
+      poolCarousel.scale.setScalar(s2 * (.84 + .16 * w2));
+      poolCarousel.rotation.y = 0.20 + pointerX * 0.08 + state.orbitYaw;
+      poolCarousel.rotation.x = -0.04 - pointerY * 0.045 + state.orbitPitch;
 
       let liveRank = 0;
       let hibRank = 0;
@@ -401,8 +523,8 @@ function mountSignature3D(THREE) {
     /* 5. Architectural Glass Slabs */
     waferGroup.visible = w4 > 0.03;
     if (waferGroup.visible) {
-      waferGroup.position.set(b4.cx, b4.cy, 0.15);
-      waferGroup.scale.setScalar(s4);
+      waferGroup.position.set(b4.cx + (w3-w5)*.42, b4.cy - (1-w4)*.2, .15-(1-w4)*.7);
+      waferGroup.scale.setScalar(s4 * (.84 + .16*w4));
       waferGroup.rotation.set(
         0.04 - state.pointerY * 0.06 + state.orbitPitch,
         0.20 + state.pointerX * 0.13 + Math.sin(t * 0.35) * 0.035 + state.orbitYaw,

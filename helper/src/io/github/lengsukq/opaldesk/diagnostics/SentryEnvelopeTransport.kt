@@ -38,6 +38,8 @@ data class ManualReportPayload(
     val sentAtIso: String = DateTimeFormatter.ISO_INSTANT.format(Instant.now()),
     val kind: FeedbackKind = FeedbackKind.BUG,
     val includeLogs: Boolean = true,
+    val buildBatch: String = "",
+    val daemonBuild: String = "",
 )
 
 sealed class ManualUploadResult {
@@ -158,6 +160,8 @@ object SentryEnvelopeTransport {
             append("\"android_api\":").append(jsonString(payload.androidApiLevel.toString())).append(',')
             append("\"device_model\":").append(jsonString(payload.deviceModel)).append(',')
             append("\"daemon_connected\":").append(jsonString(payload.daemonConnected.toString()))
+            if (payload.buildBatch.isNotBlank()) append(",\"build_batch\":").append(jsonString(payload.buildBatch))
+            if (payload.daemonBuild.isNotBlank()) append(",\"daemon_build\":").append(jsonString(payload.daemonBuild))
             append("},")
             append("\"contexts\":{")
             append("\"device\":{")

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="automation_mcp_title">AI automation (preview)</string>
+    <string name="automation_mcp_summary">Local AI diagnostics and optional desktop control. Off by default; access ends when disabled or the session stops.</string>
+    <string name="automation_mcp_start_error">Could not start the local MCP service.</string>
+    <string name="automation_mcp_copy">Copy sensitive connection configuration</string>
+    <string name="automation_mcp_local_ready">Local MCP is running</string>
+    <string name="automation_mcp_address">Server address</string>
+    <string name="automation_mcp_token">Access token</string>
+    <string name="automation_mcp_adb_hint">To connect from a computer, run the ADB forwarding command on that computer first.</string>
+    <string name="automation_mcp_adb">ADB forwarding</string>
+    <string name="automation_mcp_client">Client configuration</string>
+    <string name="automation_mcp_json">JSON configuration</string>
+    <string name="automation_mcp_codex">Codex TOML</string>
+    <string name="automation_mcp_codex_hint">For Codex, set OPALDESK_MCP_TOKEN on the computer to the copied access token. Add the TOML section to your existing configuration.</string>
+    <string name="automation_mcp_copied">Copied</string>
+    <string name="automation_mcp_copy_action">Copy</string>
+    <string name="automation_mcp_copy_error">Could not copy. Try again.</string>
+    <string name="automation_mcp_rotate">Rotate access token</string>
+    <string name="automation_mcp_rotate_warning">Existing clients will lose access and must reconnect using the new token.</string>
+    <string name="automation_mcp_cancel">Cancel</string>
+    <string name="automation_mcp_confirm_rotate">Rotate token</string>
+    <string name="automation_mcp_window_grant">Allow window control</string>
+    <string name="automation_mcp_window_grant_hint">Launch apps, move, resize and close windows. Applies only to this service session.</string>
+    <string name="automation_mcp_capture_grant">Allow window screenshots</string>
+    <string name="automation_mcp_capture_grant_hint">Read live non-secure window content. Secure or unavailable displays are rejected.</string>
+    <string name="automation_mcp_input_grant">Allow window input</string>
+    <string name="automation_mcp_input_grant_hint">Send taps and navigation keys to the focused live window.</string>
+    <string name="automation_mcp_scope_read">Diagnostics</string>
+    <string name="automation_mcp_scope_window">Window control</string>
+    <string name="automation_mcp_scope_capture">Screenshots</string>
+    <string name="automation_mcp_scope_input">Input</string>
+</resources>

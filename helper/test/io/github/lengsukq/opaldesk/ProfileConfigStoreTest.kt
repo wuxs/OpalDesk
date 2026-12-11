@@ -1,6 +1,7 @@
 package io.github.lengsukq.opaldesk
 
 import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
+import io.github.lengsukq.opaldesk.input.RemoteTrackpadGesture
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.prefs.ProfileStoreState
@@ -17,6 +18,37 @@ import org.junit.Test
 class ProfileConfigStoreTest {
 
     @Test
+    fun windowMemoryAdjustmentFlagSurvivesSlotRoundTrip() {
+        val slots = ProfileConfigStore.defaultSlots().toMutableList()
+        slots[0] = slots[0].copy(appWindowBounds = mapOf(
+            "com.example.default" to SavedAppWindowBounds(0.1f, 0.1f, 0.5f, 0.8f, userAdjusted = false),
+            "com.example.map" to SavedAppWindowBounds(0.1f, 0.1f, 0.8f, 0.5f),
+        ))
+        val parsed = ProfileConfigStore.fromJson(ProfileConfigStore.toJson(
+            ProfileStoreState(activeSlotId = 0, slots = slots, workingConfig = slots[0])
+        ))!!.activeSavedSlot
+        assertFalse(parsed.appWindowBounds.getValue("com.example.default").userAdjusted)
+        assertTrue(parsed.appWindowBounds.getValue("com.example.map").userAdjusted)
+        assertTrue(parsed.formatAppBoundsForDaemon().contains("FLOATING,0"))
+    }
+
+    @Test
+    fun relativeAppScaleSurvivesSlotSerializationWithoutBecomingAbsoluteDpi() {
+        val scale = ProfileConfigStore.encodeAppScalePercent(125)
+        val slots = ProfileConfigStore.defaultSlots().toMutableList()
+        slots[0] = slots[0].copy(appCustomDpis = mapOf("com.example.app" to scale))
+        val parsed = ProfileConfigStore.fromJson(ProfileConfigStore.toJson(
+            ProfileStoreState(activeSlotId = 0, slots = slots, workingConfig = slots[0])
+        ))!!
+        val saved = parsed.activeSavedSlot
+        assertEquals(scale, saved.appCustomDpis["com.example.app"])
+        assertEquals(125, ProfileConfigStore.appScalePercent(scale, 240))
+        assertEquals(125, ProfileConfigStore.appScalePercent(scale, 400))
+        assertEquals("125%", ProfileConfigStore.appDisplayPreferenceLabel(scale))
+        assertTrue(saved.formatAppDpisForDaemon().contains("com.example.app=$scale"))
+    }
+
+    @Test
     fun fiveSlotsRoundTripJsonPreservingCustomDpiBoundsAndSavedLayout() {
         val base = ProfileConfigStore.defaultSlots().toMutableList()
         assertEquals(5, base.size)
@@ -27,7 +59,6 @@ class ProfileConfigStoreTest {
             globalCustomDpi = 220,
             windowDpiScalePct = 100,
             targetFps = 120,
-            externalUiScale = 1.25f,
             maxVdCount = 8,
             inputBackendMode = BridgeProtocol.InputBackend.UHID,
             keepLayoutOnExit = true,
@@ -36,6 +67,12 @@ class ProfileConfigStoreTest {
             customResolution = CustomResolutionSpec(2880, 1800, 120, "Mac 16:10"),
             externalNative1To1 = false,
             appCustomDpis = mapOf("com.tencent.mm" to 320, "tv.danmaku.bili" to 260),
+            appMouseModes = mapOf("com.kasm.shell" to 0, "com.example.remote" to 2),
+            remoteTrackpadGestureApps = setOf("com.example.remote"),
+            remoteTrackpadGestureShortcuts = mapOf(
+                "com.example.remote" to mapOf("LEFT" to "control+alt+left", "RECENTS" to "Super", "SCREENSHOT" to "None"),
+                "com.kasm.shell" to mapOf("RIGHT" to "ctrl+alt+right", "HOME" to "bad", "UNKNOWN" to "F1"),
+            ),
             appWindowBounds = mapOf(
                 "com.tencent.mm" to SavedAppWindowBounds(0.10f, 0.12f, 0.45f, 0.88f, BridgeProtocol.Presentation.FLOATING),
             ),
@@ -43,7 +80,6 @@ class ProfileConfigStoreTest {
                 SavedLayoutWindow(
                     pkg = "com.tencent.mm",
                     activityClass = "com.tencent.mm.ui.LauncherUI",
-                    profileCode = BridgeProtocol.Profile.PORTRAIT,
                     leftRatio = 0.05f,
                     topRatio = 0.10f,
                     rightRatio = 0.35f,
@@ -76,6 +112,21 @@ class ProfileConfigStoreTest {
         assertFalse(p2.externalNative1To1)
         assertEquals(320, p2.appCustomDpis["com.tencent.mm"])
         assertEquals(260, p2.appCustomDpis["tv.danmaku.bili"])
+        assertEquals(0, p2.mouseModeFor("com.kasm.shell"))
+        assertEquals(2, p2.mouseModeFor("com.example.remote"))
+        assertEquals(1, p2.mouseModeFor("com.tencent.mm"))
+        assertEquals(0, p2.mouseModeFor("com.tencent.mm", mouseTouchCompatibility = true))
+        assertEquals(2, parsed.slots[0].mouseModeFor("com.kasm.shell"))
+        assertTrue(p2.remoteTrackpadGesturesFor("com.example.remote"))
+        assertFalse(p2.remoteTrackpadGesturesFor("com.kasm.shell"))
+        assertFalse(parsed.slots[0].remoteTrackpadGesturesFor("com.example.remote"))
+        assertEquals("Ctrl+Alt+Left", p2.remoteTrackpadShortcutFor("com.example.remote", RemoteTrackpadGesture.LEFT).text)
+        assertEquals("Super", p2.remoteTrackpadShortcutFor("com.example.remote", RemoteTrackpadGesture.RECENTS).text)
+        assertTrue(p2.remoteTrackpadShortcutFor("com.example.remote", RemoteTrackpadGesture.SCREENSHOT).isDisabled)
+        assertEquals("Ctrl+Alt+Right", p2.remoteTrackpadShortcutFor("com.kasm.shell", RemoteTrackpadGesture.RIGHT).text)
+        assertEquals("Ctrl+Alt+D", p2.remoteTrackpadShortcutFor("com.kasm.shell", RemoteTrackpadGesture.HOME).text)
+        assertEquals(setOf("RIGHT"), p2.remoteTrackpadGestureShortcuts["com.kasm.shell"]?.keys)
+        assertEquals("Alt+Shift+Tab", parsed.slots[0].remoteTrackpadShortcutFor("com.example.remote", RemoteTrackpadGesture.LEFT).text)
         assertEquals(1, p2.appWindowBounds.size)
         assertEquals(1, p2.savedLayout.size)
         assertEquals("com.tencent.mm", p2.savedLayout[0].pkg)
@@ -278,7 +329,7 @@ class ProfileConfigStoreTest {
     }
 
     @Test
-    fun canonicalNativeMonitorTargetMatchesAcrossResolutionOverridesAndLegacyBindings() {
+    fun canonicalNativeMonitorTargetUsesExactBinding() {
         val stableTarget = ProfileConfigStore.resolveDisplayTarget(
             isExternalMonitor = true,
             remoteConnected = false,
@@ -290,47 +341,46 @@ class ProfileConfigStoreTest {
         )
         assertEquals("ext:dell u2723qe@3840x2160", stableTarget.key)
 
-        // Legacy binding created with logical dimensions still resolves to the bound slot
-        val legacyBoundSlot = ProfileConfigStore.defaultSlots().toMutableList()
-        legacyBoundSlot[4] = legacyBoundSlot[4].copy(boundTargets = listOf("ext:dell u2723qe@1920x1080"))
-        val legacyState = ProfileStoreState(slots = legacyBoundSlot)
-        assertEquals(4, ProfileConfigStore.resolveSlotIdForTarget(stableTarget, legacyState))
-
-        // Legacy v1 JSON (without version 2 fields) deserializes safely with autoCustomResolution disabled
-        val v1Json = "{\"version\":1,\"activeProfileId\":1,\"autoMatchTargetSlot\":true,\"profiles\":[{\"id\":1,\"name\":\"外接显示器\"}]}"
-        val parsedV1 = ProfileConfigStore.fromJson(v1Json)
-        assertNotNull(parsedV1)
-        assertFalse(parsedV1!!.migratedLegacyResolution)
-        assertFalse(parsedV1.slots[1].autoCustomResolutionEnabled)
-        assertEquals(null, parsedV1.slots[1].customResolution)
+        val slots = ProfileConfigStore.defaultSlots().toMutableList()
+        slots[4] = slots[4].copy(boundTargets = listOf(stableTarget.key))
+        assertEquals(4, ProfileConfigStore.resolveSlotIdForTarget(stableTarget, ProfileStoreState(slots = slots)))
+        slots[4] = slots[4].copy(boundTargets = listOf("ext:dell u2723qe@1920x1080"))
+        assertEquals(stableTarget.defaultSlotId, ProfileConfigStore.resolveSlotIdForTarget(stableTarget, ProfileStoreState(slots = slots)))
     }
 
     @Test
-    fun legacyResolutionMigrationPromotesOldPrefsIntoNonLocalSlotOnce() {
-        val base = ProfileStoreState(activeSlotId = 0, migratedLegacyResolution = false)
-        val migratedFromLocal = ProfileConfigStore.migrateLegacyResolutionState(
-            state = base,
-            autoCustomEnabled = true,
-            native1To1Enabled = false,
-            spec = CustomResolutionSpec(2560, 1440, 60, "2K 16:9"),
-            hasCustomizedSpec = true,
-        )
-        assertTrue(migratedFromLocal.migratedLegacyResolution)
-        // Local slot 0 must stay untouched; legacy settings migrate to slot 1
-        assertFalse(migratedFromLocal.slots[0].autoCustomResolutionEnabled)
-        assertTrue(migratedFromLocal.slots[1].autoCustomResolutionEnabled)
-        assertEquals(2560, migratedFromLocal.slots[1].customResolution?.width)
-        assertEquals(1440, migratedFromLocal.slots[1].customResolution?.height)
+    fun parseManualDpiInputAcceptsValidRangeAndRejectsInvalidValues() {
+        assertEquals(120, ProfileConfigStore.parseManualDpiInput("120"))
+        assertEquals(275, ProfileConfigStore.parseManualDpiInput(" 275 "))
+        assertEquals(560, ProfileConfigStore.parseManualDpiInput("560"))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput("119"))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput("561"))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput(""))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput("abc"))
+        assertEquals(null, ProfileConfigStore.parseManualDpiInput(null))
+    }
 
-        // Subsequent migration call is a no-op once migratedLegacyResolution == true
-        val secondPass = ProfileConfigStore.migrateLegacyResolutionState(
-            state = migratedFromLocal,
-            autoCustomEnabled = false,
-            native1To1Enabled = true,
-            spec = CustomResolutionSpec(3840, 2160, 60),
-            hasCustomizedSpec = true,
-        )
-        assertFalse(secondPass.slots[1].externalNative1To1)
-        assertEquals(2560, secondPass.slots[1].customResolution?.width)
+    @Test
+    fun sanitizeManualDpiInputFiltersNonDigitsAndCapsLength() {
+        assertEquals("275", ProfileConfigStore.sanitizeManualDpiInput(" 275px "))
+        assertEquals("1234", ProfileConfigStore.sanitizeManualDpiInput("12345"))
+        assertEquals("", ProfileConfigStore.sanitizeManualDpiInput(""))
+        assertEquals("", ProfileConfigStore.sanitizeManualDpiInput("abc"))
+        assertEquals("", ProfileConfigStore.sanitizeManualDpiInput(null))
+        assertEquals("185", ProfileConfigStore.sanitizeManualDpiInput("185"))
+    }
+
+    @Test
+    fun resolvePerAppEditorDpiSubmissionValidatesCustomAndFollowGlobalModes() {
+        assertEquals(0, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = false, manualDpiText = ""))
+        assertEquals(0, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = false, manualDpiText = "99"))
+        assertEquals(0, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = false, manualDpiText = "275"))
+        assertEquals(120, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "120"))
+        assertEquals(275, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "275"))
+        assertEquals(560, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "560"))
+        assertEquals(null, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = ""))
+        assertEquals(null, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "119"))
+        assertEquals(null, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "561"))
+        assertEquals(null, ProfileConfigStore.resolvePerAppEditorDpiSubmission(custom = true, manualDpiText = "abc"))
     }
 }

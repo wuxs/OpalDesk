@@ -43,6 +43,7 @@ public final class TaskApiAdapter {
         this.atm = iActivityTaskManager;
     }
 
+
     public static ActivityOptions makeFullscreenLaunchOptions(int displayId) {
         ActivityOptions opts = ActivityOptions.makeBasic();
         opts.setLaunchDisplayId(displayId);
@@ -67,6 +68,29 @@ public final class TaskApiAdapter {
 
     public List<?> getTasks() {
         return invokeTaskQuery("getTasks", DEFAULT_MAX_TASKS, 0);
+    }
+
+    /** One bounded task query per debounced stack event, not a per-frame poll. */
+    public void dispatchAppOrientations(java.util.Map<Integer, Integer> requests,
+            io.github.lengsukq.opaldesk.daemon.compositor.CompositorEngine compositor) {
+        List<?> tasks = getTasks();
+        if (tasks == null) return;
+        for (Object t : tasks) {
+            int displayId = readIntField(t, "displayId", -1);
+            int taskId = extractTaskId(t);
+            if (displayId <= 0 || taskId <= 0 || !readBooleanField(t, "isVisible", true)) continue;
+            Object top = readObjField(t, "topActivity");
+            if (!(top instanceof ComponentName)) continue;
+            String key = ((ComponentName) top).flattenToShortString();
+            Integer requested = requests.get(taskId);
+            Object info = readObjField(t, "topActivityInfo");
+            if (requested != null) {
+                compositor.onAppOrientationRequested(taskId, displayId, key, requested, true);
+            } else if (info instanceof android.content.pm.ActivityInfo) {
+                compositor.onAppOrientationRequested(taskId, displayId, key,
+                        ((android.content.pm.ActivityInfo) info).screenOrientation, false);
+            }
+        }
     }
 
     public List<?> getRecentTasks() {
@@ -100,16 +124,91 @@ public final class TaskApiAdapter {
         public final int taskId;
         public final int displayId;
         public final String cleanLaunchReason;
+        public final boolean excludedFromRecents;
 
         public TaskCandidate(int taskId, int displayId, String cleanLaunchReason) {
+            this(taskId, displayId, cleanLaunchReason, false);
+        }
+
+        public TaskCandidate(
+                int taskId, int displayId, String cleanLaunchReason, boolean excludedFromRecents) {
             this.taskId = taskId;
             this.displayId = displayId;
             this.cleanLaunchReason = cleanLaunchReason;
+            this.excludedFromRecents = excludedFromRecents;
         }
 
         public boolean needsCleanLaunch() {
             return cleanLaunchReason != null && !cleanLaunchReason.isEmpty();
         }
+    }
+
+    public static boolean isTaskExcludedFromRecents(Object taskInfo) {
+        if (taskInfo == null) return false;
+        Object bi = readObjField(taskInfo, "baseIntent");
+        if (bi instanceof Intent) {
+            return (((Intent) bi).getFlags() & Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS) != 0;
+        }
+        return false;
+    }
+
+    public static String extractTaskDataUri(Object taskInfo) {
+        if (taskInfo == null) return "";
+        Object bi = readObjField(taskInfo, "baseIntent");
+        if (bi instanceof Intent) {
+            String ds = ((Intent) bi).getDataString();
+            return ds != null ? ds.trim() : "";
+        }
+        return "";
+    }
+
+    /**
+     * Finds a running or recent task matching {@code (pkg, userId)} and, when {@code expectedDataUri}
+     * is non-empty, requiring an exact {@code baseIntent.dataString} match so multi-document apps
+     * (e.g. web-app shortcuts) never collide across sibling tasks of the same package.
+     */
+    public TaskCandidate findTaskCandidateForTarget(String pkg, int userId, String expectedDataUri) {
+        String cleanUri = (expectedDataUri != null) ? expectedDataUri.trim() : "";
+        if (cleanUri.isEmpty()) {
+            return findTaskCandidateForPackage(pkg, userId);
+        }
+        if (pkg == null || pkg.isEmpty()) return null;
+        int safeUserId = Math.max(0, userId);
+        List<?> running = getTasks();
+        if (running != null) {
+            for (Object t : running) {
+                if (pkg.equals(extractTaskPkg(t))
+                        && extractTaskUserId(t) == safeUserId
+                        && cleanUri.equals(extractTaskDataUri(t))) {
+                    int tid = extractTaskId(t);
+                    if (tid > 0) {
+                        return new TaskCandidate(
+                                tid,
+                                readIntField(t, "displayId", 0),
+                                TaskLaunchPolicy.describeCleanLaunchReason(t),
+                                isTaskExcludedFromRecents(t));
+                    }
+                }
+            }
+        }
+        List<?> recents = getRecentTasks(safeUserId);
+        if (recents != null) {
+            for (Object t : recents) {
+                if (pkg.equals(extractTaskPkg(t))
+                        && extractTaskUserId(t) == safeUserId
+                        && cleanUri.equals(extractTaskDataUri(t))) {
+                    int tid = extractTaskId(t);
+                    if (tid > 0) {
+                        return new TaskCandidate(
+                                tid,
+                                readIntField(t, "displayId", 0),
+                                TaskLaunchPolicy.describeCleanLaunchReason(t),
+                                isTaskExcludedFromRecents(t));
+                    }
+                }
+            }
+        }
+        return null;
     }
 
     public int findRunningOrRecentTaskForPackage(String pkg) {
@@ -137,7 +236,8 @@ public final class TaskApiAdapter {
                         return new TaskCandidate(
                                 tid,
                                 readIntField(t, "displayId", 0),
-                                TaskLaunchPolicy.describeCleanLaunchReason(t));
+                                TaskLaunchPolicy.describeCleanLaunchReason(t),
+                                isTaskExcludedFromRecents(t));
                     }
                 }
             }
@@ -151,7 +251,8 @@ public final class TaskApiAdapter {
                         return new TaskCandidate(
                                 tid,
                                 readIntField(t, "displayId", 0),
-                                TaskLaunchPolicy.describeCleanLaunchReason(t));
+                                TaskLaunchPolicy.describeCleanLaunchReason(t),
+                                isTaskExcludedFromRecents(t));
                     }
                 }
             }
@@ -169,10 +270,50 @@ public final class TaskApiAdapter {
                 return new TaskCandidate(
                         taskId,
                         readIntField(t, "displayId", -1),
-                        TaskLaunchPolicy.describeCleanLaunchReason(t));
+                        TaskLaunchPolicy.describeCleanLaunchReason(t),
+                        isTaskExcludedFromRecents(t));
             }
         }
         return null;
+    }
+
+    /** Strict lookup: no fallback to another package or user on this display. */
+    public boolean matchesTaskIdentity(int taskId, String pkg, int userId) {
+        if (taskId <= 0 || pkg == null) return false;
+        List<?> running = getTasks();
+        if (running == null) return false;
+        for (Object t : running) {
+            if (t != null && extractTaskId(t) == taskId && pkg.equals(extractTaskPkg(t))
+                    && extractTaskUserId(t) == userId) return true;
+        }
+        return false;
+    }
+
+    public int findExactVisibleTaskOnDisplay(int displayId, String pkg, int userId, int ownedTaskId) {
+        if (displayId <= 0 || pkg == null) return -1;
+        List<?> running = getTasks();
+        if (running == null) return -1;
+        for (Object t : running) {
+            if (t == null || readIntField(t, "displayId", -1) != displayId || !isTaskVisibleAndActive(t)
+                    || !pkg.equals(extractTaskPkg(t)) || extractTaskUserId(t) != userId) continue;
+            int id = extractTaskId(t);
+            if (id > 0 && (ownedTaskId <= 0 || id == ownedTaskId)) return id;
+        }
+        return -1;
+    }
+
+    public int findExactTaskOnDisplay(int displayId, String pkg, int userId) {
+        if (displayId <= 0 || pkg == null) return -1;
+        List<?> running = getTasks();
+        if (running == null) return -1;
+        for (Object t : running) {
+            if (t != null && readIntField(t, "displayId", -1) == displayId &&
+                    pkg.equals(extractTaskPkg(t)) && extractTaskUserId(t) == userId) {
+                int id = extractTaskId(t);
+                if (id > 0) return id;
+            }
+        }
+        return -1;
     }
 
     public int findTopTaskIdOnDisplay(int displayId, String expectedPkg) {
@@ -522,7 +663,9 @@ public final class TaskApiAdapter {
                     else if (pt.length == 3) res = m.invoke(atm, maxNum, false, true);
                     else if (pt.length == 4) res = m.invoke(atm, maxNum, false, true, -1);
                 } else if ("getRecentTasks".equals(name) && pt.length == 3) {
-                    res = m.invoke(atm, maxNum, 0, Math.max(0, userId));
+                    // Pass RECENT_WITH_EXCLUDED (0x1) so the daemon continues tracking tasks
+                    // launched with FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS while host Recents hides them.
+                    res = m.invoke(atm, maxNum, 1, Math.max(0, userId));
                 }
                 if (res instanceof List<?>) return (List<?>) res;
                 if (res != null) {

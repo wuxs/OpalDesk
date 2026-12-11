@@ -8,6 +8,8 @@ package io.github.lengsukq.opaldesk.daemon.input;
 public final class MouseRoutingPolicy {
     /** Matches {@code android.view.InputDevice.SOURCE_MOUSE} (0x00002002). */
     public static final int SOURCE_MOUSE = 0x00002002;
+    /** Matches android.view.InputDevice.SOURCE_MOUSE_RELATIVE. */
+    public static final int SOURCE_MOUSE_RELATIVE = 0x00020004;
     /** Matches {@code android.view.InputDevice.SOURCE_KEYBOARD} (0x00000101). */
     public static final int SOURCE_KEYBOARD = 0x00000101;
     /** Matches {@code android.view.InputDevice.SOURCE_TOUCHSCREEN} (0x00001002). */
@@ -41,15 +43,7 @@ public final class MouseRoutingPolicy {
 
     private MouseRoutingPolicy() {}
 
-    /**
-     * Returns {@code true} only for generic motion actions that are valid to inject into
-     * {@code IInputManager.injectInputEvent} ({@code HOVER_ENTER}, {@code HOVER_MOVE},
-     * {@code HOVER_EXIT}, {@code SCROLL}).
-     *
-     * <p>Explicitly rejects {@code ACTION_BUTTON_PRESS (11)} and {@code ACTION_BUTTON_RELEASE (12)},
-     * which Android's {@code InputDispatcher} synthesizes internally from {@code ACTION_DOWN}/{@code UP};
-     * injecting them directly corrupts button state tracking and causes first-click drops.
-     */
+    /** 触摸兼容模式仅转发 hover/scroll；原生鼠标模式必须保留真实按钮事件。 */
     public static boolean isInjectableGenericMotionAction(int actionMasked) {
         return actionMasked == ACTION_HOVER_MOVE
                 || actionMasked == ACTION_HOVER_ENTER
@@ -103,6 +97,23 @@ public final class MouseRoutingPolicy {
             return activePrimaryClick && (rawButtonState == 0 || rawButtonState == BUTTON_PRIMARY);
         }
         return activePrimaryClick && (actionMasked == ACTION_UP || actionMasked == ACTION_CANCEL);
+    }
+
+    /** Choose the gesture's source on DOWN only; a settings change must not split a contact. */
+    public static boolean useTouchCompatibility(int action, boolean isMouse, int buttons,
+            boolean activeTouch, boolean compatibilityEnabled, boolean uhid) {
+        if (!isMouse) return false;
+        if (action == ACTION_DOWN) {
+            return (compatibilityEnabled || uhid)
+                    && shouldMapPrimaryMouseClickToTouch(action, true, buttons, false);
+        }
+        return activeTouch && (action == ACTION_MOVE || action == ACTION_UP || action == ACTION_CANCEL);
+    }
+
+    /** A single native contact owns exactly one primary/secondary/middle edge pair. */
+    public static int nativeContactButton(int buttons) {
+        int valid = buttons & (BUTTON_PRIMARY | BUTTON_SECONDARY | BUTTON_TERTIARY);
+        return Integer.bitCount(valid) == 1 ? valid : 0;
     }
 
     /**
@@ -210,11 +221,20 @@ public final class MouseRoutingPolicy {
     }
 
     public static boolean isPhysicalMouse(String name, int sources, boolean isVirtual, boolean isExternal) {
-        if (isVirtual || !isExternal) return false;
+        if (isVirtual) return false;
         if (name != null && name.startsWith("OpalDesk Virtual")) return false;
         if (isAuxiliaryKeyboardMediaSubDevice(name)) return false;
         if (isStylusCompanionMouseDevice(name)) return false;
-        return (sources & SOURCE_MOUSE) == SOURCE_MOUSE;
+        boolean touchpad = (sources & SOURCE_TOUCHPAD) == SOURCE_TOUCHPAD;
+        if (!isExternal) {
+            // Pogo-pin and built-in trackpads may report isExternal=false. Keep
+            // actual host touchscreens out of physical pointer reassociation.
+            return touchpad && (sources & SOURCE_MOUSE) == SOURCE_MOUSE
+                    && (sources & SOURCE_TOUCHSCREEN) != SOURCE_TOUCHSCREEN;
+        }
+        return (sources & SOURCE_MOUSE) == SOURCE_MOUSE
+                || (sources & SOURCE_MOUSE_RELATIVE) == SOURCE_MOUSE_RELATIVE
+                || touchpad;
     }
 
     /**

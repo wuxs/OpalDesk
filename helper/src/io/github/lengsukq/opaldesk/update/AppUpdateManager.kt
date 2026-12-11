@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * In-app updater backed by GitHub Releases API:
- * - Silent startup check (throttled every 6 hours, honors user preference & ignored tag)
+ * - Silent check once per process launch; automatic reminders honor a seven-day snooze
  * - Manual check from Settings or header badge
  * - HTTPS allowlist-verified streaming APK download with live progress & cancel support
  * - Fail-closed SHA-256 integrity verification (when GitHub release digest is present) +
@@ -33,7 +33,6 @@ object AppUpdateManager {
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 18_000
     private const val MAX_REDIRECTS = 5
-    private const val SILENT_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
     private const val MIN_VALID_APK_BYTES = 512L * 1024L
 
     sealed class UpdateState {
@@ -58,12 +57,13 @@ object AppUpdateManager {
 
     private val _stateFlow = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val stateFlow: StateFlow<UpdateState> = _stateFlow.asStateFlow()
+    private val _startupReminder = MutableStateFlow<String?>(null)
+    val startupReminder: StateFlow<String?> = _startupReminder.asStateFlow()
 
     private val checkInFlight = AtomicBoolean(false)
     private val downloadInFlight = AtomicBoolean(false)
     private val downloadCancelFlag = AtomicBoolean(false)
-    @Volatile
-    private var startupCheckScheduled = false
+    private val startupCheckScheduled = AtomicBoolean(false)
 
     fun getCurrentVersionName(ctx: Context): String {
         return try {
@@ -81,26 +81,21 @@ object AppUpdateManager {
     }
 
     /**
-     * Runs at most once per process launch when auto-check is enabled and the throttle window has elapsed.
+     * Runs at most once per process launch when auto-check is enabled.
      * Never surfaces network errors to the user on silent startup checks.
      */
     fun maybeSilentCheckOnStartup(ctx: Context) {
         val appCtx = ctx.applicationContext
-        if (startupCheckScheduled) return
         if (!AppPrefs.isAutoCheckUpdateEnabled(appCtx)) return
-        val now = System.currentTimeMillis()
-        val last = AppPrefs.getLastUpdateCheckMs(appCtx)
-        if (now - last < SILENT_CHECK_INTERVAL_MS && _stateFlow.value !is UpdateState.UpdateAvailable) {
-            return
-        }
-        startupCheckScheduled = true
-        checkForUpdates(appCtx, userInitiated = false)
+        if (!startupCheckScheduled.compareAndSet(false, true)) return
+        checkForUpdates(appCtx, userInitiated = false, startup = true)
     }
 
     fun checkForUpdates(
         ctx: Context,
         userInitiated: Boolean,
         bypassIgnoredTag: Boolean = false,
+        startup: Boolean = false,
     ) {
         val appCtx = ctx.applicationContext
         if (downloadInFlight.get()) return
@@ -128,11 +123,6 @@ object AppUpdateManager {
                 }
 
                 if (AppUpdateLogic.isNewerVersion(currentVersion, latest.versionName)) {
-                    val ignoredTag = AppPrefs.getIgnoredUpdateTag(appCtx)
-                    if (!userInitiated && !bypassIgnoredTag && ignoredTag.equals(latest.tagName, ignoreCase = true)) {
-                        _stateFlow.value = UpdateState.Idle
-                        return@Thread
-                    }
                     // Reuse an already downloaded & verified APK if present in cache
                     val cachedFile = resolveCachedApkFile(appCtx, latest)
                     if (cachedFile != null && verifyApkFile(appCtx, cachedFile, latest) == null) {
@@ -140,7 +130,12 @@ object AppUpdateManager {
                     } else {
                         _stateFlow.value = UpdateState.UpdateAvailable(latest)
                     }
+                    if (startup && AppPrefs.isAutoCheckUpdateEnabled(appCtx) &&
+                        !AppUpdateLogic.isReminderSnoozed(now, AppPrefs.getUpdateReminderUntilMs(appCtx))) {
+                        _startupReminder.value = latest.tagName
+                    }
                 } else {
+                    _startupReminder.value = null
                     _stateFlow.value = UpdateState.UpToDate(currentVersion, now)
                 }
             } catch (t: Throwable) {
@@ -262,9 +257,13 @@ object AppUpdateManager {
         downloadCancelFlag.set(true)
     }
 
-    fun ignoreRelease(ctx: Context, tagName: String) {
-        AppPrefs.setIgnoredUpdateTag(ctx.applicationContext, tagName)
-        _stateFlow.value = UpdateState.Idle
+    fun consumeStartupReminder(tagName: String): Boolean =
+        _startupReminder.compareAndSet(tagName, null)
+
+    fun snoozeReminder(ctx: Context) {
+        AppPrefs.setUpdateReminderUntilMs(ctx.applicationContext,
+            AppUpdateLogic.reminderSnoozeUntil(System.currentTimeMillis()))
+        _startupReminder.value = null
     }
 
     /**

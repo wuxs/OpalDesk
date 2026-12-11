@@ -33,6 +33,7 @@ internal object DockWidgetOptionsStore {
         DockWidgetType.TIME_STATUS_COMBO -> if (isZh) listOf("CPU 负载","电池温度") else listOf("CPU load","Battery temp")
         DockWidgetType.BATTERY_CHARGE -> if (isZh) listOf("电池温度","充放电状态") else listOf("Temperature","Charge state")
         DockWidgetType.MINI_MEDIA -> if (isZh) listOf("三键控制","双键控制") else listOf("3 controls","2 controls")
+        DockWidgetType.TALLY -> if (isZh) listOf("每次 1 个", "每次 5 个") else listOf("Step: 1", "Step: 5")
         DockWidgetType.TIME_WEATHER -> listOf("°C","°F")
         DockWidgetType.NET_FPS -> if (isZh) listOf("刷新率","网络状态") else listOf("Refresh rate","Network")
     }

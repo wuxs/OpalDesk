@@ -57,8 +57,15 @@ public final class InputBindingEngine {
 
     private volatile List<InputBindingRule> rules;
     private volatile boolean captureMode = false;
-    private final Set<Integer> activeInterceptedKeys = ConcurrentHashMap.newKeySet();
-    private final Set<Integer> activeInterceptedMouseButtons = ConcurrentHashMap.newKeySet();
+    public static final class HeldState {
+        private final Set<Integer> activeInterceptedKeys = ConcurrentHashMap.newKeySet();
+        private final Set<Integer> activeInterceptedMouseButtons = ConcurrentHashMap.newKeySet();
+        public void clear() {
+            activeInterceptedKeys.clear();
+            activeInterceptedMouseButtons.clear();
+        }
+    }
+    private final HeldState defaultHeldState = new HeldState();
     private final AtomicReference<String> lastCapturedEventJson = new AtomicReference<>(null);
 
     public InputBindingEngine() {
@@ -131,8 +138,7 @@ public final class InputBindingEngine {
     }
 
     public void clearActiveHeldState() {
-        activeInterceptedKeys.clear();
-        activeInterceptedMouseButtons.clear();
+        defaultHeldState.clear();
     }
 
     public static int normalizeAndroidMetaState(int androidMeta) {
@@ -149,6 +155,11 @@ public final class InputBindingEngine {
     }
 
     public MatchResult onKeyEvent(int action, int keyCode, int androidMeta, int repeatCount) {
+        return onKeyEvent(defaultHeldState, action, keyCode, androidMeta, repeatCount);
+    }
+
+    public MatchResult onKeyEvent(HeldState state, int action, int keyCode, int androidMeta, int repeatCount) {
+        Set<Integer> activeInterceptedKeys = state.activeInterceptedKeys;
         if (keyCode <= 0) return MatchResult.NOT_CONSUMED;
         int normMeta = normalizeAndroidMetaState(androidMeta);
 
@@ -196,6 +207,11 @@ public final class InputBindingEngine {
     }
 
     public MatchResult onMouseButtonEvent(boolean isDown, int buttonMask, int androidMeta) {
+        return onMouseButtonEvent(defaultHeldState, isDown, buttonMask, androidMeta);
+    }
+
+    public MatchResult onMouseButtonEvent(HeldState state, boolean isDown, int buttonMask, int androidMeta) {
+        Set<Integer> activeInterceptedMouseButtons = state.activeInterceptedMouseButtons;
         if (buttonMask <= 0) return MatchResult.NOT_CONSUMED;
         int normMeta = normalizeAndroidMetaState(androidMeta);
 

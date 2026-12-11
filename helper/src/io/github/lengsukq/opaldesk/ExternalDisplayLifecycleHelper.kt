@@ -163,7 +163,10 @@ internal fun buildAndPublishDirectSession(
         runCatching { curDisplay.getRealSize(realPt) }
     }
     val (primaryW, primaryH) = WirelessDisplayHelper.queryPrimaryDisplaySizePx(displayManager)
-    val (widthPx, heightPx) = ExternalDisplayPolicy.resolveEffectiveDisplaySize(
+    val remote = BridgeClient.remoteStatusFlow.value
+    val negotiatedMoonlight = remote.moonlightActive && remote.desktopDisplayId == currentDisplayId &&
+        remote.width > 0 && remote.height > 0
+    val (widthPx, heightPx) = if (negotiatedMoonlight) remote.width to remote.height else ExternalDisplayPolicy.resolveEffectiveDisplaySize(
         modeW = curMode?.physicalWidth ?: ctx.resources.displayMetrics.widthPixels,
         modeH = curMode?.physicalHeight ?: ctx.resources.displayMetrics.heightPixels,
         realW = realPt.x,
@@ -171,7 +174,8 @@ internal fun buildAndPublishDirectSession(
         primaryW = primaryW,
         primaryH = primaryH,
     )
-    val hz = (curMode?.refreshRate ?: 60f).roundToInt().coerceAtLeast(24)
+    val hz = if (negotiatedMoonlight && remote.fpsX100 > 0) (remote.fpsX100 / 100f).roundToInt()
+        else (curMode?.refreshRate ?: 60f).roundToInt().coerceAtLeast(24)
     val dispName = curDisplay?.name ?: "外接屏"
     val isRemoteCast = ExternalDisplayPolicy.isRemoteCastDisplay(
         displayId = currentDisplayId,
@@ -219,12 +223,18 @@ internal fun createDirectTrackpadSink(
     override fun currentSurfaceHeightPx(): Int = dispatcher.currentSurfaceHeightPx()
     override fun currentCursorX(): Float = dispatcher.cursorPosState.value.x
     override fun currentCursorY(): Float = dispatcher.cursorPosState.value.y
-    override fun moveCursorBy(dxPx: Float, dyPx: Float) = activity.runOnUiThread { dispatcher.moveCursorBy(dxPx, dyPx) }
-    override fun setPrimaryButton(pressed: Boolean) = activity.runOnUiThread { dispatcher.setPrimaryButton(pressed) }
-    override fun tapPrimary() = activity.runOnUiThread { dispatcher.tapPrimary() }
-    override fun scrollAtCursor(hScroll: Float, vScroll: Float) = activity.runOnUiThread { dispatcher.scrollAtCursor(hScroll, vScroll) }
-    override fun hideCursor() = activity.runOnUiThread { dispatcher.hideCursor() }
-    override fun closeExternalDesktop() = activity.runOnUiThread {
+    private fun dispatchIfCurrent(action: () -> Unit) = activity.runOnUiThread {
+        if (!activity.isFinishing && !activity.isDestroyed && ExternalTrackpadBridge.isCurrentDirectSink(activity, this)) {
+            action()
+        }
+    }
+    override fun moveCursorBy(dxPx: Float, dyPx: Float) = dispatchIfCurrent { dispatcher.moveCursorBy(dxPx, dyPx) }
+    override fun setPrimaryButton(pressed: Boolean) = dispatchIfCurrent { dispatcher.setPrimaryButton(pressed) }
+    override fun tapPrimary() = dispatchIfCurrent { dispatcher.tapPrimary() }
+    override fun tapAirSecondary() = dispatchIfCurrent { dispatcher.tapAirSecondary() }
+    override fun scrollAtCursor(hScroll: Float, vScroll: Float) = dispatchIfCurrent { dispatcher.scrollAtCursor(hScroll, vScroll) }
+    override fun hideCursor() = dispatchIfCurrent { dispatcher.hideCursor() }
+    override fun closeExternalDesktop() = dispatchIfCurrent {
         exitExternalDesktopByUser(activity, extDisplayId)
     }
 }
@@ -262,7 +272,14 @@ internal fun syncExternalMouseRouting(ctx: Context, extDisplayId: Int) {
         BridgeClient.releaseExternalMouseRoutingAsync()
         return
     }
+    if (AppPrefs.isMouseAutoEdgeEnabled(ctx)) {
+        // Automatic edge switching owns the routing for this session. Re-applying the manual fallback
+        // here (on every resume / new intent) would yank the pointer back and fight the session's
+        // effective side; the fallback is only used when auto is off.
+        return
+    }
     val mode = AppPrefs.getMouseTarget(ctx)
+    if (io.github.lengsukq.opaldesk.external.ExternalInputRescue.owns(extDisplayId)) return
     BridgeClient.setMouseTargetAsync(mode, extDisplayId)
 }
 
@@ -272,12 +289,19 @@ internal fun scheduleShellDirectLaunchFallback(
     isWireless: Boolean,
     reason: String,
 ) {
-    val launchToken = ExternalAutoLaunchState.tracker.currentLaunchToken()
+    val launchToken = ExternalAutoLaunchState.tracker.beginFallback(
+        targetId, ExternalAutoLaunchState.tracker.currentLaunchToken(),
+    )
+    if (launchToken < 0) return
     OpalLogStore.i(
         EXT_LIFECYCLE_TAG,
         "Escalating external desktop to shell-daemon Direct Extended launch on displayId=$targetId ($reason)",
     )
     Handler(Looper.getMainLooper()).postDelayed({
+        if (!DesktopSessionCoordinator.canProjectPhysical(isWireless, targetId)) {
+            BridgeService.failPhysicalLaunch(targetId, launchToken)
+            return@postDelayed
+        }
         if (!ExternalAutoLaunchState.tracker.isLaunchTokenActive(targetId, launchToken)) {
             OpalLogStore.i(
                 EXT_LIFECYCLE_TAG,
@@ -285,13 +309,19 @@ internal fun scheduleShellDirectLaunchFallback(
             )
             return@postDelayed
         }
-        BridgeClient.launchExternalDesktopOnDisplayAsync(targetId, isWireless) { ok ->
+        BridgeService.withPhysicalLaunchReservation(targetId, launchToken) { reservation ->
+        BridgeClient.launchExternalDesktopOnDisplayAsync(targetId, isWireless, reservation, launchToken) { ok ->
             if (!ok) {
+                if (!DesktopSessionCoordinator.canProjectPhysical(isWireless, targetId)) {
+                    BridgeService.failPhysicalLaunch(targetId, launchToken, reservation)
+                    return@launchExternalDesktopOnDisplayAsync
+                }
                 if (!ExternalAutoLaunchState.tracker.isLaunchTokenActive(targetId, launchToken)) {
                     OpalLogStore.i(
                         EXT_LIFECYCLE_TAG,
                         "Cancelled Display 0 fallback relaunch for user-dismissed displayId=$targetId",
                     )
+                    DesktopSessionCoordinator.cancelPhysicalLaunch(reservation)
                     return@launchExternalDesktopOnDisplayAsync
                 }
                 OpalLogStore.w(
@@ -308,9 +338,12 @@ internal fun scheduleShellDirectLaunchFallback(
                     putExtra(ExternalDesktopActivity.EXTRA_PREFER_PRESENTATION, false)
                     putExtra(ExternalDesktopActivity.EXTRA_IS_WIRELESS_DISPLAY, isWireless)
                     putExtra(ExternalDesktopActivity.EXTRA_SHELL_LAUNCHED, true)
+                    putExtra(ExternalDesktopActivity.EXTRA_PHYSICAL_RESERVATION, reservation.generation.toString())
+                    putExtra(ExternalDesktopActivity.EXTRA_PHYSICAL_LAUNCH_TOKEN, launchToken.toString())
                 }
-                DisplayLaunchHelper.launchOnDisplay0(appCtx, fallbackIntent)
+                if (!DisplayLaunchHelper.launchOnDisplay0(appCtx, fallbackIntent)) BridgeService.failPhysicalLaunch(targetId, launchToken, reservation)
             }
+        }
         }
     }, SHELL_RELAUNCH_DELAY_MS)
 }

@@ -19,13 +19,22 @@ import java.util.Locale
  * `PK` magic check + 256-bit SHA-256 verification + `app_process --verify-helper`.
  */
 object DaemonBootstrapScripts {
+    const val STORAGE_ROOT = "/data/local/tmp/opaldesk"
+    private val STORAGE_GUARD = listOf("", "/bin", "/config", "/logs", "/cache", "/backup")
+        .joinToString(" && ") { suffix ->
+            val path = STORAGE_ROOT + suffix
+            "test ! -L $path && (mkdir -m 700 $path 2>/dev/null || test -d $path) && " +
+                "test -d $path && test -O $path && chmod 700 $path"
+        }
     private const val TAG = "OpalBootstrapScript"
     private const val ASSET_JAR_NAME = "opaldesk.jar"
     private const val HELPER_PKG = "io.github.lengsukq.opaldesk"
     private const val DAEMON_CLASS = "io.github.lengsukq.opaldesk.daemon.OpalDeskDaemon"
-    private const val DST_JAR = "/data/local/tmp/opaldesk.jar"
-    private const val DST_LOG = "/data/local/tmp/opaldesk.log"
-    private const val DST_PREV_LOG = "/data/local/tmp/opaldesk.prev.log"
+    private const val DST_JAR = "$STORAGE_ROOT/bin/opaldesk.jar"
+    private const val DST_LOG = "$STORAGE_ROOT/logs/opaldesk.log"
+    private const val DST_PREV_LOG = "$STORAGE_ROOT/logs/opaldesk.prev.log"
+    private const val LEGACY_LOG = "/data/local/tmp/opaldesk.log"
+    private const val LEGACY_PREV_LOG = "/data/local/tmp/opaldesk.prev.log"
     private const val PROC_PAT_SHORT = "^app_process.*OpalDeskDaemon"
     private const val PROC_PAT_FULL = "^/system/bin/app_process.*OpalDeskDaemon"
     private val SHA256_HEX_REGEX = Regex("^[0-9a-f]{64}$")
@@ -119,7 +128,7 @@ object DaemonBootstrapScripts {
      */
     fun buildPcAdbCommand(): String {
         val newJar = "$DST_JAR.new"
-        val srcApk = "/data/local/tmp/opd_src.apk"
+        val srcApk = "/data/local/tmp/opaldesk/cache/opd_src.apk"
         val grants = buildList {
             add("(appops set $HELPER_PKG RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true)")
             APPOPS_BEST_EFFORT.forEach { cmd ->
@@ -134,6 +143,7 @@ object DaemonBootstrapScripts {
                 "(pkill -f -l KILL '$PROC_PAT_SHORT' 2>/dev/null; pkill -f -l KILL '$PROC_PAT_FULL' 2>/dev/null; true) || true)"
 
         return "adb shell \"" +
+            "($STORAGE_GUARD) && " +
             "rm -f $srcApk $newJar && " +
             "pm path $HELPER_PKG | grep '^package:' | cut -d: -f2 | head -n1 | xargs cat > $srcApk && " +
             "test -s $srcApk && " +
@@ -148,10 +158,10 @@ object DaemonBootstrapScripts {
             "mv -f $newJar $DST_JAR && " +
             "test -s $DST_JAR && " +
             "$grants && " +
-            "rm -f $DST_PREV_LOG && " +
-            "((test -f $DST_LOG && test ! -L $DST_LOG && test -s $DST_LOG && umask 022 && (set -C; tail -n 240 $DST_LOG > $DST_PREV_LOG) && chmod 644 $DST_PREV_LOG) 2>/dev/null || rm -f $DST_PREV_LOG) && " +
-            "rm -f $DST_LOG && " +
-            "(CLASSPATH=$DST_JAR nohup app_process /data/local/tmp $DAEMON_CLASS >$DST_LOG 2>&1 </dev/null &)\""
+            "(${buildLogRotationScript()}) && " +
+            "(rm -f /data/local/tmp/opaldesk.jar 2>/dev/null || true) && " +
+            "(test ! -L $DST_LOG && (test -f $DST_LOG || (umask 077; set -C; : > $DST_LOG))) && " +
+            "(CLASSPATH=$DST_JAR nohup app_process /data/local/tmp $DAEMON_CLASS >>$DST_LOG 2>&1 </dev/null &)\""
     }
 
     /**
@@ -175,6 +185,10 @@ object DaemonBootstrapScripts {
         }
         return ensureStaged + buildShellSwapAndLaunchScript("'$qTmp'", expectedSha256)
     }
+
+    /** ADB may return rc=0 with missing/truncated stdout; only a new Binder proves success. */
+    internal fun shouldVerifyWirelessLaunch(code: Int, output: String): Boolean =
+        code == 0 && output.lineSequence().none { it.trimStart().matches(Regex("ERR_[A-Z0-9_]+(?:\\b.*)?")) }
 
     /**
      * Standalone Wireless ADB shell bootstrap script (Tier 3 pure-shell fallback) that extracts
@@ -333,7 +347,8 @@ object DaemonBootstrapScripts {
             "sleep 1.0; " +
             "(pkill -f -l KILL '$PROC_PAT_SHORT' 2>/dev/null || true); (pkill -f -l KILL '$PROC_PAT_FULL' 2>/dev/null || true)"
 
-        return "if [ ! -f $tmpJarExpr ] || [ -L $tmpJarExpr ] || [ ! -s $tmpJarExpr ] " +
+        return "($STORAGE_GUARD) || { echo ERR_STORAGE_DIR; exit 20; }; " +
+            "if [ ! -f $tmpJarExpr ] || [ -L $tmpJarExpr ] || [ ! -s $tmpJarExpr ] " +
             "|| [ \"\$(dd if=$tmpJarExpr bs=1 count=2 2>/dev/null)\" != \"PK\" ]; then " +
             "rm -f $tmpJarExpr; echo ERR_STAGE_JAR; exit 21; fi; " +
             shaGuard +
@@ -345,15 +360,28 @@ object DaemonBootstrapScripts {
             "rm -f $tmpJarExpr; echo ERR_SWAP_JAR; exit 22; fi; " +
             postSwapShaGuard +
             "chown -h 2000:2000 $DST_JAR 2>/dev/null; " +
-            "rm -f $DST_PREV_LOG 2>/dev/null; " +
-            "if [ -f $DST_LOG ] && [ ! -L $DST_LOG ] && [ -s $DST_LOG ]; then " +
-            "if (umask 022; set -C; tail -n 240 $DST_LOG > $DST_PREV_LOG) 2>/dev/null && [ -f $DST_PREV_LOG ] && [ ! -L $DST_PREV_LOG ]; then " +
-            "chmod 644 $DST_PREV_LOG 2>/dev/null; chown -h 2000:2000 $DST_PREV_LOG 2>/dev/null || true; " +
-            "else rm -f $DST_PREV_LOG 2>/dev/null; fi; fi; " +
-            "LOG_DST=/dev/null; rm -f $DST_LOG 2>/dev/null; " +
-            "if (umask 022; set -C; : > $DST_LOG) 2>/dev/null && [ -f $DST_LOG ] && [ ! -L $DST_LOG ]; then " +
+            buildLogRotationScript() + "; " +
+            "rm -f /data/local/tmp/opaldesk.jar 2>/dev/null || true; " +
+            "LOG_DST=/dev/null; " +
+            "if [ ! -L $DST_LOG ] && ([ -f $DST_LOG ] || (umask 077; set -C; : > $DST_LOG) 2>/dev/null); then " +
             "chmod 644 $DST_LOG 2>/dev/null; chown -h 2000:2000 $DST_LOG 2>/dev/null; LOG_DST=$DST_LOG; fi; " +
             shellGrants
+    }
+
+    /** Preserve the previous crash log on an empty current log or failed rotation. */
+    internal fun buildLogRotationScript(): String {
+        // Generate the nonce in Kotlin instead of using shell variables. The PC
+        // command is copied verbatim into Bash, PowerShell and cmd.exe.
+        val stage = "$STORAGE_ROOT/logs/.prev-${randomHex16()}"
+        fun rotate(source: String): String =
+            "if (umask 077; set -C; : > $stage) 2>/dev/null; then " +
+                "if tail -c 262144 $source > $stage 2>/dev/null && [ -s $stage ] && mv -f $stage $DST_PREV_LOG; then " +
+                "rm -f $source 2>/dev/null || true; else rm -f $stage 2>/dev/null; echo OPALDESK_LOG_ROTATION_RETAINED >&2; fi; " +
+                "else echo OPALDESK_LOG_ROTATION_RETAINED >&2; fi"
+        return "if [ -L $DST_PREV_LOG ] || ([ -e $DST_PREV_LOG ] && [ ! -f $DST_PREV_LOG ]); then echo OPALDESK_LOG_ROTATION_RETAINED >&2; " +
+            "elif [ -f $DST_LOG ] && [ ! -L $DST_LOG ] && [ -s $DST_LOG ]; then " +
+            rotate(DST_LOG) + "; elif [ -f $LEGACY_LOG ] && [ ! -L $LEGACY_LOG ] && [ -s $LEGACY_LOG ]; then " +
+            rotate(LEGACY_LOG) + "; fi; true"
     }
 
     private fun buildDaemonProcessLaunchScript(
@@ -391,15 +419,30 @@ object DaemonBootstrapScripts {
      * (Shizuku, local Wireless ADB, or opted-in Root) when Binder IPC dies or fails, bounded so
      * stdout fits well inside the 8 KiB shell runner capture budget.
      */
+    internal fun buildLogTailCommand(previous: Boolean = false, lines: Int = 12, maxBytes: Int = 3072): String {
+        val current = if (previous) DST_PREV_LOG else DST_LOG
+        val legacy = if (previous) LEGACY_PREV_LOG else LEGACY_LOG
+        val n = lines.coerceIn(1, 240)
+        val bytes = maxBytes.coerceIn(256, 8192)
+        // A newer Helper may still be connected to an old daemon; do not confuse an
+        // empty newly-created file with a successful read. Never follow symlinks.
+        return "OPAL_LOGS='$current $legacy'; " +
+            "if [ -L $STORAGE_ROOT ] || [ -L $STORAGE_ROOT/logs ]; then OPAL_LOGS='$legacy'; " +
+            "elif [ -f $legacy ] && [ ! -L $legacy ] && [ $legacy -nt $current ]; then OPAL_LOGS='$legacy $current'; fi; " +
+            "for OPAL_LOG in \$OPAL_LOGS; do " +
+            "if [ -f \"\$OPAL_LOG\" ] && [ ! -L \"\$OPAL_LOG\" ] && [ -r \"\$OPAL_LOG\" ] && [ -s \"\$OPAL_LOG\" ]; then " +
+            "tail -c $bytes \"\$OPAL_LOG\" 2>/dev/null | tail -n $n; break; fi; done"
+    }
+
     fun buildPostmortemDiagCommand(): String {
         val aliveExpr = "(pgrep -f '$PROC_PAT_SHORT' >/dev/null 2>&1 || pgrep -f '$PROC_PAT_FULL' >/dev/null 2>&1)"
         return "echo '===OPAL_DAEMON_ALIVE==='; " +
             "if $aliveExpr; then echo 1; else echo 0; fi; " +
             "echo '===OPAL_CRASH_LOGCAT==='; " +
-            "(logcat -b crash -d -v threadtime -t 60 2>/dev/null || true); " +
+            "(logcat -b crash -d -v threadtime -t 60 2>/dev/null | tail -c 2400 || true); " +
             "echo '===OPAL_CUR_LOG==='; " +
-            "if [ -f $DST_LOG ] && [ ! -L $DST_LOG ]; then tail -n 60 $DST_LOG 2>/dev/null || true; fi; " +
+            buildLogTailCommand(lines = 60, maxBytes = 3000) + "; " +
             "echo '===OPAL_PREV_LOG==='; " +
-            "if [ -f $DST_PREV_LOG ] && [ ! -L $DST_PREV_LOG ]; then tail -n 40 $DST_PREV_LOG 2>/dev/null || true; fi"
+            buildLogTailCommand(previous = true, lines = 40, maxBytes = 2200)
     }
 }

@@ -4,6 +4,31 @@ import os
 // MARK: - Auto-Connect Selection, Backoff & Transport State Machine
 
 extension CompanionConnectionManager {
+    /// Invoked periodically by the device registry even when discovery is
+    /// unchanged. Direct-IP devices retry their own pinned endpoint only.
+    public func retryPinnedDeviceIfEligible() {
+        evaluateAutoConnect()
+        let now = nowProvider()
+        let target: CompanionTargetDevice? = state.withLock { s in
+            guard s.autoConnectEnabled, !s.isManuallyDisconnected,
+                  !s.connectionState.isActiveOrAttempting,
+                  let target = s.activeTarget,
+                  s.deviceManagementFingerprint == target.certFingerprint,
+                  case .hostPort = target.endpoint.target,
+                  case .tlsPinned = target.endpoint.security,
+                  (s.backoffByFingerprint[target.certFingerprint]?.nextAllowedAttempt ?? .distantPast) <= now
+            else { return nil }
+            return target
+        }
+        guard var target, let trusted = trustStore.find(byFingerprint: target.certFingerprint),
+              !trusted.authToken.isEmpty else { return }
+        let fingerprint = target.certFingerprint
+        let rejected = state.withLock { $0.authRejectedTokenByFingerprint[fingerprint] }
+        guard rejected != trusted.authToken else { return }
+        target.authToken = trusted.authToken
+        startConnection(to: target, clearManualSuppression: false)
+    }
+
     func evaluateAutoConnect() {
         let now = nowProvider()
 
@@ -12,6 +37,7 @@ extension CompanionConnectionManager {
             let authRejectedTokenByFingerprint: [String: String]
             let backoffByFingerprint: [String: BackoffRecord]
             let preferredDeviceFingerprint: String?
+            let deviceManagementFingerprint: String?
         }
 
         let snapshot: AutoConnectSnapshot? = state.withLock { s in
@@ -25,7 +51,8 @@ extension CompanionConnectionManager {
                 discoveredDevices: s.discoveredDevices,
                 authRejectedTokenByFingerprint: s.authRejectedTokenByFingerprint,
                 backoffByFingerprint: s.backoffByFingerprint,
-                preferredDeviceFingerprint: s.preferredDeviceFingerprint
+                preferredDeviceFingerprint: s.preferredDeviceFingerprint,
+                deviceManagementFingerprint: s.deviceManagementFingerprint
             )
         }
         guard let snapshot else { return }
@@ -39,6 +66,7 @@ extension CompanionConnectionManager {
                 continue
             }
             let fp = trusted.certFingerprint
+            if let required = snapshot.deviceManagementFingerprint, required != fp { continue }
             if let rejectedToken = snapshot.authRejectedTokenByFingerprint[fp], rejectedToken == trusted.authToken {
                 continue
             }
@@ -78,7 +106,14 @@ extension CompanionConnectionManager {
     }
 
     func startConnection(to target: CompanionTargetDevice, clearManualSuppression: Bool) {
-        let (generation, onStateChanged, mainActive): (UInt64, (@Sendable (CompanionConnectionState) -> Void)?, Bool) = state.withLock { s in
+        let transition: (UInt64, (@Sendable (CompanionConnectionState) -> Void)?, Bool, DeviceFileChannel?)? = state.withLock { s in
+            if !clearManualSuppression {
+                guard s.autoConnectEnabled, !s.isManuallyDisconnected,
+                      !s.connectionState.isActiveOrAttempting else { return nil }
+            }
+            if let required = s.deviceManagementFingerprint, required != target.certFingerprint { return nil }
+            let old = s.scopedDeviceFiles
+            s.scopedDeviceFiles = nil
             s.activeGeneration &+= 1
             if clearManualSuppression {
                 s.isManuallyDisconnected = false
@@ -88,8 +123,10 @@ extension CompanionConnectionManager {
             s.activeTarget = target
             s.isAuthenticated = false
             s.connectionState = .connecting(deviceName: target.deviceName)
-            return (s.activeGeneration, s.callbacks.onStateChanged, s.isMainSessionActive)
+            return (s.activeGeneration, s.callbacks.onStateChanged, s.isMainSessionActive, old)
         }
+        guard let (generation, onStateChanged, mainActive, old) = transition else { return }
+        old?.invalidate(reason: "Device connection changed")
 
         if !mainActive {
             fileBrowserClient.handleSessionDisconnected(reason: "正在切换伴侣连接")
@@ -132,11 +169,13 @@ extension CompanionConnectionManager {
     func handleTransportStateChange(_ newState: OpalCastSessionState, generation: UInt64) {
         switch newState {
         case .connecting:
-            let (name, cb): (String, (@Sendable (CompanionConnectionState) -> Void)?) = state.withLock { s in
+            let transition: (String, (@Sendable (CompanionConnectionState) -> Void)?)? = state.withLock { s in
+                guard s.activeGeneration == generation else { return nil }
                 let deviceName = s.activeTarget?.deviceName ?? ""
                 s.connectionState = .connecting(deviceName: deviceName)
                 return (deviceName, s.callbacks.onStateChanged)
             }
+            guard let (name, cb) = transition else { return }
             cb?(.connecting(deviceName: name))
 
         case .connected:
@@ -150,12 +189,18 @@ extension CompanionConnectionManager {
             sendCompanionHello(for: target)
 
         case .reconnecting(let attempt):
-            let (name, cb, mainActive): (String, (@Sendable (CompanionConnectionState) -> Void)?, Bool) = state.withLock { s in
+            let transition: (String, (@Sendable (CompanionConnectionState) -> Void)?, Bool, DeviceFileChannel?)? = state.withLock { s in
+                guard s.activeGeneration == generation else { return nil }
+                let channel = s.scopedDeviceFiles
+                s.scopedDeviceFiles = nil
+                s.scopedNotificationItems.removeAll()
                 s.isAuthenticated = false
                 let deviceName = s.activeTarget?.deviceName ?? ""
                 s.connectionState = .reconnecting(deviceName: deviceName, attempt: attempt)
-                return (deviceName, s.callbacks.onStateChanged, s.isMainSessionActive)
+                return (deviceName, s.callbacks.onStateChanged, s.isMainSessionActive, channel)
             }
+            guard let (name, cb, mainActive, channel) = transition else { return }
+            channel?.invalidate(reason: "Device reconnecting")
             if !mainActive {
                 fileBrowserClient.handleSessionDisconnected(reason: "连接重连中")
             }
@@ -163,12 +208,16 @@ extension CompanionConnectionManager {
 
         case .failed(let reason):
             let now = nowProvider()
-            let (cb, hadTopApp, onTopApp, mainActive): (
+            let transition: (
                 (@Sendable (CompanionConnectionState) -> Void)?,
                 Bool,
                 (@Sendable (HostTopAppState) -> Void)?,
-                Bool
-            ) = state.withLock { s in
+                Bool, DeviceFileChannel?
+            )? = state.withLock { s in
+                guard s.activeGeneration == generation else { return nil }
+                let channel = s.scopedDeviceFiles
+                s.scopedDeviceFiles = nil
+                s.scopedNotificationItems.removeAll()
                 s.isAuthenticated = false
                 s.connectionState = .failed(reason)
                 if let fp = s.activeTarget?.certFingerprint, !fp.isEmpty {
@@ -181,8 +230,10 @@ extension CompanionConnectionManager {
                 }
                 let prevTop = s.hostTopApp
                 s.hostTopApp = HostTopAppState()
-                return (s.callbacks.onStateChanged, !prevTop.isEmpty, s.callbacks.onHostTopAppChanged, s.isMainSessionActive)
+                return (s.callbacks.onStateChanged, !prevTop.isEmpty, s.callbacks.onHostTopAppChanged, s.isMainSessionActive, channel)
             }
+            guard let (cb, hadTopApp, onTopApp, mainActive, channel) = transition else { return }
+            channel?.invalidate(reason: reason)
             if !mainActive {
                 fileBrowserClient.handleSessionDisconnected(reason: reason)
                 mediaBridge.stop()
@@ -194,18 +245,24 @@ extension CompanionConnectionManager {
             }
 
         case .disconnected:
-            let (cb, hadTopApp, onTopApp, mainActive): (
+            let transition: (
                 (@Sendable (CompanionConnectionState) -> Void)?,
                 Bool,
                 (@Sendable (HostTopAppState) -> Void)?,
-                Bool
-            ) = state.withLock { s in
+                Bool, DeviceFileChannel?
+            )? = state.withLock { s in
+                guard s.activeGeneration == generation else { return nil }
+                let channel = s.scopedDeviceFiles
+                s.scopedDeviceFiles = nil
+                s.scopedNotificationItems.removeAll()
                 s.isAuthenticated = false
                 s.connectionState = .disconnected
                 let prevTop = s.hostTopApp
                 s.hostTopApp = HostTopAppState()
-                return (s.callbacks.onStateChanged, !prevTop.isEmpty, s.callbacks.onHostTopAppChanged, s.isMainSessionActive)
+                return (s.callbacks.onStateChanged, !prevTop.isEmpty, s.callbacks.onHostTopAppChanged, s.isMainSessionActive, channel)
             }
+            guard let (cb, hadTopApp, onTopApp, mainActive, channel) = transition else { return }
+            channel?.invalidate(reason: "Device disconnected")
             if !mainActive {
                 fileBrowserClient.handleSessionDisconnected(reason: "连接已断开")
                 mediaBridge.stop()

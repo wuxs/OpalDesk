@@ -91,11 +91,14 @@ test('standalone history records launches, increments openCount, remembers pin p
     );
   }
   const list = loadStandaloneHistory(storage);
-  assert.equal(list.length, MAX_STANDALONE_HISTORY);
+  assert.equal(list.length, MAX_STANDALONE_HISTORY + 1);
+  assert.equal(list.filter(entry => entry.deviceKey === 'usb:SER01').length, MAX_STANDALONE_HISTORY);
+  assert.equal(list.find(entry => entry.deviceKey === '192.168.1.50:19878')?.pkg, 'com.tencent.mm');
+  assert.equal(getStandalonePinPref('com.tencent.mm', 'usb:SER01', storage), false);
   assert.equal(list[0].pkg, `com.example.app${MAX_STANDALONE_HISTORY + 4}`);
 
   const afterRemove = removeStandaloneHistory(list[0].id, storage);
-  assert.equal(afterRemove.length, MAX_STANDALONE_HISTORY - 1);
+  assert.equal(afterRemove.length, MAX_STANDALONE_HISTORY);
 
   assert.deepEqual(clearStandaloneHistory(storage), []);
 });

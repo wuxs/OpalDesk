@@ -8,6 +8,7 @@ public enum PopoutOpenResult: Sendable, Equatable {
     case opened
     case alreadyOpen(existingId: UUID, appLabel: String)
     case invalidPackage
+    case deviceConflict
     case limitReached(maxCount: Int)
 }
 
@@ -52,11 +53,11 @@ public final class PopoutWindowManager {
         return controllers.first { $0.id == focusedControllerId && $0.hostWindow?.isKeyWindow == true }
     }
 
-    public func existingController(for appPackage: String, userId: Int = 0) -> PopoutAppController? {
+    public func existingController(for appPackage: String, userId: Int = 0, deviceKey: String? = nil) -> PopoutAppController? {
         let normalized = appPackage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return nil }
         let normalizedUid = max(0, userId)
-        return controllers.first { $0.appPackage == normalized && $0.appUserId == normalizedUid }
+        return controllers.first { $0.appPackage == normalized && $0.appUserId == normalizedUid && (deviceKey == nil || $0.deviceKey == deviceKey) }
     }
 
     public func openPopout(
@@ -87,7 +88,7 @@ public final class PopoutWindowManager {
         }
         let normalizedUid = max(0, appUserId)
 
-        if let existing = controllers.first(where: { $0.appPackage == normalizedPkg && $0.appUserId == normalizedUid }) {
+        if let existing = existingController(for: normalizedPkg, userId: normalizedUid, deviceKey: deviceKey) {
             if !forceReloadExisting {
                 return .alreadyOpen(existingId: existing.id, appLabel: existing.appLabel)
             }

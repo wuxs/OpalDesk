@@ -18,10 +18,25 @@ import org.junit.Test
 class DesktopWidgetModelsTest {
 
     @Test
-    fun catalogCoversAllTwelveWidgetTypesWithValidSpansAndBilingualCopy() {
-        assertEquals(12, DesktopWidgetType.entries.size)
-        assertEquals(12, DesktopWidgetCatalog.specs.size)
-        assertEquals(12, DesktopWidgetCatalog.specs.map { it.type }.toSet().size)
+    fun nativeWidgetSizingHonorsMinimumAndHostGridLimits() {
+        assertEquals(Triple(2, 4, 12), NativeWidgetSizePolicy.hostSpans(90, 190, 50f, 12, true))
+        assertEquals(Triple(4, 4, 12), NativeWidgetSizePolicy.hostSpans(90, 190, 50f, 12, false))
+        assertEquals(Triple(7, 7, 7), NativeWidgetSizePolicy.hostSpans(5000, 9000, 60f, 7, true))
+    }
+
+    @Test
+    fun nativeHostAllowsExtraHeightEvenWhenProviderDeclaresFixedSize() {
+        val fixed = NativeWidgetSizePolicy.hostSpans(48, 60, 84f, 7, false)
+        assertEquals(Triple(1, 1, 7), fixed)
+        assertEquals(Triple(1, 2, 7), NativeWidgetSizePolicy.hostSpans(74, 80, 84f, 7, true))
+        assertEquals(Triple(7, 7, 7), NativeWidgetSizePolicy.hostSpans(5000, 9000, 84f, 7, false))
+    }
+
+    @Test
+    fun catalogCoversAllBuiltInWidgetTypesOnceWithValidSpansAndBilingualCopy() {
+        val registered = DesktopWidgetCatalog.specs.map { it.type }
+        assertEquals(DesktopWidgetType.entries.toSet() - DesktopWidgetType.SYSTEM_APP_WIDGET, registered.toSet())
+        assertEquals(registered.size, registered.toSet().size)
 
         for (type in DesktopWidgetType.entries) {
             val spec = DesktopWidgetCatalog.specOf(type)

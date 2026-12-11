@@ -60,6 +60,12 @@ struct AudioAndFileTests {
         #expect(pipeline?.outputFormat.channelCount == 2)
     }
 
+    @Test("Rejects audio formats outside supported hardware bounds")
+    func rejectInvalidAudioFormats() {
+        #expect(AudioStreamPlayer.makeConverter(for: .init(codec: .pcm16, sampleRate: 1_000_000, channels: 2, codecSpecificData: Data())) == nil)
+        #expect(AudioStreamPlayer.makeConverter(for: .init(codec: .pcm16, sampleRate: 48_000, channels: 255, codecSpecificData: Data())) == nil)
+    }
+
     @Test("Parses adb devices -l output across ready, unauthorized, and offline devices")
     func parseAdbDevicesList() {
         let sampleOutput = """
@@ -212,9 +218,9 @@ struct AudioAndFileTests {
         #expect(!withHelper.contains("SYSTEM_ALERT_WINDOW"))
         #expect(!withHelper.contains("opaldesk_healed_v2"))
         #expect(withHelper.contains("runcon u:r:shell:s0"))
-        #expect(withHelper.contains("set -C; : > /data/local/tmp/opaldesk.log"))
+        #expect(withHelper.contains("set -C; : > /data/local/tmp/opaldesk/logs/opaldesk.log"))
         #expect(withHelper.contains("chown -h 2000:2000"))
-        #expect(withHelper.contains("|| [ -L /data/local/tmp/opaldesk.jar ]"))
+        #expect(withHelper.contains("|| [ -L /data/local/tmp/opaldesk/bin/opaldesk.jar ]"))
         #expect(withHelper.contains("pkill -KILL -f"))
         #expect(withHelper.contains("pkill -9 -f"))
         #expect(withHelper.contains("exit 24"))

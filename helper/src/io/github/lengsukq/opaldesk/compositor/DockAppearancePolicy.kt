@@ -54,8 +54,8 @@ object DockAppearancePolicy {
     const val MAX_OPACITY = 1.0f
     const val DEFAULT_OPACITY = 0.65f
 
-    const val MIN_SCALE = 0.75f
-    const val MAX_SCALE = 1.35f
+    const val MIN_SCALE = 0.5f
+    const val MAX_SCALE = 2.0f
     const val DEFAULT_SCALE = 1.00f
 
     /** Reserved bottom inset when Dock is hidden, auto-hidden, or in Floating Orb mode. */
@@ -170,6 +170,11 @@ object DockAppearancePolicy {
         DockSizePreset.LARGE -> 1.18f
     }
 
+    // Numeric custom sizing selects STANDARD. Named presets own their scale, including
+    // older persisted values that already contain a preset multiplier.
+    fun effectiveScale(scale: Float, preset: DockSizePreset): Float =
+        clampScale(if (preset == DockSizePreset.STANDARD) scale else sizePresetScale(preset))
+
     fun effectiveGlassOpacity(baseOpacity: Float, glassStyle: DockGlassStyle): Float {
         val op = clampOpacity(baseOpacity)
         return when (glassStyle) {
@@ -237,7 +242,7 @@ object DockAppearancePolicy {
         if (!reservesBottomSpace(visible = visible, autoHide = autoHide, orbMode = orbMode)) {
             return DockEdgeInsetsDp()
         }
-        val combinedScale = clampScale(scale * sizePresetScale(sizePreset))
+        val combinedScale = effectiveScale(scale, sizePreset)
         val metrics = computeMetrics(combinedScale, isCompactWidth)
         val marginAdj = if (floatingStyle) 0f else metrics.bottomMarginDp
         val thickness = (metrics.estimatedTotalHeightDp - marginAdj + 2f).coerceAtLeast(44f)

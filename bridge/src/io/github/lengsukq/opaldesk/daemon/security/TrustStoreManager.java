@@ -23,14 +23,14 @@ import java.util.Map;
 
 /**
  * Manages trusted wireless peer credentials (32-byte random hex authTokens stored strictly as
- * SHA-256 hashes at {@code /data/local/tmp/opaldesk_trusted_clients.conf}), single-use in-memory
+ * SHA-256 hashes at {@code /data/local/tmp/opaldesk/config/opaldesk_trusted_clients.conf}), single-use in-memory
  * handover tokens for one-time catalog->floating-app transitions, and anti-spam rejection backoff.
  *
  * <p>Replaces legacy 6-digit static PIN pairing with explicit host consent (allow once / allow
  * permanently / reject) plus instant per-device revocation.
  */
 public final class TrustStoreManager {
-    public static final String DEFAULT_STORE_PATH = "/data/local/tmp/opaldesk_trusted_peers.conf";
+    public static final String DEFAULT_STORE_PATH = io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.CONFIG + "/opaldesk_trusted_peers.conf";
     public static final int MAX_TRUSTED_CLIENTS = 64;
     public static final int MAX_FAILURES_BEFORE_LOCKOUT = 5;
     public static final long BASE_LOCKOUT_MS = 30_000L;

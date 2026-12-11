@@ -4,8 +4,7 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.media.AudioManager
-import android.os.Handler
-import android.os.Looper
+
 import android.provider.Settings
 import android.view.KeyEvent
 import android.widget.Toast
@@ -57,6 +56,7 @@ private data class QuickBentoSpec(
     val accent: Color,
     val icon: @Composable (tint: Color) -> Unit,
     val onClick: () -> Unit,
+    val enabled: Boolean = true,
 )
 
 /**
@@ -67,6 +67,10 @@ private data class QuickBentoSpec(
 @Composable
 internal fun ControlCenterQuickTab(
     tray: SystemTrayInfo,
+    stageEnabled: Boolean,
+    stageAvailable: Boolean,
+    onToggleStage: () -> Unit,
+    onOpenOverview: () -> Unit,
     selectedTabKey: Int,
     focusedWindowId: Int,
     audioMgr: AudioManager?,
@@ -98,9 +102,12 @@ internal fun ControlCenterQuickTab(
     onChangeBrightness: (Float) -> Unit,
     onToggleRemoteAdvanced: () -> Unit,
     onToggleAutoPhoneTrackpad: (Boolean) -> Unit,
+    queueDesktopScreenshot: (() -> Unit) -> Unit,
     onDismissPopover: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val desktopCaptureWindow = LocalDesktopCaptureWindow.current ?: ControlCenterActions.findActivity(ctx)?.window
+
     val btEnabled = remember(ctx, selectedTabKey) {
         try {
             val bm = ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -131,8 +138,20 @@ internal fun ControlCenterQuickTab(
     val mediaSnap by OpalMediaSessionMonitor.snapshotFlow.collectAsState()
     val isMuted = mediaVolume == 0
     val imeLocalEnabled = dexImeDisplayMode == BridgeProtocol.DexImeDisplayMode.ALWAYS_LOCAL
+    val contextualSlot = QuickControlSlot.resolve(showPhoneTrackpadSection, isExternalMonitor)
 
     val tiles = buildList {
+        add(
+            QuickBentoSpec(
+                title = stringResource(R.string.taskbar_cc_stage_manager),
+                subtitle = stringResource(if (stageEnabled) R.string.workspace_switch_to_desktop else R.string.workspace_switch_to_stage),
+                active = stageEnabled,
+                accent = OpalPalette.AccentBlue,
+                icon = { tint -> OpalGlyphIcon(ChromeGlyph.STAGE_MANAGER, tint = tint, size = 14.dp) },
+                onClick = { if (stageAvailable) onToggleStage() },
+                enabled = stageAvailable,
+            ),
+        )
         add(
             QuickBentoSpec(
                 title = "Wi-Fi",
@@ -237,7 +256,7 @@ internal fun ControlCenterQuickTab(
                 },
             ),
         )
-        if (showPhoneTrackpadSection) {
+        if (contextualSlot == QuickControlSlot.TRACKPAD) {
             add(
                 QuickBentoSpec(
                     title = stringResource(R.string.taskbar_cc_trackpad),
@@ -253,7 +272,7 @@ internal fun ControlCenterQuickTab(
                 ),
             )
         }
-        if (isExternalMonitor) {
+        if (contextualSlot == QuickControlSlot.EXTERNAL_IME) {
             add(
                 QuickBentoSpec(
                     title = stringResource(R.string.taskbar_cc_ext_ime),
@@ -268,6 +287,16 @@ internal fun ControlCenterQuickTab(
                     onClick = { onToggleExternalImeSync(!imeLocalEnabled) },
                 ),
             )
+        }
+        if (contextualSlot == QuickControlSlot.OVERVIEW) {
+            add(QuickBentoSpec(
+                title = stringResource(R.string.taskbar_recents),
+                subtitle = stringResource(R.string.workspace_quick_overview),
+                active = false,
+                accent = OpalPalette.AccentBlue,
+                icon = { tint -> OpalGlyphIcon(ChromeGlyph.EXPOSE, tint = tint, size = 14.dp) },
+                onClick = onOpenOverview,
+            ))
         }
         add(
             QuickBentoSpec(
@@ -303,6 +332,7 @@ internal fun ControlCenterQuickTab(
                     accent = spec.accent,
                     iconContent = spec.icon,
                     onClick = spec.onClick,
+                    enabled = spec.enabled,
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -335,7 +365,7 @@ internal fun ControlCenterQuickTab(
             },
             value = mediaVolume.toFloat(),
             valueRange = 0f..maxVolume.toFloat(),
-            onValueChange = { v -> onApplyMediaVolume(v.roundToInt()) },
+            onCommit = { v -> onApplyMediaVolume(v.roundToInt()) },
         )
 
         if (!isExternalMonitor) {
@@ -349,7 +379,7 @@ internal fun ControlCenterQuickTab(
                 onActionClick = onSetBrightnessAuto,
                 value = screenBrightness,
                 valueRange = 0.05f..1.0f,
-                onValueChange = onChangeBrightness,
+                onCommit = onChangeBrightness,
             )
         }
 
@@ -410,6 +440,17 @@ internal fun ControlCenterQuickTab(
         }
     }
 
+    // External keyboard routing remains accessible when the contextual quick slot
+    // is occupied by the phone trackpad; the main grid always has eight tiles.
+    if (isExternalMonitor && showPhoneTrackpadSection) {
+        OpalSwitchRow(
+            title = stringResource(R.string.taskbar_cc_ext_ime),
+            subtitle = stringResource(if (imeLocalEnabled) R.string.taskbar_cc_ext_ime_local else R.string.taskbar_cc_ext_ime_auto),
+            checked = imeLocalEnabled,
+            onCheckedChange = onToggleExternalImeSync,
+        )
+    }
+
     // Window & Desktop Screenshot Actions
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -433,14 +474,24 @@ internal fun ControlCenterQuickTab(
             filled = false,
             accent = OpalPalette.AccentBlue,
             onClick = {
+                queueDesktopScreenshot { ControlCenterActions.captureDesktopScreenshot(ctx, desktopCaptureWindow) }
                 onDismissPopover()
-                Handler(Looper.getMainLooper()).postDelayed({
-                    ControlCenterActions.captureDesktopScreenshot(ctx)
-                }, 140L)
             },
             modifier = Modifier.weight(1f),
         )
     }
+
+    OpalButton(
+        label = stringResource(R.string.region_shot_title),
+        compact = true,
+        filled = false,
+        accent = OpalPalette.AccentBlue,
+        onClick = {
+            queueDesktopScreenshot { ControlCenterActions.captureRegionScreenshot(ctx, desktopCaptureWindow) }
+            onDismissPopover()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
 
     if (showRemoteMediaSection || showAutoTrackpadSwitch) {
         RemotePeripheralsAccordionCard(

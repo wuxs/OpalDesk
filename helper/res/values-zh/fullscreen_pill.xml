@@ -1,0 +1,5 @@
+<resources>
+    <string name="taskbar_fs_drag">拖动全屏菜单</string>
+    <string name="taskbar_fs_back">应用返回</string>
+    <string name="taskbar_fs_exit_app">退出应用全屏</string>
+</resources>

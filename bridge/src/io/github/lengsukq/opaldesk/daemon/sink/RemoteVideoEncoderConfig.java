@@ -56,6 +56,17 @@ final class RemoteVideoEncoderConfig {
 
     private RemoteVideoEncoderConfig() {}
 
+    static boolean supportsSizeAndRate(MediaCodecInfo info, String mime, int width, int height, float fps) {
+        try {
+            MediaCodecInfo.VideoCapabilities caps = info.getCapabilitiesForType(mime).getVideoCapabilities();
+            return caps == null || caps.areSizeAndRateSupported(width, height, fps);
+        } catch (RuntimeException e) {
+            // Some vendor codecs do not implement capability reporting reliably.
+            // Preserve the existing configure/start fallback for unknown capabilities.
+            return true;
+        }
+    }
+
     static SelectedEncoder selectPreferredEncoder(String mime) {
         try {
             MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);

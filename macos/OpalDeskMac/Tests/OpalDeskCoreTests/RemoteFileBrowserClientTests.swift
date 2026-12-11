@@ -88,6 +88,92 @@ struct RemoteFileBrowserClientTests {
         #expect(client.pendingRequestCount == 0)
     }
 
+    @Test("Resume requires confirmed operation and appends only missing bytes")
+    func resumesValidatedCheckpoint() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let part = dir.appendingPathComponent(".job.part")
+        let dest = dir.appendingPathComponent("data.txt")
+        try Data("abc".utf8).write(to: part)
+        let box = OSAllocatedUnfairLock<RemoteFileBrowserClient?>(initialState: nil)
+        let client = RemoteFileBrowserClient(defaultTimeoutSeconds: 2) { frame in
+            guard let req = try? FileOpRequestPayload.decode(from: frame.payload),
+                  req.op == .pullResume, let id = req.transferId,
+                  req.newPath == "3:6:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" else { return false }
+            let c = box.withLock { $0 }
+            c?.handleFileOpResponse(FileOpResponsePayload(requestId: req.requestId, op: "pull_resume", ok: true, path: req.path, totalSize: 6))
+            c?.handleFilePullChunk(FilePullChunkPayload(transferId: UInt32(id), chunkFlags: [.start, .data, .end], totalSize: 6, data: Data("def".utf8)))
+            return true
+        }
+        box.withLock { $0 = client }
+        _ = try await client.pullFile(remotePath: "/sdcard/data.txt", toLocalURL: dest, checkpointURL: part, expectedResumeSize: 6)
+        #expect(try Data(contentsOf: dest) == Data("abcdef".utf8))
+        #expect(!FileManager.default.fileExists(atPath: part.path))
+    }
+
+    @Test("An empty checkpoint restarts the download instead of failing permanently")
+    func restartsEmptyCheckpoint() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let part = dir.appendingPathComponent(".job.part")
+        let dest = dir.appendingPathComponent("data.txt")
+        try Data().write(to: part)
+        let box = OSAllocatedUnfairLock<RemoteFileBrowserClient?>(initialState: nil)
+        let client = RemoteFileBrowserClient(defaultTimeoutSeconds: 2) { frame in
+            guard let req = try? FileOpRequestPayload.decode(from: frame.payload),
+                  req.op == .pull, let id = req.transferId else { return false }
+            box.withLock { $0 }?.handleFilePullChunk(FilePullChunkPayload(transferId: UInt32(id), chunkFlags: [.start, .data, .end], totalSize: 3, data: Data("abc".utf8)))
+            return true
+        }
+        box.withLock { $0 = client }
+        _ = try await client.pullFile(remotePath: "/sdcard/data.txt", toLocalURL: dest, checkpointURL: part)
+        #expect(try Data(contentsOf: dest) == Data("abc".utf8))
+        #expect(!FileManager.default.fileExists(atPath: part.path))
+    }
+
+    @Test("A file saved by another task during a fresh or retried download is not overwritten",
+          arguments: [false, true])
+    func keepsDestinationCreatedDuringPull(retry: Bool) async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dest = dir.appendingPathComponent("shared.txt")
+        let part = dir.appendingPathComponent(".retry.part")
+        if retry { try Data().write(to: part) }
+        let box = OSAllocatedUnfairLock<RemoteFileBrowserClient?>(initialState: nil)
+        let client = RemoteFileBrowserClient(defaultTimeoutSeconds: 2) { frame in
+            guard let req = try? FileOpRequestPayload.decode(from: frame.payload),
+                  req.op == .pull, let id = req.transferId else { return false }
+            do { try Data("keep".utf8).write(to: dest, options: .withoutOverwriting) }
+            catch { return false }
+            box.withLock { $0 }?.handleFilePullChunk(FilePullChunkPayload(
+                transferId: UInt32(id), chunkFlags: [.start, .data, .end],
+                totalSize: 3, data: Data("new".utf8)))
+            return true
+        }
+        box.withLock { $0 = client }
+        await #expect(throws: RemoteFileBrowserError.self) {
+            _ = try await client.pullFile(remotePath: "/sdcard/shared.txt", toLocalURL: dest,
+                                          checkpointURL: part, expectedResumeSize: retry ? 3 : nil)
+        }
+        #expect(try Data(contentsOf: dest) == Data("keep".utf8))
+    }
+
+    @Test("Replacement consent expires when the destination changes")
+    func replacementConsentCannotBeReusedAfterFileChanges() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let dest = dir.appendingPathComponent("existing.txt")
+        try Data("old".utf8).write(to: dest)
+        let consent = try #require(DownloadReplacement(destination: dest))
+        #expect(consent.matches(dest))
+        try Data("new content".utf8).write(to: dest, options: .atomic)
+        #expect(!consent.matches(dest))
+    }
+
     @Test("Handles remote errors, request timeout cleanup, and task cancellation")
     func errorsTimeoutsAndCancellation() async throws {
         // 1. Not connected when sender is nil or returns false
@@ -101,14 +187,13 @@ struct RemoteFileBrowserClientTests {
         let errClient = RemoteFileBrowserClient(defaultTimeoutSeconds: 1.0) { frame in
             guard let req = try? FileOpRequestPayload.decode(from: frame.payload) else { return false }
             let c = errClientBox.withLock { $0 }
-            Task.detached {
-                c?.handleFileOpResponse(FileOpResponsePayload(
-                    requestId: req.requestId,
-                    op: req.op.rawValue,
-                    ok: false,
-                    error: "Path outside storage root"
-                ))
-            }
+            // The mock response is immediate; avoid a scheduling race with the timeout.
+            c?.handleFileOpResponse(FileOpResponsePayload(
+                requestId: req.requestId,
+                op: req.op.rawValue,
+                ok: false,
+                error: "Path outside storage root"
+            ))
             return true
         }
         errClientBox.withLock { $0 = errClient }
@@ -126,15 +211,23 @@ struct RemoteFileBrowserClientTests {
         #expect(blackholeClient.pendingRequestCount == 0)
 
         // 4. Task cancellation removes pending continuation immediately
-        let cancelTask = Task {
-            try await blackholeClient.listDirectory(path: "/sdcard")
+        let (sent, sentContinuation) = AsyncStream<Void>.makeStream()
+        let cancelClient = RemoteFileBrowserClient(defaultTimeoutSeconds: 30.0) { _ in
+            sentContinuation.yield(())
+            return true
         }
-        try await Task.sleep(nanoseconds: 25_000_000)
+        let cancelTask = Task {
+            try await cancelClient.listDirectory(path: "/sdcard")
+        }
+        var sentIterator = sent.makeAsyncIterator()
+        _ = await sentIterator.next()
+        #expect(cancelClient.pendingRequestCount == 1)
         cancelTask.cancel()
         await #expect(throws: RemoteFileBrowserError.cancelled) {
             _ = try await cancelTask.value
         }
-        #expect(blackholeClient.pendingRequestCount == 0)
+        #expect(cancelClient.pendingRequestCount == 0)
+        sentContinuation.finish()
     }
 
     @Test("pullFile streams 0x1C chunks to sibling .part file and atomically renames to destination")
@@ -274,7 +367,12 @@ struct RemoteFileBrowserClientTests {
         clientBox.withLock { $0 = client }
 
         // 1. Combined START|DATA|END atomically overwrites existing file
-        _ = try await client.pullFile(remotePath: "/sdcard/note.txt", toLocalURL: smallDest)
+        await #expect(throws: RemoteFileBrowserError.self) {
+            _ = try await client.pullFile(remotePath: "/sdcard/note.txt", toLocalURL: smallDest)
+        }
+        #expect(try String(contentsOf: smallDest, encoding: .utf8) == "stale")
+        _ = try await client.pullFile(remotePath: "/sdcard/note.txt", toLocalURL: smallDest,
+            replacement: DownloadReplacement(destination: smallDest))
         #expect(try String(contentsOf: smallDest, encoding: .utf8) == "fresh content!")
 
         // 2. Empty 0-byte file

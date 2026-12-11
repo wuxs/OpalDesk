@@ -114,8 +114,8 @@ public final class CompanionConnectionManager: Sendable {
         public var onNotificationEvent: (@Sendable (NotificationEventPayload) -> Void)?
         public var onMediaStateChanged: (@Sendable (MediaStatePayload) -> Void)?
         public var onAppListReceived: (@Sendable ([RemoteAppInfo]) -> Void)?
-        public var onClipboardTextReceived: (@Sendable (_ seq: Int64, _ text: String) -> Void)?
-        public var onClipboardImageReceived: (@Sendable (_ seq: Int64, _ pngData: Data) -> Void)?
+        public var onClipboardTextReceived: (@Sendable (_ generation: UInt64, _ seq: Int64, _ text: String) -> Void)?
+        public var onClipboardImageReceived: (@Sendable (_ generation: UInt64, _ seq: Int64, _ pngData: Data) -> Void)?
         public var onFileTransferAck: (@Sendable (FileTransferAckPayload) -> Void)?
         public var onApkInstallStatus: (@Sendable (ApkInstallStatusPayload) -> Void)?
         public var onError: (@Sendable (String) -> Void)?
@@ -128,8 +128,8 @@ public final class CompanionConnectionManager: Sendable {
             onNotificationEvent: (@Sendable (NotificationEventPayload) -> Void)? = nil,
             onMediaStateChanged: (@Sendable (MediaStatePayload) -> Void)? = nil,
             onAppListReceived: (@Sendable ([RemoteAppInfo]) -> Void)? = nil,
-            onClipboardTextReceived: (@Sendable (_ seq: Int64, _ text: String) -> Void)? = nil,
-            onClipboardImageReceived: (@Sendable (_ seq: Int64, _ pngData: Data) -> Void)? = nil,
+            onClipboardTextReceived: (@Sendable (_ generation: UInt64, _ seq: Int64, _ text: String) -> Void)? = nil,
+            onClipboardImageReceived: (@Sendable (_ generation: UInt64, _ seq: Int64, _ pngData: Data) -> Void)? = nil,
             onFileTransferAck: (@Sendable (FileTransferAckPayload) -> Void)? = nil,
             onApkInstallStatus: (@Sendable (ApkInstallStatusPayload) -> Void)? = nil,
             onError: (@Sendable (String) -> Void)? = nil,
@@ -161,16 +161,23 @@ public final class CompanionConnectionManager: Sendable {
         var isMainSessionActive: Bool = false
         var isManuallyDisconnected: Bool = false
         var preferredDeviceFingerprint: String?
+        var deviceManagementFingerprint: String?
         var discoveredDevices: [DiscoveredBonjourDevice] = []
         var activeTarget: CompanionTargetDevice?
         var connectionState: CompanionConnectionState = .idle
         var isAuthenticated: Bool = false
         var activeGeneration: UInt64 = 0
+        var scopedNotificationItems: [RemoteNotificationItem] = []
+        var scopedClipboardEnabled = false
+        var scopedClipboardText: String?
+        var scopedClipboardPNG: Data?
+        var scopedClipboardSequence: Int64 = 0
         var deviceState = DeviceStatePayload()
         var hostTopApp = HostTopAppState()
         var backoffByFingerprint: [String: BackoffRecord] = [:]
         var authRejectedTokenByFingerprint: [String: String] = [:]
         var externalFrameRouter: (@Sendable (OpalCastFrame) -> Bool)?
+        var scopedDeviceFiles: DeviceFileChannel?
         var callbacks = Callbacks()
     }
 
@@ -234,6 +241,154 @@ public final class CompanionConnectionManager: Sendable {
 
     public var activeTarget: CompanionTargetDevice? {
         state.withLock { $0.activeTarget }
+    }
+
+    public struct ScopedNotificationSnapshot: Sendable, Equatable {
+        public let fingerprint: String
+        public let generation: UInt64
+        public let items: [RemoteNotificationItem]
+    }
+
+    public func scopedNotifications() -> ScopedNotificationSnapshot? {
+        state.withLock { s in
+            guard s.isAuthenticated, let target = s.activeTarget,
+                  s.deviceManagementFingerprint == target.certFingerprint else { return nil }
+            return ScopedNotificationSnapshot(fingerprint: target.certFingerprint,
+                generation: s.activeGeneration, items: s.scopedNotificationItems)
+        }
+    }
+
+    /// Never use the legacy external router: it can point at the cast owner.
+    @discardableResult
+    public func sendScopedNotification(_ payload: NotificationActionPayload,
+                                       fingerprint: String, generation: UInt64) -> Bool {
+        guard let session = transport as? OpalCastSession,
+              let frame = try? OpalCastFrame.notificationAction(payload) else { return false }
+        return state.withLock { s in
+            guard s.isAuthenticated, s.activeGeneration == generation,
+                  s.activeTarget?.certFingerprint == fingerprint,
+                  s.deviceManagementFingerprint == fingerprint,
+                  let transportGeneration = session.connectedGeneration else { return false }
+            if let key = payload.key, !s.scopedNotificationItems.contains(where: { $0.key == key }) { return false }
+            return session.sendDeviceFrame(frame, generation: transportGeneration)
+        }
+    }
+
+    public func setDeviceManagementTarget(_ fingerprint: String?) {
+        state.withLock { s in
+            s.scopedClipboardText = nil
+            s.scopedClipboardPNG = nil
+            s.deviceManagementFingerprint = fingerprint.map(FingerprintUtil.normalize)
+        }
+    }
+
+    public func setScopedClipboardEnabled(_ enabled: Bool) {
+        state.withLock { s in
+            s.scopedClipboardEnabled = enabled
+            if !enabled { s.scopedClipboardText = nil; s.scopedClipboardPNG = nil }
+        }
+    }
+
+    public func scopedClipboardText(fingerprint: String, generation: UInt64) -> String? {
+        state.withLock { s in
+            guard s.scopedClipboardEnabled, s.isAuthenticated, s.activeGeneration == generation,
+                  s.activeTarget?.certFingerprint == fingerprint,
+                  s.deviceManagementFingerprint == fingerprint else { return nil }
+            return s.scopedClipboardText
+        }
+    }
+
+    @discardableResult
+    public func sendScopedClipboardText(_ text: String, fingerprint: String, generation: UInt64) -> Bool {
+        guard !text.isEmpty, text.utf8.count <= 256 * 1024,
+              let session = transport as? OpalCastSession else { return false }
+        return state.withLock { s in
+            guard s.scopedClipboardEnabled, s.isAuthenticated, s.activeGeneration == generation,
+                  s.activeTarget?.certFingerprint == fingerprint,
+                  s.deviceManagementFingerprint == fingerprint,
+                  let transportGeneration = session.connectedGeneration else { return false }
+            s.scopedClipboardSequence &+= 1
+            return session.sendDeviceFrame(.inputText(InputTextPayload(mode: .setClipboardOnly,
+                seq: s.scopedClipboardSequence, text: text)), generation: transportGeneration)
+        }
+    }
+
+    public func scopedClipboardImage(fingerprint: String, generation: UInt64) -> Data? {
+        state.withLock { s in
+            guard s.scopedClipboardEnabled, s.isAuthenticated, s.activeGeneration == generation,
+                  s.activeTarget?.certFingerprint == fingerprint,
+                  s.deviceManagementFingerprint == fingerprint else { return nil }
+            return s.scopedClipboardPNG
+        }
+    }
+
+    @discardableResult
+    public func sendScopedClipboardImage(_ png: Data, fingerprint: String, generation: UInt64) -> Bool {
+        guard Self.validScopedClipboardPNG(png),
+              let session = transport as? OpalCastSession else { return false }
+        return state.withLock { s in
+            guard s.scopedClipboardEnabled, s.isAuthenticated, s.activeGeneration == generation,
+                  s.activeTarget?.certFingerprint == fingerprint,
+                  s.deviceManagementFingerprint == fingerprint,
+                  let transportGeneration = session.connectedGeneration else { return false }
+            s.scopedClipboardSequence &+= 1
+            guard let frame = try? OpalCastFrame.inputImage(InputImagePayload(mode: .setClipboardImageOnly,
+                seq: s.scopedClipboardSequence, pngData: png)) else { return false }
+            return session.sendDeviceFrame(frame, generation: transportGeneration)
+        }
+    }
+
+    static func validScopedClipboardPNG(_ data: Data) -> Bool {
+        guard data.count >= 24, data.count <= OpalCastProtocol.maxClipboardImageBytes else { return false }
+        let bytes=Array(data.prefix(24))
+        guard bytes.prefix(8).elementsEqual([137,80,78,71,13,10,26,10]) else { return false }
+        func word(_ offset: Int) -> UInt32 {
+            bytes[offset..<offset+4].reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        }
+        guard word(8)==13, word(12)==0x49484452 else { return false }
+        let width=word(16), height=word(20)
+        return width>0 && height>0 && width<=8192 && height<=8192 &&
+            UInt64(width)*UInt64(height)<=32*1024*1024
+    }
+
+    public func ownsClipboardGeneration(_ generation: UInt64) -> Bool {
+        state.withLock { s in
+            s.activeGeneration == generation && s.isAuthenticated &&
+                s.clipboardSyncEnabled && !s.isMainSessionActive
+        }
+    }
+
+    /// Reuse the already authenticated companion transport, never the desktop
+    /// transport. A separate request client isolates IDs and pending operations.
+    public func openDeviceFileChannel(fingerprint: String) -> DeviceFileChannel? {
+        guard let session = transport as? OpalCastSession else { return nil }
+        let normalized = FingerprintUtil.normalize(fingerprint)
+        return state.withLock { s in
+            guard s.isAuthenticated, let target = s.activeTarget,
+                  target.certFingerprint == normalized else { return nil }
+            if let existing = s.scopedDeviceFiles, existing.isConnected,
+               existing.fingerprint == normalized { return existing }
+            let channel = DeviceFileChannel(session: session, fingerprint: normalized,
+                deviceName: target.deviceName, isCompanion: true)
+            s.scopedDeviceFiles = channel
+            return channel
+        }
+    }
+
+    func invalidateDeviceFileChannel(reason: String) {
+        let channel = state.withLock { s in
+            let old = s.scopedDeviceFiles
+            s.scopedDeviceFiles = nil
+            return old
+        }
+        channel?.invalidate(reason: reason)
+    }
+
+    func scopedFileClient(generation: UInt64) -> RemoteFileBrowserClient? {
+        state.withLock { s in
+            guard s.activeGeneration == generation, s.isAuthenticated else { return nil }
+            return s.scopedDeviceFiles?.client ?? fileBrowserClient
+        }
     }
 
     public var latestDeviceState: DeviceStatePayload {
@@ -378,6 +533,7 @@ public final class CompanionConnectionManager: Sendable {
     /// Manually disconnects the companion session and suppresses auto-reconnect until explicitly reconnected
     /// or `setAutoConnectEnabled(true)` is called.
     public func disconnect() {
+        invalidateDeviceFileChannel(reason: "Device disconnected")
         let onStateChanged: (@Sendable (CompanionConnectionState) -> Void)?
         let hadTopApp: Bool
         let onTopAppChanged: (@Sendable (HostTopAppState) -> Void)?

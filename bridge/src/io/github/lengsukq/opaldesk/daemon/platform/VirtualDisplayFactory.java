@@ -329,6 +329,34 @@ public final class VirtualDisplayFactory {
         return false;
     }
 
+    static boolean resolveTrustedFlags(Integer actualFlags, int trustedMask, boolean requestedTrusted) {
+        return actualFlags == null || trustedMask == 0 ? requestedTrusted : (actualFlags & trustedMask) != 0;
+    }
+
+    /** Read actual framework flags; retain the requested policy only when readback is unavailable. */
+    public static boolean resolveTrusted(VirtualDisplay vd, boolean requestedTrusted) {
+        if (vd == null || vd.getDisplay() == null) return requestedTrusted;
+        Display display = vd.getDisplay();
+        try {
+            if (display.isValid()) {
+                int trustedMask = Display.class.getField("FLAG_TRUSTED").getInt(null);
+                int actualFlags = display.getFlags();
+                boolean actualTrusted = resolveTrustedFlags(actualFlags, trustedMask, requestedTrusted);
+                if (actualTrusted != requestedTrusted) {
+                    System.err.println("OPALDESK_VD_TRUST_MISMATCH displayId=" + display.getDisplayId()
+                            + " requested=" + requestedTrusted + " actual=" + actualTrusted
+                            + " displayFlags=0x" + Integer.toHexString(actualFlags));
+                }
+                return actualTrusted;
+            }
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            System.err.println("OPALDESK_VD_TRUST_UNKNOWN displayId=" + display.getDisplayId() + ": " + e);
+            return requestedTrusted;
+        }
+        System.err.println("OPALDESK_VD_TRUST_UNKNOWN displayId=" + display.getDisplayId() + " invalid display");
+        return requestedTrusted;
+    }
+
     public static String getUniqueId(Display display) {
         if (display == null) return null;
         if (!sUniqueIdInitialized) {

@@ -1,5 +1,7 @@
 package io.github.lengsukq.opaldesk.compositor
 
+import io.github.lengsukq.opaldesk.ui.OpalShapes
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -28,7 +30,7 @@ import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalText
 import io.github.lengsukq.opaldesk.ui.desktopMotionClick
 import io.github.lengsukq.opaldesk.ui.desktopPanelEntrance
-import io.github.lengsukq.opaldesk.ui.liquidGlassSurface
+import io.github.lengsukq.opaldesk.ui.desktopMenuGlass
 
 /**
  * macOS-style Workstation Brand Menu anchored below the top-left `● OpalDesk ▾` menu trigger.
@@ -49,18 +51,21 @@ fun WorkstationBrandMenuPopover(
     onOpenConsole: () -> Unit,
     onExitDesktop: () -> Unit,
     modifier: Modifier = Modifier,
+    stageEnabled: Boolean = false,
+    stageAvailable: Boolean = true,
+    onToggleStage: () -> Unit = {},
+    onOpenFileShelf: () -> Unit = {},
+    onImportStageTemplate: () -> Unit = {},
+    onExportStageTemplate: () -> Unit = {},
+    canUndoStageLayout: Boolean = false,
+    onUndoStageLayout: () -> Unit = {},
 ) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = OpalShapes.card
     Column(
         modifier = modifier
             .width(224.dp)
             .desktopPanelEntrance(travelDp = -4f)
-            .liquidGlassSurface(
-                shape = shape,
-                fill = OpalPalette.LiquidPopoverFill,
-                rim = OpalPalette.LiquidGlassRim,
-                elevation = 24.dp,
-            )
+            .desktopMenuGlass(shape, elevation = 24.dp)
             .pointerInput(Unit) { detectTapGestures {} }
             .padding(6.dp),
         verticalArrangement = Arrangement.spacedBy(1.dp),
@@ -73,11 +78,18 @@ fun WorkstationBrandMenuPopover(
         )
         BrandMenuDivider()
         BrandMenuItem(
+            title = stringResource(if (stageEnabled) R.string.workspace_switch_to_desktop else R.string.workspace_switch_to_stage),
+            glyph = if (stageEnabled) ChromeGlyph.HOME_DESKTOP else ChromeGlyph.STAGE_MANAGER,
+            enabled = stageAvailable,
+            accent = OpalPalette.AccentBlue,
+            onClick = onToggleStage,
+        )
+        if (!stageEnabled) BrandMenuItem(
             title = stringResource(R.string.topbar_menu_widget_store),
             glyph = ChromeGlyph.APPS_GRID,
             onClick = onOpenWidgetStore,
         )
-        BrandMenuItem(
+        if (!stageEnabled) BrandMenuItem(
             title = stringResource(
                 if (isWidgetEditMode) R.string.topbar_menu_exit_edit_desktop else R.string.topbar_menu_edit_desktop,
             ),
@@ -95,6 +107,28 @@ fun WorkstationBrandMenuPopover(
             title = stringResource(R.string.taskbar_recents),
             glyph = ChromeGlyph.EXPOSE,
             onClick = onOpenExpose,
+        )
+        BrandMenuItem(
+            title = stringResource(R.string.file_shelf_title),
+            glyph = ChromeGlyph.FILE_SHELF,
+            onClick = onOpenFileShelf,
+        )
+        BrandMenuItem(
+            title = stringResource(R.string.stage_template_import),
+            glyph = ChromeGlyph.STAGE_MANAGER,
+            enabled = stageAvailable,
+            onClick = onImportStageTemplate,
+        )
+        if (stageEnabled) BrandMenuItem(
+            title = stringResource(R.string.stage_template_export),
+            glyph = ChromeGlyph.STAGE_MANAGER,
+            enabled = stageAvailable,
+            onClick = onExportStageTemplate,
+        )
+        if (stageEnabled && canUndoStageLayout) BrandMenuItem(
+            title = stringResource(R.string.stage_layout_undo),
+            glyph = ChromeGlyph.STAGE_MANAGER,
+            onClick = onUndoStageLayout,
         )
         BrandMenuDivider()
         BrandMenuItem(

@@ -31,6 +31,7 @@ enum class ChromeGlyph {
     ORIENTATION,
     APPS_GRID,
     EXPOSE,
+    STAGE_MANAGER,
     CONSOLE,
     SEARCH,
     RELOAD,
@@ -52,6 +53,7 @@ enum class ChromeGlyph {
     CHEVRON_UP,
     CHEVRON_DOWN,
     NOTIFICATIONS,
+    FILE_SHELF,
     TRASH,
 }
 
@@ -119,6 +121,12 @@ fun OpalGlyphIcon(
                     for (gy in listOf(0.20f, 0.50f, 0.80f)) {
                         drawCircle(tint, radius = r, center = Offset(w * gx, h * gy))
                     }
+                }
+            }
+            ChromeGlyph.STAGE_MANAGER -> {
+                drawRoundRect(tint, Offset(w * .37f, h * .15f), Size(w * .56f, h * .70f), CornerRadius(1.6.dp.toPx()), Stroke(sw))
+                for (i in 0..2) {
+                    drawRoundRect(tint, Offset(w * .07f, h * (.15f + .25f * i)), Size(w * .18f, h * .18f), CornerRadius(1.dp.toPx()), Stroke(sw * .7f))
                 }
             }
             ChromeGlyph.EXPOSE -> {
@@ -347,6 +355,14 @@ fun OpalGlyphIcon(
                     size = Size(w * 0.24f, h * 0.18f),
                     style = bellStroke,
                 )
+            }
+            ChromeGlyph.FILE_SHELF -> {
+                drawRoundRect(tint, topLeft = Offset(w * .11f, h * .43f), size = Size(w * .78f, h * .43f),
+                    cornerRadius = CornerRadius(w * .08f), style = Stroke(sw))
+                drawLine(tint, Offset(w * .28f, h * .43f), Offset(w * .28f, h * .16f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * .28f, h * .16f), Offset(w * .72f, h * .16f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * .72f, h * .16f), Offset(w * .72f, h * .43f), sw, StrokeCap.Round)
+                drawLine(tint, Offset(w * .40f, h * .62f), Offset(w * .60f, h * .62f), sw, StrokeCap.Round)
             }
             ChromeGlyph.TRASH -> {
                 val stroke = Stroke(width = sw * 0.95f, cap = StrokeCap.Round, join = StrokeJoin.Round)

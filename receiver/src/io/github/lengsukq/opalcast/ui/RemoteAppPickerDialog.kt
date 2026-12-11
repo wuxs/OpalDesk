@@ -19,6 +19,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -42,6 +43,8 @@ internal class RemoteAppPickerDialog(
     private val peerLabel: String,
     private val preloadedApps: List<OpalCastClient.RemoteAppEntry>? = null,
     private val onLaunched: () -> Unit = {},
+    private val quickLaunchAppKey: String? = null,
+    private val onFavoritesChanged: () -> Unit = {},
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var dialog: Dialog? = null
@@ -51,6 +54,7 @@ internal class RemoteAppPickerDialog(
     private var statusTextView: TextView? = null
     private var listContainer: LinearLayout? = null
     private var handoverToken: String = ""
+    private var pendingQuickLaunch = quickLaunchAppKey
 
     fun show() {
         val pal = OpalCastTheme.resolve(activity)
@@ -61,7 +65,7 @@ internal class RemoteAppPickerDialog(
         }
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
-            background = OpalCastTheme.roundedDrawable(activity, pal.bgCard, 20, pal.borderStrong, 1.1f)
+            background = OpalCastTheme.homeSurface(activity, pal)
             setPadding(dp(18), dp(16), dp(18), dp(16))
         }
 
@@ -97,7 +101,7 @@ internal class RemoteAppPickerDialog(
             setTextColor(pal.inkPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
             isSingleLine = true
-            background = OpalCastTheme.roundedDrawable(activity, pal.inputBg, 12, pal.border, 1f)
+            background = OpalCastTheme.roundedDrawable(activity, pal.inputBg, 16, pal.border, 1f)
             setPadding(dp(12), dp(10), dp(12), dp(10))
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -129,16 +133,28 @@ internal class RemoteAppPickerDialog(
         })
 
         // Scrollable app list
-        val scroll = ScrollView(activity)
+        val scroll = object : ScrollView(activity) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                // Cap long lists without reserving 240dp below the header in
+                // landscape, split screen or when the search keyboard opens.
+                val ceiling = (resources.displayMetrics.heightPixels * 0.52f).toInt()
+                val remaining = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.UNSPECIFIED) {
+                    ceiling
+                } else {
+                    minOf(ceiling, View.MeasureSpec.getSize(heightMeasureSpec))
+                }
+                super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(remaining, View.MeasureSpec.AT_MOST))
+            }
+        }
         val container = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         listContainer = container
         scroll.addView(container)
-        val maxListH = (activity.resources.displayMetrics.heightPixels * 0.52f).toInt().coerceAtLeast(dp(240))
-        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, maxListH))
+        root.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         dlg.setContentView(root)
         dlg.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             val dlgW = (activity.resources.displayMetrics.widthPixels * 0.90f).toInt().coerceAtMost(dp(460))
             setLayout(dlgW, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
@@ -147,6 +163,7 @@ internal class RemoteAppPickerDialog(
 
         if (allApps.isNotEmpty()) {
             renderApps()
+            maybeQuickLaunch()
         } else {
             fetchRemoteCatalog()
         }
@@ -162,6 +179,7 @@ internal class RemoteAppPickerDialog(
             host = host,
             port = port,
             savedAuthToken = ReceiverPrefs.getPeerAuthToken(activity, host),
+            pinContext = activity.applicationContext,
             clientId = ReceiverPrefs.getOrCreateClientId(activity),
             reqWidth = 720,
             reqHeight = 1280,
@@ -189,9 +207,11 @@ internal class RemoteAppPickerDialog(
 
                 override fun onAppListReceived(apps: List<OpalCastClient.RemoteAppEntry>) {
                     mainHandler.post {
+                        if (dialog?.isShowing != true) return@post
                         allApps = apps
                         statusTextView?.text = activity.getString(R.string.picker_remote_count_fmt, apps.size)
                         renderApps()
+                        maybeQuickLaunch()
                     }
                     catalogClient?.stop()
                 }
@@ -209,8 +229,18 @@ internal class RemoteAppPickerDialog(
         c.start()
     }
 
+    private fun maybeQuickLaunch() {
+        val key = pendingQuickLaunch ?: return
+        if (dialog?.isShowing != true) return
+        pendingQuickLaunch = null
+        val entry = allApps.firstOrNull { it.appKey == key }
+        if (entry != null) launchFloatingApp(entry)
+        else statusTextView?.text = activity.getString(R.string.picker_no_match)
+    }
+
     private fun renderApps() {
         val container = listContainer ?: return
+        val focusedControl = container.findFocus()?.tag as? String
         container.removeAllViews()
         val pal = OpalCastTheme.resolve(activity)
         val filtered = allApps
@@ -227,7 +257,9 @@ internal class RemoteAppPickerDialog(
             }
             .sortedWith(
                 compareByDescending<OpalCastClient.RemoteAppEntry> {
-                    ReceiverPrefs.getAppLaunchCount(activity, it.appKey) * 3 + it.openCount
+                    ReceiverPrefs.isWorkspaceFavorite(activity, host, port, it.appKey)
+                }.thenByDescending {
+                    ReceiverPrefs.getWorkspaceAppLaunchCount(activity, host, port, it.appKey) * 3 + it.openCount
                 }.thenBy { it.label.lowercase() }.thenBy { it.userId },
             )
 
@@ -248,11 +280,13 @@ internal class RemoteAppPickerDialog(
 
         for (entry in filtered) {
             val row = LinearLayout(activity).apply {
+                tag = "launch:" + entry.appKey
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                background = OpalCastTheme.roundedDrawable(activity, pal.bgElevated, 12, pal.border, 0.8f)
+                background = OpalCastTheme.roundedDrawable(activity, pal.bgElevated, 18, pal.border, 0.8f)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
                 isClickable = true
+                isFocusable = true
                 setOnClickListener { launchFloatingApp(entry) }
             }
             val badge = TextView(activity).apply {
@@ -299,11 +333,24 @@ internal class RemoteAppPickerDialog(
             row.addView(textCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
                 rightMargin = dp(8)
             })
-            row.addView(OpalCastTheme.buildBadge(activity, activity.getString(R.string.picker_badge_window), pal.accentSoft, pal.accent, pal.accentBorder))
+            val favorite = ReceiverPrefs.isWorkspaceFavorite(activity, host, port, entry.appKey)
+            row.addView(OpalCastTheme.buildPillButton(activity, if (favorite) "★" else "☆", pal.accentSoft, pal.accent) {
+                ReceiverPrefs.toggleWorkspaceFavorite(activity, host, port, entry.appKey)
+                ReceiverPrefs.rememberWorkspaceApp(activity, host, port, entry.appKey, entry.label, false)
+                onFavoritesChanged()
+                renderApps()
+            }.apply {
+                contentDescription = activity.getString(if (favorite) R.string.workspace_unfavorite else R.string.workspace_favorite)
+                tag = "favorite:" + entry.appKey
+                isSelected = favorite
+            })
 
             container.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = dp(7)
             })
+        }
+        if (focusedControl != null && !container.isInTouchMode) {
+            container.findViewWithTag<View>(focusedControl)?.requestFocus()
         }
     }
 
@@ -337,6 +384,8 @@ internal class RemoteAppPickerDialog(
             handoverToken = handoverToken,
         )
         if (started) {
+            ReceiverPrefs.recordWorkspaceAppLaunch(activity, host, port, entry.appKey)
+            ReceiverPrefs.rememberWorkspaceApp(activity, host, port, entry.appKey, launchLabel, true)
             onLaunched()
             dialog?.dismiss()
         } else {
@@ -361,6 +410,7 @@ internal class RemoteAppPickerDialog(
         }
 
     private fun cleanup() {
+        pendingQuickLaunch = null
         catalogClient?.stop()
         catalogClient = null
     }

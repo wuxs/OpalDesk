@@ -60,7 +60,7 @@ extension RemoteFileBrowserWindowView {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack {
-                    Text(transfer.fileName)
+                    Text(transfer.deviceName.map { "\($0) · \(transfer.fileName)" } ?? transfer.fileName)
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -79,6 +79,15 @@ extension RemoteFileBrowserWindowView {
             }
 
             if transfer.state.isTerminal {
+                if transfer.canRetry {
+                    OpalGlassIconButton(
+                        systemName: "arrow.clockwise",
+                        tint: .secondary,
+                        size: 22,
+                        iconSize: 11,
+                        helpText: OpalL10n.text("files.transfer.retry")
+                    ) { actions.onRetryTransfer(transfer.id) }
+                }
                 OpalGlassIconButton(
                     systemName: "xmark",
                     tint: .secondary,

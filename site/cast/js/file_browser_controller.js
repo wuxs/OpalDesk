@@ -16,6 +16,11 @@ import {
   sortRemoteEntries,
 } from './file_browser_client.js';
 import { inferApkFormat } from './protocol.js';
+import { hashBlob, hexBytes } from './stream_sha256.js';
+import { TransferTaskStore, taskRoute } from './transfer_task_store.js';
+import { TransferConcurrency } from './transfer_concurrency.js';
+import { NativeFileWorkspaceHub } from './native_file_workspace.js';
+import { openBrowserDownload, supportsBrowserDownloadStore } from './browser_download_store.js';
 import { t } from './i18n.js';
 import {
   APK_STAGE_KEYS,
@@ -35,11 +40,17 @@ import {
 const STORAGE_DIRECT_OPEN_MAX_MB = 'opaldesk-direct-open-max-mb-v1';
 const MAX_THUMBNAIL_CACHE_ENTRIES = 100;
 const MAX_TEMP_OPEN_CACHE_ENTRIES = 48;
+const UPLOAD_JOBS_KEY = 'opalcast-upload-jobs-v2';
+const UPLOAD_TTL = 30 * 60 * 1000;
 
 const $ = (id) => document.getElementById(id);
 
 export class OpalFileBrowserController {
-  constructor({ app, client }) {
+  constructor({ app, client, scope = null, shared = null }) {
+    this.scope = scope;
+    this.el = id => scope ? scope.querySelector(`[data-file-control="${id}"]`) : $(id);
+    this.deviceWindows = scope ? null : new Map();
+    this.windowOwner = shared;
     this.app = app;
     this.client = client;
 
@@ -61,6 +72,113 @@ export class OpalFileBrowserController {
     this.directOpenMaxMb = this._loadLocalDirectOpenMaxMb();
     this.activeTransferNote = '';
     this.apkInstallBusy = false;
+    this.route = null;
+    this.activeOperations = 0;
+    this.downloadCheckpoints = shared?.downloadCheckpoints ?? new Map();
+    this.uploadCheckpoints = shared?.uploadCheckpoints ?? this.loadUploadCheckpoints();
+    this.directoryGeneration = 0;
+    this.transferTasks = shared?.transferTasks ?? new TransferTaskStore({ onChange: () => this.renderTransferTasks() });
+    this.transferConcurrency = shared?.transferConcurrency ?? new TransferConcurrency();
+    this.nativeFileHub = scope ? null : new NativeFileWorkspaceHub({
+      app,
+      tasks: fingerprint => this.transferTasks.list().filter(row => row.fingerprint === fingerprint),
+      transfer: (method, route, value, directory, status, retryTask) =>
+        this.runNativeFileOperation(method, route, value, directory, status, retryTask),
+    });
+    // A multi-step operation (e.g. upload then install) keeps its client for
+    // the entire lifetime, including native file dialogs and batch gaps.
+    for (const name of [
+      'refreshCurrentDir', '_populateGridThumbnail', 'previewImage', 'openEntryDirectly',
+      'downloadEntry', 'downloadSelectedEntries', 'deleteSelectedEntries', 'uploadFiles',
+      'promptMkdir', 'promptRename', 'confirmDelete', 'scanStorage', 'uploadAndInstallApk',
+      'installRemoteApk',
+    ]) {
+      const operation = this[name].bind(this);
+      this[name] = async (...args) => {
+        if (this.scope && name !== 'refreshCurrentDir' && !this.route?.isOnline()) {
+          this.setStatusBanner(t('fm.notConnectedBanner'), 'warn');
+          return;
+        }
+        const bulk = ['downloadEntry', 'uploadFiles', 'uploadAndInstallApk'].includes(name) ||
+          (name === 'openEntryDirectly' && this.app.desktop?.enabled);
+        const device = this.route?.fingerprint || this.client;
+        const release = bulk ? this.transferConcurrency.acquire(device) : null;
+        if (bulk && !release) {
+          this.setStatusBanner(t('fm.transferConcurrencyBusy'), 'warn');
+          this.app.showToast(t('fm.transferConcurrencyBusy'));
+          return;
+        }
+        this.activeOperations++;
+        try { return await operation(...args); }
+        finally {
+          release?.();
+          this.activeOperations--;
+          if (!this.activeOperations && this.scope && !this.route?.isOnline()) {
+            const routes = this.app.companion.fileRoutes();
+            this.windowOwner?.syncDeviceWindows(routes);
+          }
+        }
+      };
+    }
+  }
+
+  async openNativeDeviceWindow(route) {
+    return await this.nativeFileHub?.open(route) === true;
+  }
+
+  async runNativeFileOperation(method, route, value, directory, status, retryTask = null) {
+    if (!route?.isOnline()) throw new Error(t('fm.notConnectedBanner'));
+    // Transfer controllers have no visible DOM. They reuse the same task
+    // store and global bulk-transfer leases as in-app workspaces.
+    let failure = '';
+    let last = 0;
+    const report = (message, tone = '') => {
+      if (tone === 'error' || tone === 'warn') failure = message;
+      if (tone || Date.now() - last >= 150) {
+        last = Date.now();
+        status({ message, tone });
+      }
+    };
+    const worker = new OpalFileBrowserController({
+      app: { desktop: this.app.desktop, companion: this.app.companion,
+        showToast: (message) => report(message) },
+      client: route.client, scope: {querySelector:()=>null}, shared: this,
+    });
+    worker.route = route;
+    worker.currentPath = directory || DEFAULT_REMOTE_ROOT;
+    worker.setStatusBanner = report;
+    worker.refreshCurrentDir = async () => {};
+    worker._renderApkProgress = opts => report(opts.stageLabel + ' · ' + (opts.detail || ''), opts.tone);
+    if (method === 'uploadFiles') await worker.uploadFiles(value,retryTask);
+    else await worker[method](value);
+    if (failure) throw new Error(failure);
+    return true;
+  }
+
+  loadUploadCheckpoints() {
+    const jobs = new Map();
+    try {
+      for (const [key, job] of JSON.parse(globalThis.localStorage.getItem(UPLOAD_JOBS_KEY) || '[]')) {
+        const [fp, path, size, hash] = JSON.parse(key);
+        if (/^[a-f0-9]{64}$/.test(fp) && typeof path === 'string' &&
+            path.startsWith('/') && Number.isSafeInteger(size) && size >= 0 &&
+            size <= 4 * 1024 ** 3 && /^[a-f0-9]{64}$/.test(hash) &&
+            job.hash === hash && /^[a-f0-9]{64}$/.test(job.token) &&
+            Date.now() - job.updated < UPLOAD_TTL && job.updated <= Date.now()) {
+          jobs.set(key, { ...job, busy: false });
+        }
+        if (jobs.size >= 8) break;
+      }
+    } catch { /* unavailable or corrupt storage: use session-only recovery */ }
+    return jobs;
+  }
+
+  saveUploadCheckpoints() {
+    try {
+      globalThis.localStorage.setItem(UPLOAD_JOBS_KEY, JSON.stringify(
+        [...this.uploadCheckpoints].map(([key, job]) => [key, { ...job, busy: false }])
+      ));
+    } catch { /* session-only fallback */ }
   }
 
   _loadLocalDirectOpenMaxMb() {
@@ -86,41 +204,53 @@ export class OpalFileBrowserController {
       this.directOpenMaxMb = sanitizeDirectOpenMaxMb(desktopPref, DEFAULT_DIRECT_OPEN_MAX_MB);
       this._saveLocalDirectOpenMaxMb(this.directOpenMaxMb);
     }
-    renderDirectOpenSelect($('fmDirectOpenSelect'), this.directOpenMaxMb);
+    renderDirectOpenSelect(this.el('fmDirectOpenSelect'), this.directOpenMaxMb);
   }
 
   bindEvents() {
-    $('closeFileManagerBtn')?.addEventListener('click', () => this.close());
-    $('fileManagerOverlay')?.addEventListener('click', (e) => {
-      if (e.target === $('fileManagerOverlay')) this.close();
+    this.el('fmTransfersBtn')?.addEventListener('click', () => (this.windowOwner || this).showTransferTasks());
+    if (!this.scope) {
+      $('companionTransfersBtn')?.addEventListener('click', () => this.showTransferTasks());
+      $('fmTransferDialogClose')?.addEventListener('click', () => $('fmTransferDialog')?.close());
+      $('fmTransferRetryInput')?.addEventListener('change', event => {
+        const file = event.target.files?.[0];
+        const request = this.pendingUploadRetry;
+        this.pendingUploadRetry = null;
+        event.target.value = '';
+        if (file && request) void this.retryTransfer(request.id, file);
+      });
+    }
+    this.el('closeFileManagerBtn')?.addEventListener('click', () => this.close());
+    this.el('fileManagerOverlay')?.addEventListener('click', (e) => {
+      if (e.target === this.el('fileManagerOverlay')) this.close();
     });
 
     // Main tabs
-    $('fmTabFilesBtn')?.addEventListener('click', () => this.selectTab('files'));
-    $('fmTabStorageBtn')?.addEventListener('click', () => this.selectTab('storage'));
-    $('fmTabApkBtn')?.addEventListener('click', () => this.selectTab('apk'));
+    this.el('fmTabFilesBtn')?.addEventListener('click', () => this.selectTab('files'));
+    this.el('fmTabStorageBtn')?.addEventListener('click', () => this.selectTab('storage'));
+    this.el('fmTabApkBtn')?.addEventListener('click', () => this.selectTab('apk'));
 
     // File explorer controls
-    $('fmUpBtn')?.addEventListener('click', () => this.navigate(getParentRemotePath(this.currentPath)));
-    $('fmRefreshBtn')?.addEventListener('click', () => this.refreshCurrentDir());
-    $('fmMkdirBtn')?.addEventListener('click', () => this.promptMkdir());
-    $('fmUploadBtn')?.addEventListener('click', () => $('fmUploadInput')?.click());
-    $('fmUploadInput')?.addEventListener('change', (e) => {
+    this.el('fmUpBtn')?.addEventListener('click', () => this.navigate(getParentRemotePath(this.currentPath)));
+    this.el('fmRefreshBtn')?.addEventListener('click', () => this.refreshCurrentDir());
+    this.el('fmMkdirBtn')?.addEventListener('click', () => this.promptMkdir());
+    this.el('fmUploadBtn')?.addEventListener('click', () => this.el('fmUploadInput')?.click());
+    this.el('fmUploadInput')?.addEventListener('change', (e) => {
       const files = Array.from(e.target.files || []);
       e.target.value = '';
       if (files.length) void this.uploadFiles(files);
     });
-    $('fmSearchInput')?.addEventListener('input', (e) => {
+    this.el('fmSearchInput')?.addEventListener('input', (e) => {
       this.searchQuery = String(e.target.value || '').trim().toLowerCase();
       this.renderEntries();
     });
-    $('fmSortSelect')?.addEventListener('change', (e) => {
+    this.el('fmSortSelect')?.addEventListener('change', (e) => {
       const [by, dir] = String(e.target.value || 'name:asc').split(':');
       this.sortBy = by || 'name';
       this.sortDir = dir || 'asc';
       this.renderEntries();
     });
-    $('fmDirectOpenSelect')?.addEventListener('change', (e) => {
+    this.el('fmDirectOpenSelect')?.addEventListener('change', (e) => {
       const nextMb = sanitizeDirectOpenMaxMb(e.target.value, DEFAULT_DIRECT_OPEN_MAX_MB);
       this.directOpenMaxMb = nextMb;
       this._saveLocalDirectOpenMaxMb(nextMb);
@@ -129,16 +259,16 @@ export class OpalFileBrowserController {
       }
     });
     this.syncDirectOpenThresholdUi();
-    $('fmViewToggleBtn')?.addEventListener('click', () => {
+    this.el('fmViewToggleBtn')?.addEventListener('click', () => {
       this.viewMode = this.viewMode === 'list' ? 'grid' : 'list';
-      $('fmViewToggleBtn').textContent = this.viewMode === 'list' ? t('fm.viewGrid') : t('fm.viewList');
+      this.el('fmViewToggleBtn').textContent = this.viewMode === 'list' ? t('fm.viewGrid') : t('fm.viewList');
       this.renderEntries();
     });
-    $('fmBatchDownloadBtn')?.addEventListener('click', () => void this.downloadSelectedEntries());
-    $('fmBatchDeleteBtn')?.addEventListener('click', () => void this.deleteSelectedEntries());
+    this.el('fmBatchDownloadBtn')?.addEventListener('click', () => void this.downloadSelectedEntries());
+    this.el('fmBatchDeleteBtn')?.addEventListener('click', () => void this.deleteSelectedEntries());
 
     // Drag & drop upload onto file explorer
-    const dropHost = $('fmEntriesWrap');
+    const dropHost = this.el('fmEntriesWrap');
     if (dropHost) {
       dropHost.addEventListener('dragover', (e) => {
         e.preventDefault();
@@ -157,19 +287,19 @@ export class OpalFileBrowserController {
     this.renderQuickNav();
 
     // Storage sub-tabs
-    $('fmSubCategoriesBtn')?.addEventListener('click', () => this.selectStorageSubTab('categories'));
-    $('fmSubFoldersBtn')?.addEventListener('click', () => this.selectStorageSubTab('folders'));
-    $('fmSubAppsBtn')?.addEventListener('click', () => this.selectStorageSubTab('apps'));
-    $('fmRescanStorageBtn')?.addEventListener('click', () => void this.scanStorage(true));
+    this.el('fmSubCategoriesBtn')?.addEventListener('click', () => this.selectStorageSubTab('categories'));
+    this.el('fmSubFoldersBtn')?.addEventListener('click', () => this.selectStorageSubTab('folders'));
+    this.el('fmSubAppsBtn')?.addEventListener('click', () => this.selectStorageSubTab('apps'));
+    this.el('fmRescanStorageBtn')?.addEventListener('click', () => void this.scanStorage(true));
 
     // Wireless APK installer
-    $('fmPickApkBtn')?.addEventListener('click', () => $('fmApkFileInput')?.click());
-    $('fmApkFileInput')?.addEventListener('change', (e) => {
+    this.el('fmPickApkBtn')?.addEventListener('click', () => this.el('fmApkFileInput')?.click());
+    this.el('fmApkFileInput')?.addEventListener('change', (e) => {
       const file = e.target.files?.[0];
       e.target.value = '';
       if (file) void this.uploadAndInstallApk(file);
     });
-    const apkZone = $('fmApkDropzone');
+    const apkZone = this.el('fmApkDropzone');
     if (apkZone) {
       apkZone.addEventListener('dragover', (e) => {
         e.preventDefault();
@@ -185,17 +315,221 @@ export class OpalFileBrowserController {
     }
 
     // Image preview lightbox close
-    $('fmPreviewCloseBtn')?.addEventListener('click', () => {
-      $('fmPreviewOverlay').hidden = true;
+    this.el('fmPreviewCloseBtn')?.addEventListener('click', () => {
+      this.el('fmPreviewOverlay').hidden = true;
     });
   }
 
-  open(initialTab = 'files', initialPath = '') {
-    if (!this.app.hasControlChannel()) {
+  openDeviceWindow(tab, route) {
+    const fingerprint = String(route?.fingerprint || '').toLowerCase();
+    if (!route?.isOnline()) { this.app.showToast(t('fm.needConnectToast')); return; }
+    if (!this.deviceWindows || !/^[a-f0-9]{64}$/.test(fingerprint)) {
+      this.open(tab, '', route);
+      return;
+    }
+    let workspace = this.deviceWindows.get(fingerprint);
+    if (!workspace) {
+      if (this.deviceWindows.size >= 8) {
+        const removable = [...this.deviceWindows].find(([, item]) =>
+          item.el('fileManagerOverlay').hidden && !item.activeOperations && !item.apkInstallBusy);
+        if (!removable) { this.app.showToast(t('fm.deviceBusy')); return; }
+        removable[1].clearSessionCaches();
+        removable[1].scope.remove();
+        this.deviceWindows.delete(removable[0]);
+      }
+      const scope = document.createElement('section');
+      scope.className = 'fm-device-workspace';
+      scope.tabIndex = -1;
+      for (const id of ['fileManagerOverlay', 'fmPreviewOverlay']) {
+        const clone = this.el(id).cloneNode(true);
+        for (const node of [clone, ...clone.querySelectorAll('[id]')]) {
+          if (node.id) { node.dataset.fileControl = node.id; node.removeAttribute('id'); }
+        }
+        clone.hidden = true;
+        scope.appendChild(clone);
+      }
+      document.body.appendChild(scope);
+      workspace = new OpalFileBrowserController({ app: this.app, client: route.client, scope, shared: this });
+      for (const id of ['fmEntriesWrap','fmStorageBody','fmStorageOverview','fmBreadcrumbs']) workspace.el(id)?.replaceChildren();
+      workspace.el('fmPreviewImg')?.removeAttribute('src');
+      workspace.el('fmSearchInput').value = '';
+      workspace.el('fmApkProgressCard').hidden = true;
+      workspace.setStatusBanner('');
+      this.deviceWindows.set(fingerprint, workspace);
+      workspace.bindEvents();
+      const head = workspace.el('fileManagerOverlay').querySelector('.pop-head');
+      let drag = null;
+      scope.addEventListener('pointerdown', event => {
+        this.focusDeviceWindow(workspace);
+        this.app.input?.releaseAllInputs?.();
+        if (!event.target.closest('button,input,select,textarea,a')) scope.focus({ preventScroll: true });
+      });
+      scope.addEventListener('keydown', event => {
+        event.stopPropagation();
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          if (!workspace.el('fmPreviewOverlay').hidden) workspace.el('fmPreviewOverlay').hidden = true;
+          else workspace.close();
+        }
+      });
+      scope.addEventListener('keyup', event => event.stopPropagation());
+      scope.addEventListener('paste', event => event.stopPropagation());
+      head.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || event.target.closest('button,input,select')) return;
+        const rect = scope.getBoundingClientRect();
+        drag = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+        head.setPointerCapture(event.pointerId);
+      });
+      head.addEventListener('pointermove', event => {
+        if (!drag) return;
+        scope.style.left = Math.max(0, Math.min(innerWidth - scope.offsetWidth, event.clientX - drag.x)) + 'px';
+        scope.style.top = Math.max(0, Math.min(innerHeight - 48, event.clientY - drag.y)) + 'px';
+      });
+      for (const type of ['pointerup','pointercancel','lostpointercapture']) head.addEventListener(type, () => { drag = null; });
+      const offset = (this.deviceWindows.size - 1) * 24;
+      scope.style.left = Math.min(24 + offset, Math.max(0, innerWidth - Math.min(860, innerWidth - 16) - 8)) + 'px';
+      scope.style.top = Math.min(68 + offset, Math.max(0, innerHeight - 96)) + 'px';
+    }
+    this.focusDeviceWindow(workspace);
+    workspace.open(tab, workspace.currentPath, route);
+    workspace.scope.focus({ preventScroll: true });
+    return workspace;
+  }
+
+  showTransferTasks() {
+    const dialog = $('fmTransferDialog');
+    if (!dialog) return;
+    this.app.input?.releaseAllInputs?.();
+    if (!dialog.open) dialog.showModal();
+    this.renderTransferTasks();
+  }
+
+  renderTransferTasks() {
+    if (typeof document === 'undefined') return;
+    const host = $('fmTransferList');
+    if (!host || !$('fmTransferDialog')?.open) return;
+    const rows = this.transferTasks.list();
+    const nodes = rows.map(row => {
+      const card = document.createElement('div');
+      card.className = 'fm-transfer-row';
+      const label = document.createElement('strong');
+      label.textContent = (row.direction === 'upload' ? '↑ ' : '↓ ') + row.name;
+      const detail = document.createElement('small');
+      detail.textContent = row.device + ' · ' + row.path;
+      const status = document.createElement('small');
+      status.textContent = t('fm.task.' + row.state) + ' · ' + formatBytes(row.bytes) + ' / ' + formatBytes(row.total);
+      const bar = document.createElement('progress');
+      bar.max = Math.max(1,row.total);
+      bar.value = row.state === 'completed' ? bar.max : row.bytes;
+      const actions = document.createElement('div');
+      actions.className = 'standalone-history-actions';
+      if (row.state === 'interrupted' || row.state === 'failed') {
+        const retry = document.createElement('button');
+        retry.type = 'button'; retry.className = 'mini-btn';
+        retry.textContent = t('fm.taskRetry');
+        retry.addEventListener('click', () => {
+          const current = this.transferTasks.rows.get(row.id);
+          if (!current || current.state === 'active' || current.state === 'completed') return;
+          if (!taskRoute(current, this.app.companion.fileRoutes())) {
+            this.app.showToast(t('fm.notConnectedBanner')); return;
+          }
+          if (current.direction === 'upload') {
+            this.pendingUploadRetry = { id: current.id };
+            $('fmTransferRetryInput')?.click();
+          } else void this.retryTransfer(current.id);
+        });
+        actions.append(retry);
+      }
+      if (row.state !== 'active') {
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.className = 'mini-btn';
+        remove.textContent = t('fm.taskForget');
+        remove.addEventListener('click', () => this.transferTasks.forget(row.id));
+        actions.append(remove);
+      }
+      card.append(label,detail,status,bar,actions);
+      if (row.error) {
+        const error = document.createElement('small');
+        error.textContent = row.error; card.append(error);
+      }
+      return card;
+    });
+    if (!nodes.length) {
+      const empty = document.createElement('p');
+      empty.textContent = t('fm.taskEmpty'); nodes.push(empty);
+    }
+    host.replaceChildren(...nodes);
+  }
+
+  async retryTransfer(id, file = null) {
+    const row = this.transferTasks.rows.get(id);
+    if (!row || !['interrupted','failed'].includes(row.state)) return;
+    const route = taskRoute(row, this.app.companion.fileRoutes());
+    if (!route) { this.app.showToast(t('fm.notConnectedBanner')); return; }
+    try {
+      if (row.direction === 'download') {
+        const listing = await route.client.list(getParentRemotePath(row.path));
+        const entry = (listing.entries || []).find(item => item.path === row.path && !item.isDir &&
+          Number(item.size) === row.total && Number(item.modifiedMs || 0) === row.version);
+        if (!entry || !route.isOnline() || this.transferTasks.rows.get(id) !== row ||
+            !['interrupted','failed'].includes(row.state)) throw new Error(t('fm.taskFileChanged'));
+        const workspace = this.openDeviceWindow('files', route);
+        if (!workspace || workspace.client !== route.client) throw new Error(t('fm.deviceBusy'));
+        $('fmTransferDialog')?.close();
+        await workspace.downloadEntry(entry);
+      } else if (file) {
+        if (file.name !== row.name || file.size !== row.total) throw new Error(t('fm.taskFileChanged'));
+        const workspace = this.openDeviceWindow('files', route);
+        if (!workspace || workspace.client !== route.client) throw new Error(t('fm.deviceBusy'));
+        $('fmTransferDialog')?.close();
+        await workspace.uploadFiles([file], row);
+      }
+    } catch (error) { this.app.showToast(error?.message || t('fm.taskFileChanged')); }
+  }
+
+  focusDeviceWindow(workspace) {
+    for (const item of this.deviceWindows.values()) item.scope.classList.remove('fm-workspace-front');
+    workspace.scope.classList.add('fm-workspace-front');
+  }
+
+  syncDeviceWindows(routes) {
+    if (!this.deviceWindows) return;
+    for (const [fingerprint, workspace] of this.deviceWindows) {
+      if (workspace.route?.isOnline()) continue;
+      const replacement = routes.find(route => route.fingerprint?.toLowerCase() === fingerprint && route.isOnline());
+      if (replacement && !workspace.activeOperations && !workspace.apkInstallBusy) {
+        workspace.clearSessionCaches();
+        workspace.client = replacement.client;
+        workspace.route = replacement;
+        if (!workspace.el('fileManagerOverlay').hidden) workspace.open(workspace.activeTab, workspace.currentPath, replacement);
+      } else {
+        if (!workspace.activeOperations && !workspace.apkInstallBusy) {
+          workspace.clearSessionCaches();
+          workspace.renderEntries();
+        }
+        workspace.setStatusBanner(t('fm.notConnectedBanner'), 'warn');
+      }
+    }
+  }
+
+  open(initialTab = 'files', initialPath = '', route = this.app.companion.getFileRoute()) {
+    if (!route?.isOnline()) {
       this.app.showToast(t('fm.needConnectToast'));
       return;
     }
-    const overlay = $('fileManagerOverlay');
+    if (this.client !== route.client) {
+      if (this.activeOperations > 0 || this.apkInstallBusy) {
+        this.app.showToast(t('fm.deviceBusy'));
+        return;
+      }
+      this.clearSessionCaches();
+      this.currentPath = DEFAULT_REMOTE_ROOT;
+      this.client = route.client;
+    }
+    this.route = route;
+    const deviceLabel = this.el('fmDeviceLabel');
+    if (deviceLabel) deviceLabel.textContent = route.name || '';
+    const overlay = this.el('fileManagerOverlay');
     if (!overlay) return;
     overlay.hidden = false;
     if (initialPath) {
@@ -206,19 +540,21 @@ export class OpalFileBrowserController {
   }
 
   close() {
-    const overlay = $('fileManagerOverlay');
+    const overlay = this.el('fileManagerOverlay');
     if (overlay) overlay.hidden = true;
+    if (this.el('fmPreviewOverlay')) this.el('fmPreviewOverlay').hidden = true;
+    if (this.scope && this.scope.contains(document.activeElement)) document.activeElement.blur();
   }
 
   selectTab(tab) {
     this.activeTab = tab;
-    $('fmTabFilesBtn')?.classList.toggle('active', tab === 'files');
-    $('fmTabStorageBtn')?.classList.toggle('active', tab === 'storage');
-    $('fmTabApkBtn')?.classList.toggle('active', tab === 'apk');
+    this.el('fmTabFilesBtn')?.classList.toggle('active', tab === 'files');
+    this.el('fmTabStorageBtn')?.classList.toggle('active', tab === 'storage');
+    this.el('fmTabApkBtn')?.classList.toggle('active', tab === 'apk');
 
-    if ($('fmFilesPane')) $('fmFilesPane').hidden = tab !== 'files';
-    if ($('fmStoragePane')) $('fmStoragePane').hidden = tab !== 'storage';
-    if ($('fmApkPane')) $('fmApkPane').hidden = tab !== 'apk';
+    if (this.el('fmFilesPane')) this.el('fmFilesPane').hidden = tab !== 'files';
+    if (this.el('fmStoragePane')) this.el('fmStoragePane').hidden = tab !== 'storage';
+    if (this.el('fmApkPane')) this.el('fmApkPane').hidden = tab !== 'apk';
 
     if (tab === 'files') {
       void this.navigate(this.currentPath);
@@ -233,18 +569,18 @@ export class OpalFileBrowserController {
 
   selectStorageSubTab(sub) {
     this.storageSubTab = sub;
-    $('fmSubCategoriesBtn')?.classList.toggle('active', sub === 'categories');
-    $('fmSubFoldersBtn')?.classList.toggle('active', sub === 'folders');
-    $('fmSubAppsBtn')?.classList.toggle('active', sub === 'apps');
+    this.el('fmSubCategoriesBtn')?.classList.toggle('active', sub === 'categories');
+    this.el('fmSubFoldersBtn')?.classList.toggle('active', sub === 'folders');
+    this.el('fmSubAppsBtn')?.classList.toggle('active', sub === 'apps');
     this.renderStorageBody();
   }
 
   setStatusBanner(text, tone = '') {
-    renderStatusBanner($('fmStatusBanner'), text, tone);
+    renderStatusBanner(this.el('fmStatusBanner'), text, tone);
   }
 
   renderQuickNav() {
-    renderQuickNavList($('fmQuickNavList'), (path) => {
+    renderQuickNavList(this.el('fmQuickNavList'), (path) => {
       if (this.activeTab !== 'files') this.selectTab('files');
       void this.navigate(path);
     });
@@ -260,7 +596,7 @@ export class OpalFileBrowserController {
   }
 
   syncQuickNavActive() {
-    const host = $('fmQuickNavList');
+    const host = this.el('fmQuickNavList');
     if (!host) return;
     host.querySelectorAll('.fm-quick-nav-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.path === this.currentPath);
@@ -268,35 +604,42 @@ export class OpalFileBrowserController {
   }
 
   renderBreadcrumbs() {
-    renderBreadcrumbsBar($('fmBreadcrumbs'), this.currentPath, (p) => void this.navigate(p));
+    renderBreadcrumbsBar(this.el('fmBreadcrumbs'), this.currentPath, (p) => void this.navigate(p));
   }
 
   async refreshCurrentDir() {
-    if (!this.app.hasControlChannel()) {
+    if (!this.route?.isOnline()) {
       this.setStatusBanner(t('fm.notConnectedBanner'), 'warn');
       return;
     }
+    const request = ++this.directoryGeneration;
+    const client = this.client;
+    const path = this.currentPath;
     this.loading = true;
     this.setStatusBanner(t('fm.readingDir', { path: this.currentPath }));
     try {
-      const resp = await this.client.list(this.currentPath);
+      const resp = await client.list(path);
+      if (request !== this.directoryGeneration || client !== this.client) return;
       this.entries = resp.entries || [];
       this.setStatusBanner('');
     } catch (err) {
+      if (request !== this.directoryGeneration || client !== this.client) return;
       this.entries = [];
       this.setStatusBanner(err?.message || t('fm.readDirFail'), 'error');
     } finally {
-      this.loading = false;
-      this.renderEntries();
+      if (request === this.directoryGeneration && client === this.client) {
+        this.loading = false;
+        this.renderEntries();
+      }
     }
   }
 
   syncBatchBar() {
-    const bar = $('fmBatchBar');
+    const bar = this.el('fmBatchBar');
     if (!bar) return;
     const count = this.selectedPaths.size;
     bar.hidden = count === 0;
-    const label = $('fmSelectedCount');
+    const label = this.el('fmSelectedCount');
     if (label) label.textContent = t('fm.selectedCount', { count });
   }
 
@@ -306,7 +649,7 @@ export class OpalFileBrowserController {
     if (this.searchQuery) {
       list = list.filter((e) => e.name.toLowerCase().includes(this.searchQuery));
     }
-    renderEntriesList($('fmEntriesWrap'), {
+    renderEntriesList(this.el('fmEntriesWrap'), {
       list,
       viewMode: this.viewMode,
       loading: this.loading,
@@ -352,6 +695,8 @@ export class OpalFileBrowserController {
   }
 
   clearSessionCaches() {
+    ++this.directoryGeneration;
+    this.loading = false;
     this.thumbnailCache.clear();
     this.storageSummary = null;
     this.entries = [];
@@ -390,11 +735,11 @@ export class OpalFileBrowserController {
       const b64 = this._getCachedThumbnail(entry.path) || (await this.client.getThumbnail(entry.path));
       if (!b64) throw new Error(t('fm.thumbFail'));
       this._setCachedThumbnail(entry.path, b64);
-      const img = $('fmPreviewImg');
-      const title = $('fmPreviewTitle');
+      const img = this.el('fmPreviewImg');
+      const title = this.el('fmPreviewTitle');
       if (img) img.src = b64.startsWith('data:') ? b64 : `data:image/jpeg;base64,${b64}`;
       if (title) title.textContent = `${entry.name} (${formatBytes(entry.size)})`;
-      if ($('fmPreviewOverlay')) $('fmPreviewOverlay').hidden = false;
+      if (this.el('fmPreviewOverlay')) this.el('fmPreviewOverlay').hidden = false;
       this.setStatusBanner('');
     } catch (err) {
       this.setStatusBanner(err?.message || t('fm.previewFail'), 'error');
@@ -472,47 +817,200 @@ export class OpalFileBrowserController {
   }
 
   async downloadEntry(entry) {
-    if (!entry || entry.isDir) return;
+    if (!entry || entry.isDir || !this.route?.isOnline()) return;
+    const fp = String(this.route.fingerprint || '').toLowerCase();
+    const total = Number(entry.size);
+    const track = /^[a-f0-9]{64}$/.test(fp) && Number.isSafeInteger(total) && total >= 0 && total <= 4 * 1024 ** 3;
+    const task = track ? this.transferTasks.begin({ fingerprint: fp, device: this.route.name || fp.slice(0,8),
+      direction: 'download', path: entry.path, name: entry.name, total, version: Number(entry.modifiedMs || 0) }) : null;
+    if (track && !task) return;
+    try { await this.performDownload(entry, task); }
+    catch (error) { this.transferTasks.finish(task, 'failed', error?.message); throw error; }
+    finally { this.transferTasks.finish(task, 'failed', t('fm.downloadFail', { name: entry.name })); }
+  }
+
+  async performDownload(entry, task) {
+    const progress = received => this.transferTasks.progress(task, received);
+    const finish = (state, error) => this.transferTasks.finish(task, state, error);
     const desktop = this.app.desktop;
     const useNativeStream = desktop?.enabled && typeof desktop.beginFileDownload === 'function';
-    let sessionId = '';
-    this.setStatusBanner(t('fm.downloading', { name: entry.name }));
-
-    try {
-      if (useNativeStream) {
-        const begun = await desktop.beginFileDownload({ fileName: entry.name, subdir: 'downloads' });
+    const client = this.client;
+    const fp = String(this.route.fingerprint || '').toLowerCase();
+    const total = Number(entry.size);
+    const route = this.route;
+    if (useNativeStream && typeof desktop.suspendFileDownload === 'function' &&
+        /^[a-f0-9]{64}$/.test(fp) && Number.isSafeInteger(total) && total >= 0 && total <= 4 * 1024 ** 3) {
+      const key = JSON.stringify([fp, entry.path, total, Number(entry.modifiedMs || 0)]);
+      let sessionId = '';
+      try {
+        const checkpointKey = await hashBlob(new Blob([key]));
+        if (!route.isOnline()) throw new Error('Disconnected');
+        const begun = await desktop.beginFileDownload({ fileName: entry.name, subdir: 'downloads',
+          checkpointKey, expectedTotal: total });
         sessionId = begun.sessionId;
-      }
-
-      const result = await this.client.pullFile(entry.path, {
-        onChunk: useNativeStream
-          ? async (chunkBytes) => {
-              await desktop.writeFileDownloadChunk({ sessionId, bytes: chunkBytes });
-            }
-          : null,
-        onProgress: (received, total) => {
-          const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 0;
-          this.setStatusBanner(t('fm.downloadingProgress', { name: entry.name, pct, received: formatBytes(received) }));
-        },
-      });
-
-      if (useNativeStream) {
+        const checkpoint = await desktop.fileDownloadCheckpoint({ sessionId });
+        if (!route.isOnline()) throw new Error('Disconnected');
+        await client.pullFile(entry.path, {
+          resume: checkpoint.offset ? { ...checkpoint, total } : null,
+          onStart: ({ totalSize }) => {
+            if (totalSize !== total) throw new Error('Remote file size changed');
+          },
+          onChunk: bytes => desktop.writeFileDownloadChunk({ sessionId, bytes }),
+          onProgress: (received, size) => {
+            progress(received);
+            this.setStatusBanner(t('fm.downloadingProgress', {
+              name: entry.name, pct: size > 0 ? Math.round(received / size * 100) : 100, received: formatBytes(received),
+            }));
+          },
+        });
         const done = await desktop.finishFileDownload({ sessionId });
         sessionId = '';
+        finish('completed');
         this.setStatusBanner(t('fm.downloadedTo', { path: done.savedPath }), 'ok');
         this.app.showToast(t('fm.downloadedToast', { name: entry.name }), {
           actionText: t('cast.openLocationAction'),
           actionFn: () => void desktop.revealInExplorer(done.savedPath),
         });
-      } else if (result.bytes) {
-        triggerBrowserBlobDownload(result.bytes, result.fileName || entry.name);
-        this.setStatusBanner(`${t('fm.downloadedToast', { name: entry.name })} (${formatBytes(result.receivedBytes)})`, 'ok');
+      } catch (error) {
+        const preserve = !!sessionId && !error?.resumeRejected && !route.isOnline();
+        if (sessionId) {
+          try {
+            if (preserve) await desktop.suspendFileDownload({ sessionId });
+            else await desktop.abortFileDownload({ sessionId });
+          } catch (cleanupError) {
+            this.setStatusBanner(cleanupError?.message || 'Checkpoint close failed', 'error');
+            return;
+          }
+        }
+        finish(preserve ? 'interrupted' : 'failed', error?.message);
+        this.setStatusBanner(preserve ? t('fm.resumeAvailable') : error?.message || t('fm.downloadFail', { name: entry.name }), preserve ? 'warn' : 'error');
       }
+      return;
+    }
+    if (!useNativeStream && supportsBrowserDownloadStore() && /^[a-f0-9]{64}$/.test(fp) &&
+        Number.isSafeInteger(total) && total >= 0 && total <= 4 * 1024 ** 3) {
+      const key = JSON.stringify([fp, entry.path, total, Number(entry.modifiedMs || 0)]);
+      let disk = null;
+      let preserve = false;
+      try {
+        this.setStatusBanner(t('fm.downloading', { name: entry.name }));
+        disk = await openBrowserDownload(key, total, () => route.isOnline());
+        if (!route.isOnline()) throw new Error('Disconnected');
+        const result = await client.pullFile(entry.path, {
+          resume: disk.offset ? { offset: disk.offset, total, prefix: disk.prefix } : null,
+          onStart: ({ totalSize }) => {
+            if (totalSize !== total) throw new Error('Remote file size changed');
+          },
+          onChunk: bytes => disk.write(bytes),
+          onProgress: (received, size) => {
+            progress(received);
+            this.setStatusBanner(t('fm.downloadingProgress', {
+              name: entry.name, pct: size > 0 ? Math.round(received / size * 100) : 100, received: formatBytes(received),
+            }));
+          },
+        });
+        const file = await disk.finish();
+        preserve = true;
+        triggerBrowserBlobDownload(file, result.fileName || entry.name);
+        finish('completed');
+        this.setStatusBanner(t('fm.downloadedToast', { name: entry.name }), 'ok');
+      } catch (error) {
+        preserve = !!disk && !error?.resumeRejected && !route.isOnline();
+        finish(preserve ? 'interrupted' : 'failed', error?.message);
+        this.setStatusBanner(preserve ? t('fm.resumeAvailable') : error?.message || t('fm.downloadFail', { name: entry.name }), preserve ? 'warn' : 'error');
+      } finally {
+        if (disk) await disk.close(preserve).catch(error => this.setStatusBanner(error?.message || 'Checkpoint close failed', 'error'));
+      }
+      return;
+    }
+    // Browser checkpoint storage is bounded. Native downloads stream to disk.
+    const resumable = /^[a-f0-9]{64}$/.test(fp) && Number.isSafeInteger(total) && total > 0 &&
+      total <= (useNativeStream ? 4 * 1024 ** 3 : 64 * 1024 ** 2) &&
+      (useNativeStream ? typeof desktop.fileDownloadCheckpoint === 'function' : !!globalThis.crypto?.subtle);
+    const key = resumable ? JSON.stringify([fp, entry.path, total, Number(entry.modifiedMs || 0)]) : '';
+    if (key && this.downloadCheckpoints.get(key)?.busy) return;
+    let job = key ? this.downloadCheckpoints.get(key) : null;
+    if (!job) {
+      job = { sessionId: '', chunks: [], received: 0, busy: true, total };
+      if (key) {
+        // Retain at most four native jobs or one browser job (64 MiB).
+        const cap = useNativeStream ? 4 : 1;
+        while (this.downloadCheckpoints.size >= cap) {
+          const victim = Array.from(this.downloadCheckpoints.entries()).find(([, value]) => !value.busy);
+          if (!victim) break;
+          this.downloadCheckpoints.delete(victim[0]);
+          if (victim[1].sessionId) void desktop.abortFileDownload({ sessionId: victim[1].sessionId }).catch(() => {});
+        }
+        if (this.downloadCheckpoints.size >= cap) {
+          this.setStatusBanner(t('fm.deviceBusy'), 'warn');
+          return;
+        }
+        this.downloadCheckpoints.set(key, job);
+      }
+    }
+    job.busy = true;
+    this.setStatusBanner(t('fm.downloading', { name: entry.name }));
+    try {
+      let resume = null;
+      if (useNativeStream) {
+        if (!job.sessionId) {
+          const begun = await desktop.beginFileDownload({ fileName: entry.name, subdir: 'downloads' });
+          job.sessionId = begun.sessionId;
+        } else {
+          const checkpoint = await desktop.fileDownloadCheckpoint({ sessionId: job.sessionId });
+          if (checkpoint.offset > 0) resume = { ...checkpoint, total };
+          job.received = checkpoint.offset;
+        }
+      } else if (key && job.received > 0) {
+        const data = await new Blob(job.chunks).arrayBuffer();
+        const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+        const prefix = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+        resume = { offset: data.byteLength, total, prefix };
+      }
+      const result = await client.pullFile(entry.path, {
+        resume,
+        onStart: key ? ({ totalSize }) => {
+          if (totalSize !== total) throw new Error('Remote file size changed; refresh the directory');
+        } : null,
+        onChunk: useNativeStream
+          ? async (bytes) => { job.received = await desktop.writeFileDownloadChunk({ sessionId: job.sessionId, bytes }); }
+          : key ? (bytes) => {
+              if (job.received + bytes.byteLength > total) throw new Error('Download size changed');
+              job.chunks.push(bytes);
+              job.received += bytes.byteLength;
+            } : null,
+        onProgress: (received, size) => {
+          progress(received);
+          const pct = size > 0 ? Math.min(100, Math.round((received / size) * 100)) : 0;
+          this.setStatusBanner(t('fm.downloadingProgress', { name: entry.name, pct, received: formatBytes(received) }));
+        },
+      });
+      if (useNativeStream) {
+        const done = await desktop.finishFileDownload({ sessionId: job.sessionId });
+        job.sessionId = '';
+        this.setStatusBanner(t('fm.downloadedTo', { path: done.savedPath }), 'ok');
+        this.app.showToast(t('fm.downloadedToast', { name: entry.name }), {
+          actionText: t('cast.openLocationAction'),
+          actionFn: () => void desktop.revealInExplorer(done.savedPath),
+        });
+      } else {
+        triggerBrowserBlobDownload(key ? new Blob(job.chunks) : result.bytes, result.fileName || entry.name);
+        this.setStatusBanner(t('fm.downloadedToast', { name: entry.name }), 'ok');
+      }
+      if (key) this.downloadCheckpoints.delete(key);
+      finish('completed');
     } catch (err) {
-      if (useNativeStream && sessionId) {
-        await desktop.abortFileDownload({ sessionId }).catch(() => {});
+      if (key && job.received > 0 && !err?.resumeRejected && !route.isOnline()) {
+        finish('interrupted', err?.message);
+        this.setStatusBanner(t('fm.resumeAvailable'), 'warn');
+      } else {
+        if (key) this.downloadCheckpoints.delete(key);
+        if (job.sessionId) await desktop.abortFileDownload({ sessionId: job.sessionId }).catch(() => {});
+        finish('failed', err?.message);
+        this.setStatusBanner(err?.message || t('fm.downloadFail', { name: entry.name }), 'error');
       }
-      this.setStatusBanner(err?.message || t('fm.downloadFail', { name: entry.name }), 'error');
+    } finally {
+      job.busy = false;
     }
   }
 
@@ -535,27 +1033,88 @@ export class OpalFileBrowserController {
     await this.confirmDelete(selected);
   }
 
-  async uploadFiles(files) {
-    if (!files?.length) return;
+  async uploadFiles(files, retryTask = null) {
+    if (!files?.length || !this.route?.isOnline()) return;
+    const route = this.route;
+    const client = this.client;
+    const fp = String(route.fingerprint || '').toLowerCase();
+    if (retryTask && (retryTask.fingerprint !== fp || files.length !== 1)) return;
+    const directory = retryTask ? getParentRemotePath(retryTask.path) : this.currentPath;
     for (const file of files) {
+      if (!route.isOnline()) return;
       this.setStatusBanner(t('fm.uploading', { name: file.name }));
+      let key = '', job = null, task = null;
       try {
-        await this.client.uploadFile(file, {
+        const remoteName = joinRemotePath(directory, file.name);
+        if (!remoteName || !file.name || /[\\/]/.test(file.name) || file.name === '.' || file.name === '..') throw new Error('Invalid file name');
+        if (/^[a-f0-9]{64}$/.test(fp) && globalThis.crypto?.getRandomValues &&
+            typeof file.slice === 'function' && Number.isSafeInteger(file.size) && file.size <= 4 * 1024 ** 3) {
+          const hash = await hashBlob(file, { alive: () => route.isOnline() });
+          if (retryTask && (remoteName !== retryTask.path || file.size !== retryTask.total || hash !== retryTask.version)) {
+            throw new Error(t('fm.taskFileChanged'));
+          }
+          task = this.transferTasks.begin({ fingerprint: fp, device: route.name || fp.slice(0,8),
+            direction: 'upload', path: remoteName, name: file.name, total: file.size, version: hash });
+          if (!task) return;
+          key = JSON.stringify([fp, remoteName, file.size, hash]);
+          job = this.uploadCheckpoints.get(key);
+          if (job?.busy) { job = null; return; }
+          if (job && Date.now() - job.updated >= UPLOAD_TTL) {
+            this.uploadCheckpoints.delete(key);
+            job = null;
+          }
+          if (!job) {
+            if (this.uploadCheckpoints.size >= 8) {
+              const victim = Array.from(this.uploadCheckpoints.entries()).find(([, value]) => !value.busy);
+              if (!victim) return;
+              this.uploadCheckpoints.delete(victim[0]);
+            }
+            job = { token: hexBytes(crypto.getRandomValues(new Uint8Array(32))), hash, attempted: false, busy: false, updated: Date.now() };
+            this.uploadCheckpoints.set(key, job);
+          }
+          job.busy = true;
+        }
+        if (retryTask && !task) throw new Error(t('fm.taskFileChanged'));
+        if (!route.isOnline()) throw new Error('Disconnected');
+        const resume = job ? { token: job.token, hash: job.hash, allowLegacy: !job.attempted } : null;
+        if (job) {
+          job.attempted = true;
+          job.updated = Date.now();
+          this.saveUploadCheckpoints();
+        }
+        await client.uploadFile(file, {
+          remoteName,
+          resume,
           onProgress: (sent, total) => {
+            this.transferTasks.progress(task, sent);
             const pct = total > 0 ? Math.round((sent / total) * 100) : 100;
             this.setStatusBanner(t('fm.uploadingProgress', { name: file.name, pct }));
           },
         });
+        if (key) this.uploadCheckpoints.delete(key);
+        this.saveUploadCheckpoints();
+        this.transferTasks.finish(task, 'completed');
         this.app.showToast(t('fm.uploadedToast', { name: file.name }));
       } catch (err) {
-        this.setStatusBanner(err?.message || t('fm.uploadFail', { name: file.name }), 'error');
+        if (job && (!route.isOnline() || err?.uploadOutcomeUnknown)) {
+          this.transferTasks.finish(task, 'interrupted', err?.message);
+          job.updated = Date.now();
+          this.saveUploadCheckpoints();
+          this.setStatusBanner(t('fm.uploadResumeAvailable'), 'warn');
+        } else {
+          this.transferTasks.finish(task, 'failed', err?.message);
+          if (key) this.uploadCheckpoints.delete(key);
+          this.saveUploadCheckpoints();
+          this.setStatusBanner(err?.message || t('fm.uploadFail', { name: file.name }), 'error');
+        }
         return;
+      } finally {
+        if (job) job.busy = false;
+        this.transferTasks.finish(task, 'failed', t('fm.uploadFail', { name: file.name }));
       }
     }
     this.setStatusBanner(t('fm.uploadDone'), 'ok');
-    if (this.currentPath.startsWith('/sdcard/Download')) {
-      await this.refreshCurrentDir();
-    }
+    if (route.isOnline() && this.currentPath === directory && this.client === client) await this.refreshCurrentDir();
   }
 
   async promptMkdir() {
@@ -623,12 +1182,12 @@ export class OpalFileBrowserController {
   }
 
   renderStorage() {
-    renderStorageOverview($('fmStorageOverview'), this.storageSummary, this.storageLoading);
+    renderStorageOverview(this.el('fmStorageOverview'), this.storageSummary, this.storageLoading);
     this.renderStorageBody();
   }
 
   renderStorageBody() {
-    const host = $('fmStorageBody');
+    const host = this.el('fmStorageBody');
     if (!host) return;
     host.textContent = '';
     const summary = this.storageSummary;
@@ -648,14 +1207,23 @@ export class OpalFileBrowserController {
         this.selectTab('files');
       });
     } else {
-      renderStorageApps(host, summary, (pkg, label) => this.app.launchPopoutByPackage(pkg, label));
+      renderStorageApps(host, summary, (pkg, label) => {
+        // Launching a window is a casting action, not a file operation.
+        // Do not route an app selected on another phone to the cast target.
+        const active = this.app.companion.getFileRoute();
+        if (!this.route?.isOnline() || active?.client !== this.client) {
+          this.app.showToast(t('fm.selectCastTarget'));
+          return;
+        }
+        this.app.launchPopoutByPackage(pkg, label);
+      });
     }
   }
 
   // ==================== WIRELESS APK INSTALLER ====================
 
   _renderApkProgress(opts) {
-    renderApkProgressCard(opts);
+    renderApkProgressCard(opts, this.el);
   }
 
   async uploadAndInstallApk(file) {
@@ -726,8 +1294,8 @@ export class OpalFileBrowserController {
   }
 
   async _runApkInstall(remotePath, format) {
-    const replaceExisting = $('fmApkReplaceCheck') ? $('fmApkReplaceCheck').checked : true;
-    const allowDowngrade = $('fmApkDowngradeCheck') ? $('fmApkDowngradeCheck').checked : false;
+    const replaceExisting = this.el('fmApkReplaceCheck') ? this.el('fmApkReplaceCheck').checked : true;
+    const allowDowngrade = this.el('fmApkDowngradeCheck') ? this.el('fmApkDowngradeCheck').checked : false;
     this._renderApkProgress({
       stageLabel: t('fm.apkSentPreparing'),
       progress: 50,

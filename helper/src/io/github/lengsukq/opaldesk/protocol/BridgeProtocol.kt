@@ -9,7 +9,9 @@ import android.util.Log
  * and caller UID / Binder descriptor trust verification.
  */
 object BridgeProtocol {
-    const val PROTOCOL_VERSION = 2
+    const val PROTOCOL_VERSION = 4
+    // Only used in token-scoped host trackpad gesture packets; never sent as a mouse button.
+    const val TRACKPAD_TOUCH_SWIPE = 0x40000000
     const val BINDER_DESC = "io.github.lengsukq.opaldesk.daemon.IBridgeControl"
     const val CTL_SOCKET_NAME = "io.github.lengsukq.opaldesk.daemon.ctl"
     const val ACTION_NEED_BINDER = "io.github.lengsukq.opaldesk.daemon.NEED_BINDER"
@@ -30,6 +32,8 @@ object BridgeProtocol {
     const val PROVIDER_METHOD_MEDIA_ACTION = "mediaAction"
     const val PROVIDER_METHOD_CALL_ACTION = "callAction"
     const val PROVIDER_METHOD_INPUT_ACTION = "inputAction"
+    const val PROVIDER_METHOD_TRACKPAD_GESTURE = "trackpadGesture"
+    const val PROVIDER_METHOD_HOST_BLACKOUT = "hostBlackout"
 
     const val EXTRA_CALLBACK_BINDER = "cb"
     const val EXTRA_PROC_TOKEN = "proc"
@@ -58,7 +62,8 @@ object BridgeProtocol {
     object Tx {
         const val GET_DAEMON_STATUS = 10
         const val GET_SCENE_SNAPSHOT = 11
-        const val OPEN_WINDOW = 12
+        // Transaction 12 retired: old window-profile parcel layout.
+        const val OPEN_WINDOW = 68
         const val ATTACH_WINDOW_SURFACE = 13
         const val DETACH_WINDOW_SURFACE = 14
         const val UPDATE_WINDOW_FRAME = 15
@@ -91,6 +96,32 @@ object BridgeProtocol {
         const val GET_ADVANCED_CONFIG_STATE = 42
         const val SET_REMOTE_MEDIA_CONFIG = 43
         const val SET_AUDIO_ROUTE_MODE = 44
+        const val SET_CAST_AUDIO_BITRATE = 80
+        const val SET_PSEUDO_BLACKOUT_MODE = 81
+        const val HOST_BLACKOUT_DISMISSED = 82
+        // 83/84 retired: old parcel layout.
+        const val SET_BETA_PERIPHERAL_LOCK = 93
+        const val GET_BETA_PERIPHERAL_STATE = 94
+        const val GET_GAMESTREAM_STATE = 85
+        const val ACQUIRE_DESKTOP_OWNERSHIP = 96
+        const val RELEASE_DESKTOP_OWNERSHIP = 97
+        const val DESKTOP_RENDERER_READY = 98
+        const val RESERVE_PHYSICAL_LAUNCH = 100
+        const val CANCEL_PHYSICAL_LAUNCH = 101
+        const val INJECT_NATIVE_WINDOW_MOTION = 102
+        const val OPEN_USB_REVERSE = 103
+        const val CLOSE_USB_REVERSE = 104
+        const val USB_REVERSE_STATE = 105
+        const val INJECT_NATIVE_WINDOW_KEY = 106
+        const val REMOTE_INPUT_HIT_MAP = 107
+        const val GAMESTREAM_COMMAND = 86
+        const val OFFICIAL_PLUGIN_STATE = 87
+        const val OFFICIAL_PLUGIN_INSTALL = 88
+        const val OFFICIAL_PLUGIN_UNINSTALL = 89
+        const val OFFICIAL_PLUGIN_VERIFY_MANIFEST = 90
+        const val OFFICIAL_PLUGIN_SETTINGS = 91
+        const val OFFICIAL_PLUGIN_SETTING_CHANGE = 92
+        const val OFFICIAL_PLUGIN_EXPORT_IPV6 = 95
         const val LAUNCH_EXTERNAL_DESKTOP = 45
         const val SET_DEX_IME_CONFIG = 46
         const val SET_DEX_IME_SESSION_ACTIVE = 47
@@ -106,6 +137,18 @@ object BridgeProtocol {
         const val INPUT_BINDING_CAPTURE = 57
         const val SET_FORCE_PHONE_SPEAKER = 58
         const val SET_WIRED_DISPLAY_ROTATION = 59
+        // Transaction 60 retired: old independent-window parcel layout.
+        const val OPEN_INDEPENDENT_WINDOW = 69
+        const val HOLD_RESOURCE_RECLAIM = 61
+        const val RELEASE_LOCAL_INPUT = 62
+        const val PREPARE_WIDGET_ACTION = 65
+        const val PREPARE_UNINSTALL = 66
+        const val AUTOMATION_TAP = 67
+        const val SET_MOUSE_AUTO_EDGE_CONFIG = 108
+        const val ENABLE_CONNECTED_EXTERNAL_DISPLAYS = 109
+        const val SET_EXCLUDE_FROM_RECENTS = 110
+        const val QUERY_APP_SHORTCUTS = 111
+        const val OPEN_SHORTCUT_WINDOW = 112
         const val SHUTDOWN = 99
     }
 
@@ -142,6 +185,12 @@ object BridgeProtocol {
         const val NATIVE_1X = 2
     }
 
+    object WindowPreset {
+        const val PORTRAIT = 0
+        const val TABLET = 1
+        const val DESKTOP = 2
+    }
+
     object ExternalScaling {
         const val SMART_AUTO = 0
         const val NATIVE_1TO1 = 1
@@ -162,6 +211,7 @@ object BridgeProtocol {
     object TlsBindScope {
         const val ALL = 0
         const val USB_TETHER_ONLY = 1
+        const val PUBLIC_IPV6 = 2
     }
 
     object RemoteSink {
@@ -190,11 +240,12 @@ object BridgeProtocol {
         const val RELEASE_EXTERNAL = 4
     }
 
-    object Profile {
-        const val AUTO = 0
-        const val DESKTOP = 1
-        const val PORTRAIT = 2
-        const val TABLET = 3
+    object MouseEntryEdge {
+        const val NONE = 0
+        const val LEFT = 1
+        const val TOP = 2
+        const val RIGHT = 3
+        const val BOTTOM = 4
     }
 
     object WinState {
@@ -205,6 +256,8 @@ object BridgeProtocol {
 
     object Presentation {
         const val FLOATING = "FLOATING"
+        const val STAGE_AREA = "STAGE_AREA"
+        const val STAGE_RESTORE = "STAGE_RESTORE"
         const val MAXIMIZED = "MAXIMIZED"
         const val FULLSCREEN = "FULLSCREEN"
         const val SNAP_LEFT = "SNAP_LEFT"
@@ -218,13 +271,12 @@ object BridgeProtocol {
     object WinAction {
         const val FOCUS = 1
         const val MINIMIZE = 2
+        const val STAGE_PARK = 13
         const val TOGGLE_MAXIMIZE = 3
         const val CLOSE = 4
         const val SEND_BACK = 5
         const val WAKE = 6
-        const val SET_PROFILE_DESKTOP = 7
-        const val SET_PROFILE_PORTRAIT = 8
-        const val SET_PROFILE_TABLET = 9
+        // Actions 7, 8, 9 and 13 are retired.
         const val RELOAD_APP = 10
         const val TOGGLE_FULLSCREEN = 11
         const val TOGGLE_ORIENTATION = 12

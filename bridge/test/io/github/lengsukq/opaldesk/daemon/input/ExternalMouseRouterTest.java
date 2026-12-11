@@ -37,6 +37,21 @@ public class ExternalMouseRouterTest {
     }
 
     @Test
+    public void standaloneExternalTouchpadsAndRelativePointersRouteAndInternalDevicesDoNot() {
+        for (int source : new int[]{MouseRoutingPolicy.SOURCE_TOUCHPAD, MouseRoutingPolicy.SOURCE_MOUSE_RELATIVE}) {
+            assertTrue(MouseRoutingPolicy.shouldRouteDevice("Bluetooth Trackpad", source, false, true));
+            assertTrue(MouseRoutingPolicy.isDedicatedPhysicalMouse("Bluetooth Trackpad", source, 0, false, true));
+            assertFalse(MouseRoutingPolicy.shouldRouteDevice("Built-in Trackpad", source, false, false));
+            assertFalse(MouseRoutingPolicy.shouldRouteDevice("Virtual Trackpad", source, true, true));
+            assertFalse(MouseRoutingPolicy.shouldRouteDevice("OpalDesk Virtual Pointer 21", source, false, true));
+        }
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse("External Touchscreen", MouseRoutingPolicy.SOURCE_TOUCHSCREEN, false, true));
+        assertFalse(MouseRoutingPolicy.isPhysicalKeyboardForWindowRouting("Bluetooth Keyboard Touchpad",
+                MouseRoutingPolicy.SOURCE_KEYBOARD | MouseRoutingPolicy.SOURCE_TOUCHPAD,
+                MouseRoutingPolicy.KEYBOARD_TYPE_ALPHABETIC, false, true, false));
+    }
+
+    @Test
     public void shouldRoutePhysicalExternalAlphabeticKeyboardsOnly() {
         // Real external Bluetooth / USB keyboard -> routed to external/casted display
         assertTrue(MouseRoutingPolicy.shouldRouteDevice(
@@ -123,7 +138,7 @@ public class ExternalMouseRouterTest {
         assertTrue(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_HOVER_EXIT));
         assertTrue(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_SCROLL));
 
-        // ACTION_BUTTON_PRESS (11) & ACTION_BUTTON_RELEASE (12) must NEVER be injected via injectInputEvent
+        // 触摸兼容模式不注入按钮事件；原生模式保留完整 WebView 鼠标序列。
         assertFalse(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_BUTTON_PRESS));
         assertFalse(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_BUTTON_RELEASE));
         assertFalse(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_DOWN));
@@ -155,6 +170,26 @@ public class ExternalMouseRouterTest {
                 MouseRoutingPolicy.ACTION_HOVER_MOVE, true, 0, false));
         assertFalse(MouseRoutingPolicy.shouldMapPrimaryMouseClickToTouch(
                 MouseRoutingPolicy.ACTION_SCROLL, true, 0, false));
+
+        // Default is native mouse, not an emulated touchscreen.
+        assertFalse(MouseRoutingPolicy.useTouchCompatibility(
+                MouseRoutingPolicy.ACTION_DOWN, true, MouseRoutingPolicy.BUTTON_PRIMARY, false, false, false));
+        assertTrue(MouseRoutingPolicy.useTouchCompatibility(
+                MouseRoutingPolicy.ACTION_DOWN, true, MouseRoutingPolicy.BUTTON_PRIMARY, false, true, false));
+        assertTrue(MouseRoutingPolicy.useTouchCompatibility(
+                MouseRoutingPolicy.ACTION_DOWN, true, MouseRoutingPolicy.BUTTON_PRIMARY, false, false, true));
+        // Changing compatibility during a contact cannot change its source.
+        assertTrue(MouseRoutingPolicy.useTouchCompatibility(
+                MouseRoutingPolicy.ACTION_UP, true, 0, true, false, false));
+        assertFalse(MouseRoutingPolicy.useTouchCompatibility(
+                MouseRoutingPolicy.ACTION_MOVE, true, MouseRoutingPolicy.BUTTON_PRIMARY, false, true, false));
+        assertFalse(MouseRoutingPolicy.useTouchCompatibility(
+                MouseRoutingPolicy.ACTION_DOWN, true, MouseRoutingPolicy.BUTTON_SECONDARY, false, true, false));
+        assertEquals(MouseRoutingPolicy.BUTTON_PRIMARY, MouseRoutingPolicy.nativeContactButton(MouseRoutingPolicy.BUTTON_PRIMARY));
+        assertEquals(MouseRoutingPolicy.BUTTON_SECONDARY, MouseRoutingPolicy.nativeContactButton(MouseRoutingPolicy.BUTTON_SECONDARY));
+        assertEquals(MouseRoutingPolicy.BUTTON_TERTIARY, MouseRoutingPolicy.nativeContactButton(MouseRoutingPolicy.BUTTON_TERTIARY));
+        assertEquals(0, MouseRoutingPolicy.nativeContactButton(MouseRoutingPolicy.BUTTON_PRIMARY | MouseRoutingPolicy.BUTTON_SECONDARY));
+        assertEquals(0, MouseRoutingPolicy.nativeContactButton(MouseRoutingPolicy.BUTTON_BACK));
 
         // UHID pre-press positioning report prevents single-click-from-old-coord drag swallow
         assertTrue(MouseRoutingPolicy.needsPrePressPositionReport(0, 1, 100, 100, 420, 360));
@@ -558,7 +593,7 @@ public class ExternalMouseRouterTest {
     @Test
     public void explicitSetMouseTargetForcesRebindEvenWhenSameTargetCached() throws Exception {
         File tmpDir = java.nio.file.Files.createTempDirectory("opal_mouse_router_test").toFile();
-        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"));
         final int[] bindCount = {0};
         final int[] unbindCount = {0};
 
@@ -653,10 +688,38 @@ public class ExternalMouseRouterTest {
                 false, true));
         assertTrue(MouseRoutingPolicy.isPhysicalMouse(
                 "BT5.0 Mouse", MouseRoutingPolicy.SOURCE_MOUSE, false, true));
+        // Built-in / Pogo-Pin tablet keyboard touchpads (isExternal=false, SOURCE_MOUSE|SOURCE_TOUCHPAD)
+        // must qualify for external display routing while touchscreens and virtual devices stay excluded
+        assertTrue(MouseRoutingPolicy.isPhysicalMouse(
+                "Xiaomi Touch",
+                MouseRoutingPolicy.SOURCE_MOUSE | MouseRoutingPolicy.SOURCE_TOUCHPAD,
+                false,
+                false));
+        assertTrue(MouseRoutingPolicy.isDedicatedPhysicalMouse(
+                "Xiaomi Touch",
+                MouseRoutingPolicy.SOURCE_MOUSE | MouseRoutingPolicy.SOURCE_TOUCHPAD,
+                0,
+                false,
+                false));
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse(
+                "NVTCapacitiveTouchScreen",
+                MouseRoutingPolicy.SOURCE_TOUCHSCREEN,
+                false,
+                false));
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse(
+                "Touchscreen With Mouse Flag",
+                MouseRoutingPolicy.SOURCE_MOUSE | MouseRoutingPolicy.SOURCE_TOUCHPAD | MouseRoutingPolicy.SOURCE_TOUCHSCREEN,
+                false,
+                false));
+        assertFalse(MouseRoutingPolicy.isPhysicalMouse(
+                "Virtual Touchpad",
+                MouseRoutingPolicy.SOURCE_MOUSE | MouseRoutingPolicy.SOURCE_TOUCHPAD,
+                true,
+                false));
 
         // Repeated MOUSE_TARGET_PIN_LOCAL_DISPLAY0 (e.g. DesktopActivity onStart + onResume) must not churn
         File tmpDir = java.nio.file.Files.createTempDirectory("opal_mouse_pin_test").toFile();
-        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"));
         final int[] bindCount = {0};
         final int[] unbindCount = {0};
         ExternalMouseEventSynthesizer fakeSynth = new ExternalMouseEventSynthesizer(null) {
@@ -702,7 +765,7 @@ public class ExternalMouseRouterTest {
         // End-to-end router check on BOTH external monitor (displayId=2) and Display 0:
         // Mouse binds; pure keyboard AND composite BT mechanical keyboard (T88-BT2) never bind!
         File tmpDir = java.nio.file.Files.createTempDirectory("opal_mouse_only_test").toFile();
-        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"));
         java.util.List<String> boundDescriptors = new java.util.ArrayList<>();
         ExternalMouseEventSynthesizer fakeSynth = new ExternalMouseEventSynthesizer(null) {
             @Override boolean isReady() { return true; }
@@ -747,7 +810,7 @@ public class ExternalMouseRouterTest {
     @Test
     public void externalDisplayImePolicyOverridePersistsAndRecoversAfterCrash() throws Exception {
         File tmpDir = java.nio.file.Files.createTempDirectory("opal_ext_ime_recover_test").toFile();
-        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"));
         java.util.List<String> policyCalls = new java.util.ArrayList<>();
 
         ExternalMouseEventSynthesizer synth1 = new ExternalMouseEventSynthesizer(null) {

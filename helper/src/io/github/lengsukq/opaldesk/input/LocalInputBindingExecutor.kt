@@ -68,6 +68,7 @@ object LocalInputBindingExecutor {
                 "meta=0x${metaMask.toString(16)} -> action=${action.actionId}",
         )
         recordRecentMatchedEvent(triggerType, code, metaMask, action)
+        if (io.github.lengsukq.opaldesk.compositor.WorkspaceStageInputRouter.handle(action, win?.windowId)) return true
 
         when (action) {
             InputBindingAction.BACK -> {

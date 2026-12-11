@@ -1,0 +1,5 @@
+<resources>
+    <string name="taskbar_fs_drag">Drag fullscreen controls</string>
+    <string name="taskbar_fs_back">Back in app</string>
+    <string name="taskbar_fs_exit_app">Exit App Fullscreen</string>
+</resources>

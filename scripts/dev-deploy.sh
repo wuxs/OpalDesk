@@ -20,7 +20,7 @@ Options:
   -s, --serial <id>   Target ADB device serial
       --release       Build & install release variant instead of debug
       --skip-build    Skip Gradle build/install; only push & run start_opaldesk.sh
-  -l, --logs          Tail both daemon log (/data/local/tmp/opaldesk.log) and logcat
+  -l, --logs          Tail both daemon log (/data/local/tmp/opaldesk/logs/opaldesk.log) and logcat
   -h, --help          Show this help message
 EOF
 }
@@ -179,7 +179,7 @@ if [[ "$TAIL_LOGS" -eq 1 ]]; then
   trap cleanup EXIT
 
   # Run each pipeline in a subshell so cleanup kills both adb and sed without leaving orphan processes.
-  ( "${ADB_CMD[@]}" shell "tail -F /data/local/tmp/opaldesk.log 2>/dev/null" | sed 's/^/[daemon] /' ) &
+  ( "${ADB_CMD[@]}" shell "tail -F /data/local/tmp/opaldesk/logs/opaldesk.log 2>/dev/null" | sed 's/^/[daemon] /' ) &
   PIDS+=($!)
   ( "${ADB_CMD[@]}" logcat -v time OpalDesk:V OpalDeskApp:V AndroidRuntime:E '*:S' | sed 's/^/[helper] /' ) &
   PIDS+=($!)

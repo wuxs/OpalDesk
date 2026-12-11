@@ -11,7 +11,11 @@ import android.widget.Toast
 import io.github.lengsukq.opaldesk.service.DisplayLaunchHelper
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.compose.setContent
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import io.github.lengsukq.opaldesk.external.ExternalPointerDispatcher
+import io.github.lengsukq.opaldesk.external.HardwareMouseDetectingFrameLayout
+import io.github.lengsukq.opaldesk.prefs.MousePointerPrefs
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,13 +35,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.launch
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.lengsukq.opaldesk.compositor.OpalCompositorWorkspace
 import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
-import io.github.lengsukq.opaldesk.external.ExternalDesktopMode
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge
-import io.github.lengsukq.opaldesk.prefs.WallpaperStorage
+import io.github.lengsukq.opaldesk.wallpaper.WallpaperPickerHandler
 import io.github.lengsukq.opaldesk.prefs.OpalLocalePolicy
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.ui.NativeImeBridgeHost
@@ -61,27 +67,45 @@ class DesktopActivity : ComponentActivity() {
         super.attachBaseContext(OpalLocalePolicy.wrapContext(newBase))
     }
 
+    private var savedAppHostOrientation: Int? = null
+    private var appliedAppHostOrientation: Int? = null
+
+    private fun applyTemporaryAppOrientation(direction: Int) {
+        val desired = when (direction) {
+            1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> null
+        }
+        if (desired == null) {
+            val saved = savedAppHostOrientation
+            if (saved != null && requestedOrientation == appliedAppHostOrientation) requestedOrientation = saved
+            savedAppHostOrientation = null
+            appliedAppHostOrientation = null
+            return
+        }
+        if (!ownsDesktopSession || !DesktopSessionCoordinator.canEnterLocal()) return
+        // An explicit host orientation change during playback takes precedence.
+        if (appliedAppHostOrientation != null && requestedOrientation != appliedAppHostOrientation) return
+        if (savedAppHostOrientation == null) savedAppHostOrientation = requestedOrientation
+        appliedAppHostOrientation = desired
+        if (requestedOrientation != desired) requestedOrientation = desired
+    }
+
     companion object {
         const val EXTRA_FORCE_LANDSCAPE = "force_landscape"
     }
 
+    private var mouseRoot: HardwareMouseDetectingFrameLayout? = null
+    private var desktopComposeView: ComposeView? = null
+    private var ownsDesktopSession = false
     private var imeVisible by mutableStateOf(false)
     private var localOverlayNeedsFocus by mutableStateOf(false)
     private var activeImeController: io.github.lengsukq.opaldesk.ui.NativeImeHostController? = null
     private var composingText by mutableStateOf("")
 
-    private val wallpaperPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    private val wallpaperPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        Thread({
-            val saved = WallpaperStorage.importWallpaperFromUri(this, uri)
-            runOnUiThread {
-                Toast.makeText(
-                    this,
-                    getString(if (saved != null) R.string.toast_wallpaper_updated else R.string.toast_wallpaper_read_failed),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-        }, "OpalWallpaperImport").start()
+        WallpaperPickerHandler.handle(this, uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -99,11 +123,30 @@ class DesktopActivity : ComponentActivity() {
             finish()
             return
         }
-        if (BridgeClient.remoteStatusFlow.value.connected) {
+        if (BridgeClient.currentBinderFast() == null || DesktopSessionCoordinator.phase.value == DesktopSessionPhase.STOPPING) {
+            lifecycleScope.launch {
+                if (!DesktopSessionCoordinator.awaitBinderAndDrain(this@DesktopActivity)) {
+                    if (!isFinishing && !isDestroyed) finish()
+                    return@launch
+                }
+                if (isFinishing || isDestroyed) return@launch
+                initializeDesktop()
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) resumeDesktop()
+            }
+        } else initializeDesktop()
+    }
+
+    private fun initializeDesktop() {
+        if (DesktopSessionCoordinator.resumeLocalFallback(this)) {
+            finish()
+            return
+        }
+        if (!DesktopSessionCoordinator.claimLocal(this)) {
             Toast.makeText(this, getString(R.string.toast_cast_locks_local_desktop), Toast.LENGTH_SHORT).show()
             finish()
             return
         }
+        ownsDesktopSession = true
         applyOrientationPreference(intent)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -124,7 +167,24 @@ class DesktopActivity : ComponentActivity() {
             },
         )
 
-        setContent {
+        val composeView = ComposeView(this)
+        desktopComposeView = composeView
+        val pointer = ExternalPointerDispatcher(
+            resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels,
+            targetViewProvider = { composeView },
+        )
+        val root = HardwareMouseDetectingFrameLayout(this,
+            shouldSuppressSystemPointerIcon = { pointer.showVirtualCursorState.value },
+            onHardwareMouseSeen = { pointer.hideCursor() },
+        ).apply {
+            addView(composeView, android.widget.FrameLayout.LayoutParams(-1, -1))
+            bindPrecisionPointer(pointer, { composeView }) {
+                DesktopSessionCoordinator.canEnterLocal()
+            }
+        }
+        mouseRoot = root
+        composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+        composeView.setContent {
             OpalTheme {
                 val imeController = rememberNativeImeHostController()
                 activeImeController = imeController
@@ -134,6 +194,28 @@ class DesktopActivity : ComponentActivity() {
                 val imeRequest by BridgeClient.imeBridgeRequestFlow.collectAsState()
                 val scene by BridgeClient.sceneFlow.collectAsState()
                 val remote by BridgeClient.remoteStatusFlow.collectAsState()
+                // Only the local desktop Activity can rotate. External and remote
+                // renderers keep their canvas and use a fitted app window instead.
+                val directionWindow = scene.focusedWindow?.takeIf {
+                    it.isLive && !it.isMinimized && (it.isFullscreen || it.isMaximized)
+                }
+                val playbackDirection = if (status.connected && status.followAppOrientation && !remote.connected)
+                    directionWindow?.appOrientationDirection ?: 0 else 0
+                LaunchedEffect(playbackDirection) {
+                    applyTemporaryAppOrientation(playbackDirection)
+                }
+                val pointerConfig by MousePointerPrefs.config.collectAsState()
+                val externalSession by ExternalTrackpadBridge.sessionFlow.collectAsState()
+                val virtualPointerVisible = pointer.showVirtualCursorState.value
+                LaunchedEffect(virtualPointerVisible) {
+                    root.syncSystemPointerIcon()
+                }
+                LaunchedEffect(pointerConfig.precision, remote.connected, externalSession.mode) {
+                    root.refreshPrecisionPointer()
+                }
+                LaunchedEffect(status.connected, pointerConfig.nativeSpeed) {
+                    if (status.connected) BridgeClient.setPointerSpeedAsync(pointerConfig.nativeSpeed)
+                }
                 val localTextFieldFocused by OpalImeFocusTracker.localComposeTextFieldFocusedFlow.collectAsState()
                 val focusedLiveDisplayId = scene.focusedWindow
                     ?.takeIf { !it.isMinimized && it.isLive }
@@ -159,9 +241,9 @@ class DesktopActivity : ComponentActivity() {
                     applyPreferredDisplayRefreshRate(status.targetFps)
                 }
 
-                // Never allow Local DeX to stay active concurrently with an outgoing remote cast
-                LaunchedEffect(remote.connected) {
-                    if (remote.connected) {
+                // Revoke the local workspace when another session takes ownership.
+                LaunchedEffect(remote, externalSession) {
+                    if (!DesktopSessionCoordinator.canEnterLocal(remote)) {
                         finish()
                     }
                 }
@@ -172,8 +254,7 @@ class DesktopActivity : ComponentActivity() {
                     lastHandledImeSeq = req.seq
                     if (req.show) {
                         val activeLocally = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED) &&
-                            !BridgeClient.remoteStatusFlow.value.connected &&
-                            ExternalTrackpadBridge.sessionFlow.value.mode == ExternalDesktopMode.NONE
+                            DesktopSessionCoordinator.canEnterLocal()
                         val focused = BridgeClient.sceneFlow.value.focusedWindow
                         if (activeLocally &&
                             focused != null && !focused.isMinimized &&
@@ -217,11 +298,13 @@ class DesktopActivity : ComponentActivity() {
                         modifier = Modifier.align(Alignment.BottomStart),
                     )
                     OpalCompositorWorkspace(
+                        renderGrant = DesktopSessionCoordinator.renderGrant(this@DesktopActivity),
                         isExternalMonitor = false,
+                        virtualCursorPx = pointer.cursorPosState.value.takeIf { pointer.showVirtualCursorState.value },
                         imeActive = imeVisible,
                         onToggleSoftKeyboard = { imeController.toggleKeyboard(imeVisible) },
                         onLocalOverlayNeedsFocusChanged = { localOverlayNeedsFocus = it },
-                        onPickCustomWallpaper = { wallpaperPicker.launch("image/*") },
+                        onPickCustomWallpaper = { wallpaperPicker.launch(arrayOf("image/*", "video/*")) },
                         onOpenConsole = ::openConsole,
                         onOpenConsoleSection = { tab, sectionKey -> openConsoleSection(tab, sectionKey) },
                         onExitDesktop = { finish() },
@@ -252,12 +335,18 @@ class DesktopActivity : ComponentActivity() {
                 }
             }
         }
+        setContentView(root)
         applyImmersiveFullscreen()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (!ownsDesktopSession) return
+        if (!DesktopSessionCoordinator.canEnterLocal()) {
+            finish()
+            return
+        }
         applyOrientationPreference(intent)
     }
 
@@ -272,7 +361,7 @@ class DesktopActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (!BridgeClient.remoteStatusFlow.value.connected) {
+        if (ownsDesktopSession && DesktopSessionCoordinator.canEnterLocal()) {
             BridgeClient.setLocalDesktopMousePinAsync(true)
             BridgeClient.setDexImeSessionActive("local_desktop", true)
         }
@@ -280,13 +369,19 @@ class DesktopActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (BridgeClient.remoteStatusFlow.value.connected) {
-            Toast.makeText(this, "投屏进行中，已锁定本机桌面", Toast.LENGTH_SHORT).show()
+        resumeDesktop()
+    }
+
+    private fun resumeDesktop() {
+        if (!ownsDesktopSession) return
+        if (!DesktopSessionCoordinator.canEnterLocal()) {
+            Toast.makeText(this, R.string.toast_cast_locks_local_desktop, Toast.LENGTH_SHORT).show()
             BridgeClient.setLocalDesktopMousePinAsync(false)
             BridgeClient.setDexImeSessionActive("local_desktop", false)
             finish()
             return
         }
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.install(this)
         applyImmersiveFullscreen()
         applyPreferredDisplayRefreshRate(BridgeClient.statusFlow.value.targetFps)
         BridgeClient.requestBinder(this)
@@ -299,7 +394,7 @@ class DesktopActivity : ComponentActivity() {
             BridgeClient.refreshDexImeState()
             BridgeClient.fetchInputBindingsAsync()
             val r = BridgeClient.refreshRemoteStatus()
-            if (r.connected) {
+            if (!DesktopSessionCoordinator.canEnterLocal(r)) {
                 runOnUiThread {
                     BridgeClient.setLocalDesktopMousePinAsync(false)
                     BridgeClient.setDexImeSessionActive("local_desktop", false)
@@ -310,25 +405,54 @@ class DesktopActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        if (!ownsDesktopSession) {
+            super.onPause()
+            return
+        }
+        mouseRoot?.releasePrecisionPointer()
         // Release Display 0 mouse/keyboard pinning as soon as another system window (e.g. OEM
         // sidebar floating window) takes focus over DesktopActivity, so Display 0 retains its hardware keyboard.
-        BridgeClient.setLocalDesktopMousePinAsync(false)
+        if (DesktopSessionCoordinator.ownsCurrentDaemon(this)) BridgeClient.setLocalDesktopMousePinAsync(false)
         super.onPause()
     }
 
     override fun onStop() {
-        BridgeClient.setLocalDesktopMousePinAsync(false)
-        BridgeClient.setDexImeSessionActive("local_desktop", false)
+        if (!ownsDesktopSession) {
+            super.onStop()
+            return
+        }
+        WorkstationKeyDispatcher.clearKeyOwners()
+        if (DesktopSessionCoordinator.ownsCurrentDaemon(this)) {
+            BridgeClient.releaseLocalInputAsync()
+            BridgeClient.setLocalDesktopMousePinAsync(false)
+            BridgeClient.setDexImeSessionActive("local_desktop", false)
+        }
         super.onStop()
     }
 
     override fun onDestroy() {
-        BridgeClient.setLocalDesktopMousePinAsync(false)
-        BridgeClient.setDexImeSessionActive("local_desktop", false)
-        if (BridgeClient.statusFlow.value.hostScreenOff) {
-            BridgeClient.setHostScreenPowerAsync(true)
+        if (!ownsDesktopSession) {
+            super.onDestroy()
+            return
+        }
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.uninstallForOwner(this)
+        if (DesktopSessionCoordinator.ownsCurrentDaemon(this)) {
+            io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.detachWindow(
+                display?.displayId ?: android.view.Display.DEFAULT_DISPLAY, "DesktopActivity destroyed",
+            )
+        }
+        desktopComposeView?.disposeComposition()
+        desktopComposeView = null
+        mouseRoot?.releasePrecisionPointer()
+        mouseRoot = null
+        if (DesktopSessionCoordinator.ownsCurrentDaemon(this)) {
+            BridgeClient.setLocalDesktopMousePinAsync(false)
+            BridgeClient.setDexImeSessionActive("local_desktop", false)
+            if (BridgeClient.statusFlow.value.hostScreenOff) BridgeClient.setHostScreenPowerAsync(true)
         }
         super.onDestroy()
+        DesktopSessionCoordinator.release(this)
+        ownsDesktopSession = false
     }
 
     override fun onTrimMemory(level: Int) {
@@ -338,10 +462,18 @@ class DesktopActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!ownsDesktopSession) return
+        if (!hasFocus && DesktopSessionCoordinator.ownsCurrentDaemon(this)) {
+            WorkstationKeyDispatcher.clearKeyOwners()
+            // A focused app on an isolated display can take WM focus while this
+            // desktop still receives touch. Do not cancel its in-flight gesture.
+            BridgeClient.releaseLocalInputAsync(keysOnly = true)
+        }
         if (hasFocus) applyImmersiveFullscreen()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (!ownsDesktopSession || !DesktopSessionCoordinator.canEnterLocal()) return super.dispatchKeyEvent(event)
         if (BridgeClient.tryWakeHostScreenFromKeyEvent(event)) return true
         if (WorkstationKeyDispatcher.consumeDuplicateMouseBackKey(event)) return true
         if (WorkstationKeyDispatcher.handleGlobalShortcut(event)) return true
@@ -417,7 +549,15 @@ class DesktopActivity : ComponentActivity() {
     }
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent?): Boolean {
-        if (super.dispatchTouchEvent(ev)) return true
+        try {
+            if (super.dispatchTouchEvent(ev)) return true
+        } catch (e: IllegalStateException) {
+            if (!io.github.lengsukq.opaldesk.service.DesktopTouchFailurePolicy.isUnsupportedFreeformToggle(e)) throw e
+            // Some Android 12 desktop ROMs show a system caption even though
+            // this Activity cannot toggle freeform. Consume only that failed tap.
+            OpalLogStore.w("Desktop", "Ignored unsupported system freeform caption toggle")
+            return true
+        }
         return io.github.lengsukq.opaldesk.input.LocalInputBindingExecutor.shouldConsumeDesktopFallbackMouseTouch(ev)
     }
 

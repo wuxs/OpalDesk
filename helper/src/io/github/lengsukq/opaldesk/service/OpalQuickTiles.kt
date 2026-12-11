@@ -14,6 +14,7 @@ import android.widget.Toast
 import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.BridgeService
 import io.github.lengsukq.opaldesk.DesktopActivity
+import io.github.lengsukq.opaldesk.DesktopSessionCoordinator
 import io.github.lengsukq.opaldesk.MainActivity
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.cast.OpalPeerCastMutex
@@ -140,6 +141,7 @@ class EnterDexTileService : BaseOpalTileService() {
             status = BridgeClient.statusFlow.value,
             scene = BridgeClient.sceneFlow.value,
             remote = BridgeClient.remoteStatusFlow.value,
+            physicalExternalActive = !DesktopSessionCoordinator.canEnterLocal(),
         )
 
     override fun computeLocalizedSubtitle(spec: QuickEntryPolicy.QuickTileSpec): String {
@@ -148,7 +150,7 @@ class EnterDexTileService : BaseOpalTileService() {
         val remote = BridgeClient.remoteStatusFlow.value
         return when {
             !status.connected -> getString(R.string.tile_enter_dex_sub_inactive)
-            remote.connected -> getString(R.string.tile_enter_dex_sub_locked)
+            !DesktopSessionCoordinator.canEnterLocal(remote) -> getString(R.string.tile_enter_dex_sub_locked)
             scene.windows.isNotEmpty() -> getString(R.string.tile_enter_dex_sub_windows, scene.windows.size)
             else -> getString(R.string.tile_enter_dex_sub_ready)
         }
@@ -163,8 +165,8 @@ class EnterDexTileService : BaseOpalTileService() {
         val status = BridgeClient.statusFlow.value
         val remote = BridgeClient.remoteStatusFlow.value
         if (BridgeClient.isBinderAliveFast() && status.connected) {
-            if (remote.connected) {
-                showToast(getString(R.string.tile_enter_dex_cast_blocked_toast))
+            if (!DesktopSessionCoordinator.canEnterLocal(remote)) {
+                showToast(getString(R.string.toast_cast_locks_local_desktop))
                 launchAndCollapse(
                     MainActivity.createLaunchIntent(
                         ctx = this,

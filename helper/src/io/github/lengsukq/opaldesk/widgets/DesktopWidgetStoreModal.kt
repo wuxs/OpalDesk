@@ -5,7 +5,7 @@ import io.github.lengsukq.opaldesk.ui.desktopPanelEntrance
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
+import io.github.lengsukq.opaldesk.ui.desktopHorizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,7 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import io.github.lengsukq.opaldesk.ui.desktopVerticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +47,7 @@ import io.github.lengsukq.opaldesk.ui.LocalOpalColors
 import io.github.lengsukq.opaldesk.ui.OpalButton
 import io.github.lengsukq.opaldesk.ui.OpalGlyphIcon
 import io.github.lengsukq.opaldesk.ui.OpalPalette
+import io.github.lengsukq.opaldesk.ui.OpalShapes
 import io.github.lengsukq.opaldesk.ui.OpalText
 import io.github.lengsukq.opaldesk.ui.OpalTextInput
 import io.github.lengsukq.opaldesk.ui.liquidGlassSurface
@@ -60,6 +62,7 @@ private enum class StoreFilterTab {
     INFO,
     PRODUCTIVITY,
     INSTALLED,
+    NATIVE,
 }
 
 @Composable
@@ -102,7 +105,7 @@ fun DesktopWidgetStoreModal(
     }
     val filteredSpecs = remember(query, selectedTab) {
         val base = when (selectedTab) {
-            StoreFilterTab.ALL, StoreFilterTab.DOCK, StoreFilterTab.INSTALLED -> DesktopWidgetCatalog.specs
+            StoreFilterTab.ALL, StoreFilterTab.DOCK, StoreFilterTab.INSTALLED, StoreFilterTab.NATIVE -> DesktopWidgetCatalog.specs
             StoreFilterTab.MEDIA -> DesktopWidgetCatalog.byCategory(DesktopWidgetCategory.MEDIA)
             StoreFilterTab.TIME -> DesktopWidgetCatalog.byCategory(DesktopWidgetCategory.TIME)
             StoreFilterTab.SYSTEM -> DesktopWidgetCatalog.byCategory(DesktopWidgetCategory.SYSTEM)
@@ -169,6 +172,7 @@ fun DesktopWidgetStoreModal(
                     placeholder = if (isZh) "搜索组件名称或功能…" else "Search widgets…",
                     modifier = Modifier.weight(1f),
                 )
+
                 if (query.isNotEmpty()) {
                     OpalButton(
                         label = if (isZh) "清空" else "Clear",
@@ -196,10 +200,12 @@ fun DesktopWidgetStoreModal(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
+                        .desktopVerticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (selectedTab == StoreFilterTab.DOCK) {
+                    if (selectedTab == StoreFilterTab.NATIVE) {
+                        NativeWidgetStoreSection(query, isZh, onDismiss)
+                    } else if (selectedTab == StoreFilterTab.DOCK) {
                         DockExclusiveStoreSection(
                             isZh = isZh,
                             twoColumns = twoColumns,
@@ -271,6 +277,48 @@ fun DesktopWidgetStoreModal(
                     Spacer(Modifier.height(4.dp))
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NativeWidgetStoreSection(query: String, isZh: Boolean, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var providers by remember { mutableStateOf<List<NativeWidgetEntry>?>(null) }
+    val widgetRevision by SystemWidgetHost.revision.collectAsState()
+    androidx.compose.runtime.DisposableEffect(ctx) {
+        SystemWidgetHost.acquire(ctx)
+        onDispose { SystemWidgetHost.release(ctx) }
+    }
+    androidx.compose.runtime.LaunchedEffect(ctx) {
+        while (true) { SystemWidgetHost.ensureListening(ctx); kotlinx.coroutines.delay(5000) }
+    }
+    androidx.compose.runtime.LaunchedEffect(ctx, widgetRevision) {
+        providers = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SystemWidgetHost.catalog(ctx) }
+    }
+    val entries = providers
+    OpalText(if (isZh) "从已安装的 Android 应用添加小组件。首次添加可能需要系统授权或应用配置。" else "Add widgets from installed Android apps. The first addition may require system permission or setup.", fontSize = 12.sp, color = OpalPalette.TextSecondary)
+    if (entries == null) {
+        OpalText(if (isZh) "正在加载小组件…" else "Loading widgets…", color = OpalPalette.TextMuted)
+        return
+    }
+    val filtered = entries.filter { it.label.contains(query.trim(), true) || it.appLabel.contains(query.trim(), true) || it.component.packageName.contains(query.trim(), true) }
+    if (filtered.isEmpty()) OpalText(if (isZh) "没有找到可用的小组件" else "No matching widgets", color = OpalPalette.TextMuted)
+    filtered.forEach { entry ->
+        var preview by remember(entry.component, widgetRevision) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        androidx.compose.runtime.LaunchedEffect(entry.component, widgetRevision) {
+            preview = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { SystemWidgetHost.preview(ctx, entry.component) }
+        }
+        Row(Modifier.fillMaxWidth().liquidGlassSurface(shape = OpalShapes.control, fill = OpalPalette.SolidPopoverFill, rim = OpalPalette.SolidPopoverRim).padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            preview?.let { image -> androidx.compose.foundation.Image(image.asImageBitmap(), contentDescription = entry.label, modifier = Modifier.size(72.dp), contentScale = androidx.compose.ui.layout.ContentScale.Fit) }
+            Column(Modifier.weight(1f)) {
+                OpalText(entry.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                OpalText(entry.appLabel + " · ${entry.widthDp}×${entry.heightDp} dp", fontSize = 11.sp, color = OpalPalette.TextSecondary, maxLines = 1)
+            }
+            OpalButton(label = if (isZh) "+ 添加" else "+ Add", compact = true, onClick = {
+                if (SystemWidgetPickerActivity.open(ctx, entry.component)) onDismiss()
+            })
         }
     }
 }
@@ -348,6 +396,7 @@ private fun StoreCategoryStrip(
 ) {
     val tabs = listOf(
         StoreFilterTab.ALL to (if (isZh) "全部" else "All"),
+        StoreFilterTab.NATIVE to (if (isZh) "应用小组件" else "App widgets"),
         StoreFilterTab.DOCK to (if (isZh) "Dock 专属 ($dockActiveCount)" else "Dock ($dockActiveCount)"),
         StoreFilterTab.MEDIA to (if (isZh) "媒体" else "Media"),
         StoreFilterTab.TIME to (if (isZh) "时间" else "Time"),
@@ -359,7 +408,7 @@ private fun StoreCategoryStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
+            .desktopHorizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         tabs.forEach { (tab, label) ->
@@ -578,7 +627,7 @@ private fun InstalledWidgetsSection(
     }
 
     instances.forEach { item ->
-        val spec = DesktopWidgetCatalog.specOf(item.type)
+        val spec = DesktopWidgetCatalog.specOf(item)
         val accent = Color(spec.accentColorHex)
         Row(
             modifier = Modifier
@@ -593,7 +642,9 @@ private fun InstalledWidgetsSection(
             WidgetBadgeIcon(type = item.type, accent = accent)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 OpalText(
-                    text = if (isZh) spec.titleZh else spec.titleEn,
+                    text = if (item.type == DesktopWidgetType.SYSTEM_APP_WIDGET)
+                        item.options().optString("providerLabel").ifBlank { if (isZh) spec.titleZh else spec.titleEn }
+                        else if (isZh) spec.titleZh else spec.titleEn,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = OpalPalette.TextPrimary,

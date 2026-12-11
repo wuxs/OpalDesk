@@ -23,7 +23,6 @@ internal object DisplayAndInputPrefs {
     private const val KEY_EXTERNAL_PROJECTION_MODE = "external_projection_mode_v1"
     private const val KEY_EXTERNAL_ROTATION_DEGREES = "external_wired_rotation_degrees_v1"
     private const val KEY_EXTERNAL_OVERSCAN_PCT = "external_overscan_pct_v1"
-    private const val KEY_PINNED_PKGS = "pinned_dock_pkgs"
     private const val KEY_DESKTOP_SHORTCUTS = "desktop_shortcut_pkgs"
     private const val KEY_DOCK_PINNED = "dock_pinned_pkgs_v2"
     private const val KEY_WALLPAPER_PRESET = "desktop_wallpaper_preset"
@@ -32,8 +31,9 @@ internal object DisplayAndInputPrefs {
     private const val KEY_TRACKPAD_SENSITIVITY = "trackpad_sensitivity"
     private const val KEY_THEME_MODE = "appearance_theme_mode"
     private const val KEY_MOUSE_TARGET = "physical_mouse_target"
-    private const val KEY_STYLUS_COMPAT = "stylus_mixed_input_compat_v1"
     private const val KEY_WIRED_STABILITY_COMPAT = "wired_stability_compat_v1"
+    private const val KEY_EXCLUDE_EXTERNAL_APPS_FROM_RECENTS = "exclude_external_apps_from_recents_v1"
+    private const val KEY_MOUSE_AUTO_EDGE = "physical_mouse_auto_edge_v1"
     private const val KEY_DOCK_VISIBLE = "dock_visible_v1"
     private const val KEY_TOP_BAR_VISIBLE = "top_bar_visible_v1"
     private const val KEY_DOCK_OPACITY = "dock_opacity_v1"
@@ -43,11 +43,6 @@ internal object DisplayAndInputPrefs {
     private const val KEY_SHOW_DESKTOP_GUIDE_ICON = "show_desktop_guide_icon_v1"
     private const val KEY_SWAP_WINDOW_HEADER_BUTTONS = "swap_window_header_buttons_v1"
     private const val KEY_CUSTOM_RES_PRESETS = "custom_resolution_presets_v1"
-    private const val KEY_AUTO_CUSTOM_RES_ENABLED = "auto_custom_resolution_enabled_v1"
-    private const val KEY_EXTERNAL_NATIVE_1TO1_NO_SCALING = "external_native_1to1_no_scaling_v1"
-    private const val KEY_DEFAULT_CUSTOM_RES_W = "default_custom_resolution_w_v1"
-    private const val KEY_DEFAULT_CUSTOM_RES_H = "default_custom_resolution_h_v1"
-    private const val KEY_DEFAULT_CUSTOM_RES_FPS = "default_custom_resolution_fps_v1"
     private const val KEY_DEX_IME_DISPLAY_MODE = "dex_ime_display_mode_v1"
     private const val KEY_DEX_LOCKED_IME_ID = "dex_locked_ime_id_v1"
     private const val KEY_MUTE_HOST_IME_ON_CAST = "mute_host_ime_on_cast_v1"
@@ -78,25 +73,29 @@ internal object DisplayAndInputPrefs {
 
     private val _mouseTargetFlow = MutableStateFlow(AppPrefs.MOUSE_TARGET_EXTERNAL)
     val mouseTargetFlow: StateFlow<Int> = _mouseTargetFlow.asStateFlow()
-    private val _stylusCompatibilityFlow = MutableStateFlow(false)
-    val stylusCompatibilityFlow: StateFlow<Boolean> = _stylusCompatibilityFlow.asStateFlow()
     private val _wiredStabilityCompatibilityFlow = MutableStateFlow(false)
     val wiredStabilityCompatibilityFlow: StateFlow<Boolean> = _wiredStabilityCompatibilityFlow.asStateFlow()
+    private val _excludeExternalAppsFromRecentsFlow = MutableStateFlow(false)
+    val excludeExternalAppsFromRecentsFlow: StateFlow<Boolean> = _excludeExternalAppsFromRecentsFlow.asStateFlow()
+
+    fun setExcludeExternalAppsFromRecents(ctx: Context?, enabled: Boolean) {
+        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_EXCLUDE_EXTERNAL_APPS_FROM_RECENTS, enabled)?.apply()
+        _excludeExternalAppsFromRecentsFlow.value = enabled
+    }
 
     fun setWiredStabilityCompatibility(ctx: Context?, enabled: Boolean) {
         AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_WIRED_STABILITY_COMPAT, enabled)?.apply()
         _wiredStabilityCompatibilityFlow.value = enabled
     }
 
-    fun setStylusCompatibility(ctx: Context?, enabled: Boolean) {
-        AppPrefs.sharedPrefs(ctx)?.edit()?.putBoolean(KEY_STYLUS_COMPAT, enabled)?.apply()
-        _stylusCompatibilityFlow.value = enabled
-    }
+    /** Independent opt-in; the manual mouse target remains the fallback. */
+    private val _mouseAutoEdgeFlow = MutableStateFlow(false)
+    val mouseAutoEdgeFlow: StateFlow<Boolean> = _mouseAutoEdgeFlow.asStateFlow()
 
     private val _desktopShortcutsFlow = MutableStateFlow(DEFAULT_PINNED)
     val desktopShortcutsFlow: StateFlow<List<String>> = _desktopShortcutsFlow.asStateFlow()
 
-    private val _dockPinnedFlow = MutableStateFlow(DEFAULT_PINNED.take(AppPrefs.MAX_DOCK_PINNED))
+    private val _dockPinnedFlow = MutableStateFlow(DEFAULT_PINNED.distinct())
     val dockPinnedFlow: StateFlow<List<String>> = _dockPinnedFlow.asStateFlow()
 
     private val _customWallpaperPathFlow = MutableStateFlow("")
@@ -162,20 +161,20 @@ internal object DisplayAndInputPrefs {
     val spotlightRecentsFlow: StateFlow<List<String>> = _spotlightRecentsFlow.asStateFlow()
 
     fun hydrate(p: SharedPreferences) {
-        _stylusCompatibilityFlow.value = p.getBoolean(KEY_STYLUS_COMPAT, false)
         _wiredStabilityCompatibilityFlow.value = p.getBoolean(KEY_WIRED_STABILITY_COMPAT, false)
+        _excludeExternalAppsFromRecentsFlow.value = p.getBoolean(KEY_EXCLUDE_EXTERNAL_APPS_FROM_RECENTS, false)
         _themeModeFlow.value = p.getInt(KEY_THEME_MODE, AppPrefs.THEME_LIGHT)
             .coerceIn(AppPrefs.THEME_LIGHT, AppPrefs.THEME_DARK)
         _wallpaperPresetFlow.value = p.getInt(KEY_WALLPAPER_PRESET, 0).coerceIn(0, 3)
         _customWallpaperPathFlow.value = p.getString(KEY_CUSTOM_WALLPAPER_PATH, "").orEmpty()
         _trackpadSensitivityFlow.value = p.getFloat(KEY_TRACKPAD_SENSITIVITY, AppPrefs.DEFAULT_TRACKPAD_SENSITIVITY)
             .coerceIn(AppPrefs.MIN_TRACKPAD_SENSITIVITY, AppPrefs.MAX_TRACKPAD_SENSITIVITY)
-        _externalUiScaleFlow.value = p.getFloat(KEY_EXTERNAL_UI_SCALE, 1.25f).coerceIn(0.85f, 2.0f)
+        _externalUiScaleFlow.value = DesktopScalePolicy.sanitize(p.getFloat(KEY_EXTERNAL_UI_SCALE, 1.25f), external = true)
         _mouseTargetFlow.value = p.getInt(KEY_MOUSE_TARGET, AppPrefs.MOUSE_TARGET_EXTERNAL)
             .coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL)
-        _desktopShortcutsFlow.value = loadPkgList(p, KEY_DESKTOP_SHORTCUTS, fallbackKey = KEY_PINNED_PKGS)
-        _dockPinnedFlow.value = loadPkgList(p, KEY_DOCK_PINNED, fallbackKey = KEY_PINNED_PKGS)
-            .take(AppPrefs.MAX_DOCK_PINNED)
+        _mouseAutoEdgeFlow.value = p.getBoolean(KEY_MOUSE_AUTO_EDGE, false)
+        _desktopShortcutsFlow.value = loadPkgList(p, KEY_DESKTOP_SHORTCUTS)
+        _dockPinnedFlow.value = loadPkgList(p, KEY_DOCK_PINNED)
         _autoShowPhoneTrackpadFlow.value = p.getBoolean(KEY_AUTO_SHOW_PHONE_TRACKPAD, true)
         _autoEnterDexFlow.value = p.getBoolean(KEY_AUTO_ENTER_DEX, false)
         _externalProjectionModeFlow.value = p.getInt(KEY_EXTERNAL_PROJECTION_MODE, AppPrefs.PROJECTION_MODE_AUTO)
@@ -220,8 +219,8 @@ internal object DisplayAndInputPrefs {
         _spotlightRecentsFlow.value = parseSpotlightRecents(p.getString(KEY_SPOTLIGHT_RECENTS, null))
     }
 
-    private fun loadPkgList(p: SharedPreferences, key: String, fallbackKey: String): List<String> {
-        val raw = p.getString(key, null) ?: p.getString(fallbackKey, null)
+    private fun loadPkgList(p: SharedPreferences, key: String): List<String> {
+        val raw = p.getString(key, null)
         if (raw == null) return DEFAULT_PINNED
         if (raw.isBlank()) return emptyList()
         return raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -383,9 +382,6 @@ internal object DisplayAndInputPrefs {
             _dockPinnedFlow.value = current
             return AppPrefs.DockPinResult.REMOVED
         }
-        if (current.size >= AppPrefs.MAX_DOCK_PINNED) {
-            return AppPrefs.DockPinResult.LIMIT_REACHED
-        }
         current.add(pkg)
         AppPrefs.sharedPrefs(ctx)?.edit()?.putString(KEY_DOCK_PINNED, current.joinToString(","))?.apply()
         _dockPinnedFlow.value = current
@@ -437,11 +433,11 @@ internal object DisplayAndInputPrefs {
 
     fun getExternalUiScale(ctx: Context?): Float {
         AppPrefs.hydrateFlows(ctx)
-        return (AppPrefs.sharedPrefs(ctx)?.getFloat(KEY_EXTERNAL_UI_SCALE, 1.25f) ?: 1.25f).coerceIn(0.85f, 2.0f)
+        return DesktopScalePolicy.sanitize(AppPrefs.sharedPrefs(ctx)?.getFloat(KEY_EXTERNAL_UI_SCALE, 1.25f) ?: 1.25f, external = true)
     }
 
     fun setExternalUiScale(ctx: Context?, scale: Float) {
-        val clamped = scale.coerceIn(0.85f, 2.0f)
+        val clamped = DesktopScalePolicy.sanitize(scale, external = true)
         AppPrefs.sharedPrefs(ctx)?.edit()?.putFloat(KEY_EXTERNAL_UI_SCALE, clamped)?.apply()
         _externalUiScaleFlow.value = clamped
     }
@@ -454,7 +450,7 @@ internal object DisplayAndInputPrefs {
     }
 
     fun setTrackpadSensitivity(ctx: Context?, sensitivity: Float) {
-        val clamped = sensitivity.coerceIn(AppPrefs.MIN_TRACKPAD_SENSITIVITY, AppPrefs.MAX_TRACKPAD_SENSITIVITY)
+        val clamped = sensitivity.takeIf { it.isFinite() }?.coerceIn(AppPrefs.MIN_TRACKPAD_SENSITIVITY, AppPrefs.MAX_TRACKPAD_SENSITIVITY) ?: AppPrefs.DEFAULT_TRACKPAD_SENSITIVITY
         AppPrefs.sharedPrefs(ctx)?.edit()?.putFloat(KEY_TRACKPAD_SENSITIVITY, clamped)?.apply()
         _trackpadSensitivityFlow.value = clamped
     }
@@ -469,6 +465,26 @@ internal object DisplayAndInputPrefs {
     fun setMouseTarget(ctx: Context?, mode: Int) {
         val clamped = mode.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL)
         AppPrefs.sharedPrefs(ctx)?.edit()?.putInt(KEY_MOUSE_TARGET, clamped)?.apply()
+        _mouseTargetFlow.value = clamped
+    }
+
+    fun isMouseAutoEdgeEnabled(ctx: Context?): Boolean {
+        AppPrefs.hydrateFlows(ctx)
+        return _mouseAutoEdgeFlow.value
+    }
+
+    /**
+     * One shared edit for both mouse-target prefs: a manual click must never expose an
+     * intermediate state where `auto=false` is visible while the manual side is still the old one.
+     * Writes both keys in a single `apply()` and emits both flows together.
+     */
+    fun setMouseTargetSelection(ctx: Context?, autoEnabled: Boolean, manualMode: Int) {
+        val clamped = manualMode.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL)
+        val editor = AppPrefs.sharedPrefs(ctx)?.edit()
+        editor?.putBoolean(KEY_MOUSE_AUTO_EDGE, autoEnabled)
+        editor?.putInt(KEY_MOUSE_TARGET, clamped)
+        editor?.apply()
+        _mouseAutoEdgeFlow.value = autoEnabled
         _mouseTargetFlow.value = clamped
     }
 
@@ -550,36 +566,6 @@ internal object DisplayAndInputPrefs {
             ?.putString(KEY_CUSTOM_RES_PRESETS, CustomResolutionPolicy.serializePresets(updated))
             ?.apply()
         _customResolutionPresetsFlow.value = updated
-    }
-
-    internal data class LegacyResolutionSnapshot(
-        val autoCustomEnabled: Boolean,
-        val native1To1Enabled: Boolean,
-        val spec: CustomResolutionSpec,
-        val hasCustomizedSpec: Boolean,
-    )
-
-    internal fun readLegacyResolutionSnapshot(ctx: Context?): LegacyResolutionSnapshot? {
-        val p = AppPrefs.sharedPrefs(ctx) ?: return null
-        val autoEnabled = p.getBoolean(KEY_AUTO_CUSTOM_RES_ENABLED, false)
-        val native1To1 = p.getBoolean(KEY_EXTERNAL_NATIVE_1TO1_NO_SCALING, false)
-        val hasStoredSpec = p.contains(KEY_DEFAULT_CUSTOM_RES_W) && p.contains(KEY_DEFAULT_CUSTOM_RES_H)
-        val savedW = p.getInt(KEY_DEFAULT_CUSTOM_RES_W, CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.width)
-        val savedH = p.getInt(KEY_DEFAULT_CUSTOM_RES_H, CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.height)
-        val savedFps = p.getInt(KEY_DEFAULT_CUSTOM_RES_FPS, CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.fps)
-        val spec = CustomResolutionPolicy.sanitize(savedW, savedH, savedFps)
-            ?: CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC
-        val customized = hasStoredSpec && (
-            spec.width != CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.width ||
-                spec.height != CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.height ||
-                spec.fps != CustomResolutionPolicy.DEFAULT_CUSTOM_SPEC.fps
-            )
-        return LegacyResolutionSnapshot(
-            autoCustomEnabled = autoEnabled,
-            native1To1Enabled = native1To1,
-            spec = spec,
-            hasCustomizedSpec = customized,
-        )
     }
 
     fun getDexImeDisplayMode(ctx: Context?): Int {

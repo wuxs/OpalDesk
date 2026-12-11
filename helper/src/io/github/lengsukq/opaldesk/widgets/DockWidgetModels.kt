@@ -1,6 +1,5 @@
 package io.github.lengsukq.opaldesk.widgets
 
-import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
 
 /**
  * Built-in 2-icon-slot Dock-dedicated widgets (2x1 horizontal / 1x2 vertical capsule).
@@ -75,7 +74,20 @@ enum class DockWidgetType(
         subtitleEn = "Live download/upload throughput alongside display Hz",
         badgeZh = "网络 · 刷新率",
         badgeEn = "Net & Hz",
+    ),
+    TALLY(
+        id = "dock_tally",
+        accentColorHex = 0xFF419989,
+        titleZh = "随手计数",
+        titleEn = "Tally Counter",
+        subtitleZh = "盘点、练习时随手加减，离开桌面后保留计数",
+        subtitleEn = "Count items or practice reps without leaving the Dock. Your tally is saved locally.",
+        badgeZh = "免打扰",
+        badgeEn = "Offline",
     );
+
+    val hasOwnTapActions: Boolean get() = this == MINI_MEDIA || this == TALLY
+    val needsTelemetry: Boolean get() = !hasOwnTapActions
 
     fun title(isZh: Boolean): String = if (isZh) titleZh else titleEn
     fun subtitle(isZh: Boolean): String = if (isZh) subtitleZh else subtitleEn
@@ -89,7 +101,6 @@ enum class DockWidgetType(
             ids.asSequence()
                 .mapNotNull { fromId(it) }
                 .distinct()
-                .take(DockCustomizationStore.MAX_DOCK_WIDGETS)
                 .toList()
     }
 }

@@ -34,6 +34,75 @@ public class FileTransferReceiverTest {
     }
 
     @Test
+    public void testResumableUploadLeaseAndCompletedRetry() throws Exception {
+        File dir = tmpDir.newFolder("resume_upload");
+        List<RecordedAck> acks = new ArrayList<>();
+        String token = String.format("%064x", 123);
+        String digest = "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721";
+        String descriptor = token + ":6:" + digest;
+        OpalCastProtocol.FileOpRequestMsg req = new OpalCastProtocol.FileOpRequestMsg(
+                1, "upload_prepare", "resume.txt", descriptor, 10, 0);
+        FileTransferReceiver first = new FileTransferReceiver((id, status, msg) -> acks.add(new RecordedAck(id, status, msg)), dir, false);
+        first.setResumeOwner("owner-A");
+        assertTrue(first.prepareResumableUpload(req).ok);
+        first.handleFileTransferChunk(new OpalCastProtocol.FileTransferChunkMsg(10, OpalCastProtocol.FILE_FLAG_DATA, null, -1, "abc".getBytes(StandardCharsets.UTF_8)));
+        FileTransferReceiver second = new FileTransferReceiver((id, status, msg) -> acks.add(new RecordedAck(id, status, msg)), dir, false);
+        second.setResumeOwner("owner-A");
+        assertTrue(!second.prepareResumableUpload(req).ok);
+        first.onSessionEnded();
+        second.setResumeOwner("owner-B");
+        assertTrue(!second.prepareResumableUpload(req).ok);
+        second.setResumeOwner("owner-A");
+        assertEquals(3, second.prepareResumableUpload(req).totalSize);
+        second.handleFileTransferChunk(new OpalCastProtocol.FileTransferChunkMsg(10, OpalCastProtocol.FILE_FLAG_DATA | OpalCastProtocol.FILE_FLAG_END, null, -1, "def".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(OpalCastProtocol.FILE_ACK_OK, acks.get(0).status);
+        assertEquals("abcdef", new String(Files.readAllBytes(new File(acks.get(0).pathOrError).toPath()), StandardCharsets.UTF_8));
+        assertEquals("upload_complete", second.prepareResumableUpload(req).op);
+        // Lost ACK, followed by a same-length edit at the saved destination.
+        File edited = new File(acks.get(0).pathOrError);
+        Files.write(edited.toPath(), "edited".getBytes(StandardCharsets.UTF_8));
+        OpalCastProtocol.FileOpResponseMsg retry = second.prepareResumableUpload(req);
+        assertTrue(retry.ok);
+        assertEquals("upload_prepare", retry.op);
+        assertEquals(0L, retry.totalSize);
+        second.handleFileTransferChunk(new OpalCastProtocol.FileTransferChunkMsg(10,
+                OpalCastProtocol.FILE_FLAG_DATA | OpalCastProtocol.FILE_FLAG_END, null, -1,
+                "abcdef".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(OpalCastProtocol.FILE_ACK_OK, acks.get(1).status);
+        assertEquals("edited", Files.readString(edited.toPath()));
+        assertEquals("abcdef", Files.readString(new File(acks.get(1).pathOrError).toPath()));
+        second.onSessionEnded();
+    }
+
+    @Test
+    public void overlappingNormalAndResumableUploadsKeepBothContents() throws Exception {
+        File dir = tmpDir.newFolder("simultaneous");
+        List<RecordedAck> acks = new ArrayList<>();
+        FileTransferReceiver normal = new FileTransferReceiver((id, status, msg) ->
+                acks.add(new RecordedAck(id, status, msg)), dir, false);
+        FileTransferReceiver resume = new FileTransferReceiver((id, status, msg) ->
+                acks.add(new RecordedAck(id, status, msg)), dir, false);
+        normal.handleFileTransferChunk(new OpalCastProtocol.FileTransferChunkMsg(12,
+                OpalCastProtocol.FILE_FLAG_START, "report.txt", 3, null));
+        resume.setResumeOwner("other-device");
+        String desc = String.format("%064x", 456) + ":3:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assertTrue(resume.prepareResumableUpload(new OpalCastProtocol.FileOpRequestMsg(
+                2, "upload_prepare", "report.txt", desc, 13, 0)).ok);
+        int end = OpalCastProtocol.FILE_FLAG_DATA | OpalCastProtocol.FILE_FLAG_END;
+        resume.handleFileTransferChunk(new OpalCastProtocol.FileTransferChunkMsg(13, end,
+                null, -1, "abc".getBytes(StandardCharsets.UTF_8)));
+        normal.handleFileTransferChunk(new OpalCastProtocol.FileTransferChunkMsg(12, end,
+                null, -1, "xyz".getBytes(StandardCharsets.UTF_8)));
+        assertEquals(2, acks.size());
+        assertEquals(OpalCastProtocol.FILE_ACK_OK, acks.get(0).status);
+        assertEquals(OpalCastProtocol.FILE_ACK_OK, acks.get(1).status);
+        assertEquals("abc", Files.readString(new File(acks.get(0).pathOrError).toPath()));
+        assertEquals("xyz", Files.readString(new File(acks.get(1).pathOrError).toPath()));
+        normal.onSessionEnded();
+        resume.onSessionEnded();
+    }
+
+    @Test
     public void testChunkedTransferSuccessDuplicateAndAbortCleanup() throws Exception {
         File downloadDir = tmpDir.newFolder("downloads");
         List<RecordedAck> acks = new ArrayList<>();

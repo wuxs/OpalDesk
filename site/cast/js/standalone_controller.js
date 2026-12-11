@@ -26,6 +26,8 @@ import {
 } from './standalone_history.js';
 import {
   STORAGE_STANDALONE_PREFS,
+  MIN_WIN_WIDTH,
+  MIN_WIN_HEIGHT,
   POPOUT_ASPECT_PRESETS,
   createStandalonePrefsStore,
   resolvePopoutLaunchGeometry,
@@ -51,6 +53,7 @@ import {
   renderLobbyHistoryBarView,
 } from './standalone_launcher_view.js';
 import { t } from './i18n.js';
+import { resolveWorkspaceHistoryTarget, historyMatchesDevice, captureWorkspaceFocus, restoreWorkspaceFocus } from './workspace_ui.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -76,6 +79,16 @@ export class OpalStandaloneController {
     this.pendingReloadRequest = null;
     this.currentWindowPinned = false;
     this.windowSizeSaveTimer = null;
+  }
+
+  async mayCastToEndpoint(host, port, isUsb) {
+    // Child windows receive their immutable device key through the parent.
+    // The main window derives the target from the selected ADB serial or endpoint.
+    const key = this.app.sessionRole === 'standalone_app' && this.app.standaloneDeviceKey
+      ? this.app.standaloneDeviceKey
+      : isUsb ? `usb:${this.app.selectedAdbSerial || 'default'}` : `${host}:${port}`;
+    await this.refreshActiveWindows();
+    return this.activeWindows.every(w => w.deviceKey === key);
   }
 
   bindEvents() {
@@ -153,7 +166,7 @@ export class OpalStandaloneController {
       this.windowSizeSaveTimer = setTimeout(() => {
         const w = Math.round(window.outerWidth || window.innerWidth || 0);
         const h = Math.round(window.outerHeight || window.innerHeight || 0);
-        if (w >= 340 && h >= 420) {
+        if (w >= MIN_WIN_WIDTH && h >= MIN_WIN_HEIGHT) {
           this.prefsStore.updatePref(this.app.standaloneDeviceKey, this.getCurrentStandaloneAppKey(), {
             customWidth: w,
             customHeight: h,
@@ -318,12 +331,13 @@ export class OpalStandaloneController {
     clearInterval(this.pollTimer);
     this.pollTimer = setInterval(() => {
       if (!document.hidden) {
-        this.refreshActiveWindows();
+        this.refreshActiveWindows({onlyIfChanged:true});
       }
     }, 2500);
   }
 
-  async refreshActiveWindows() {
+  async refreshActiveWindows({onlyIfChanged = false} = {}) {
+    const before = JSON.stringify(this.activeWindows);
     if (this.desktop.enabled) {
       try {
         this.activeWindows = await this.desktop.listStandaloneWindows();
@@ -333,6 +347,8 @@ export class OpalStandaloneController {
     } else {
       this.activeWindows = collectWebPopupWindows(this.webPopups);
     }
+    if (onlyIfChanged && before === JSON.stringify(this.activeWindows)) return;
+    const focus = captureWorkspaceFocus();
     this.syncQuotaBadges();
     this.renderLobbyHistoryBar();
     if (!$('appsPopover')?.hidden) {
@@ -342,10 +358,11 @@ export class OpalStandaloneController {
     if (!$('lobbyAppsModalOverlay')?.hidden) {
       this.renderLobbyAppPickerList();
     }
+    restoreWorkspaceFocus(focus);
   }
 
-  getActiveWindowForPkg(pkg, userId = 0) {
-    return resolveActiveWindowForKey(this.activeWindows, pkg, userId);
+  getActiveWindowForPkg(pkg, userId = 0, deviceKey = null) {
+    return resolveActiveWindowForKey(this.activeWindows, pkg, userId, deviceKey);
   }
 
   getActiveCount() {
@@ -420,14 +437,17 @@ export class OpalStandaloneController {
   // ==================== LOBBY HISTORY BAR ====================
 
   renderLobbyHistoryBar() {
+    const focus = captureWorkspaceFocus();
     this.syncQuotaBadges();
+    const ids = new Set(this.historyEntries.map(entry => entry.id));
+    const favorites = this.prefsStore.savedFavoriteTargets().filter(entry => entry.id && !ids.has(entry.id));
     renderLobbyHistoryBarView({
-      historyEntries: this.historyEntries,
+      historyEntries: [...this.historyEntries, ...favorites],
       prefsStore: this.prefsStore,
-      getActiveWindow: (pkg, uid) => this.getActiveWindowForPkg(pkg, uid),
+      getActiveWindow: (pkg, uid, deviceKey) => this.getActiveWindowForPkg(pkg, uid, deviceKey),
       onLaunchEntry: (entry) => void this.launchFromHistoryEntry(entry),
       onToggleFavorite: (entry, entryKey) => {
-        const next = this.prefsStore.toggleFavorite(entry.deviceKey, entryKey);
+        const next = this.prefsStore.toggleFavorite(entry.deviceKey, entryKey, entry);
         this.renderLobbyHistoryBar();
         this.app.showToast(
           next.isFavorite
@@ -441,7 +461,8 @@ export class OpalStandaloneController {
         this.prefsStore.updatePref(entry.deviceKey, entryKey, { pinnedOnTop: nextPin });
         if (isRunning && this.desktop.enabled) {
           try {
-            await this.desktop.setStandaloneWindowAlwaysOnTop(entryKey, nextPin);
+            const live = this.getActiveWindowForPkg(entry.pkg, entry.userId || 0, entry.deviceKey);
+            if (live) await this.desktop.setStandaloneWindowAlwaysOnTop(live.label, nextPin);
             await this.refreshActiveWindows();
           } catch {
             // Ignore
@@ -455,11 +476,14 @@ export class OpalStandaloneController {
         );
       },
       onRemoveEntry: (id) => {
-        this.historyEntries = removeStandaloneHistory(id);
+        const favorite = favorites.find(entry => entry.id === id);
+        if (favorite) this.prefsStore.toggleFavorite(favorite.deviceKey, favorite.appKey);
+        else this.historyEntries = removeStandaloneHistory(id);
         this.renderLobbyHistoryBar();
         this.renderInCastHistoryStrip();
       },
     });
+    restoreWorkspaceFocus(focus);
   }
 
   async launchFromHistoryEntry(entry) {
@@ -472,6 +496,7 @@ export class OpalStandaloneController {
       deviceName: entry.deviceName || entry.host || 'Android',
       certFingerprint: entry.certFingerprint || '',
     };
+    Object.assign(target, resolveWorkspaceHistoryTarget(entry));
     await this.requestLaunchStandaloneApp(
       {
         pkg: entry.pkg,
@@ -499,6 +524,12 @@ export class OpalStandaloneController {
 
     const resolvedDeviceKey =
       target.deviceKey || (target.transport === 'usb' ? `usb:${target.adbSerial || 'default'}` : `${target.host}:${target.port || 19878}`);
+    await this.refreshActiveWindows();
+    if (this.activeWindows.some(w => w.deviceKey !== resolvedDeviceKey) ||
+        (this.app.authenticated && this.currentCastTarget().deviceKey !== resolvedDeviceKey)) {
+      this.app.showToast(t('cast.otherTargetBusy'));
+      return;
+    }
     const savedPref = this.prefsStore.getPref(resolvedDeviceKey, appKey);
     const resolvedGeo = resolvePopoutLaunchGeometry(savedPref);
     const resolvedPin =
@@ -541,7 +572,8 @@ export class OpalStandaloneController {
         if (res.status === 'already_open') {
           this.openReloadConfirmModal({
             appInfo: { pkg, cls, label: res.existingTitle || windowTitle, userId, profileType, appKey },
-            target,
+            target: {...target, deviceKey: resolvedDeviceKey},
+            existingLabel: res.label,
             alwaysOnTop: resolvedPin,
           });
           return;
@@ -607,9 +639,11 @@ export class OpalStandaloneController {
     if (action === 'focus') {
       const targetKey = req.appInfo.appKey || formatAppKey(req.appInfo.pkg, req.appInfo.userId || 0);
       if (this.desktop.enabled) {
-        await this.desktop.focusStandaloneWindow(targetKey);
+        const live = this.getActiveWindowForPkg(req.appInfo.pkg, req.appInfo.userId || 0, req.target.deviceKey);
+        if (req.existingLabel || live) await this.desktop.focusStandaloneWindow(req.existingLabel || live.label);
+        else return;
       } else {
-        const rec = this.webPopups.get(targetKey);
+        const rec = this.webPopups.get(JSON.stringify([req.target.deviceKey, targetKey]));
         rec?.win?.focus();
       }
       this.app.showToast(t('standalone.focusedToast', { name: req.appInfo.label }));
@@ -630,8 +664,8 @@ export class OpalStandaloneController {
     renderHistoryChipsStrip({
       wrapId: 'appsPopHistoryWrap',
       listId: 'appsPopHistoryList',
-      historyEntries: this.historyEntries,
-      getActiveWindow: (pkg, uid) => this.getActiveWindowForPkg(pkg, uid),
+      historyEntries: this.historyEntries.filter(entry => historyMatchesDevice(entry, this.currentCastTarget())),
+      getActiveWindow: (pkg, uid, deviceKey) => this.getActiveWindowForPkg(pkg, uid, deviceKey),
       includeRunningTitle: true,
       onSelectEntry: (entry) => {
         $('appsPopover').hidden = true;
@@ -658,20 +692,29 @@ export class OpalStandaloneController {
     };
   }
 
+  rememberFavorite(deviceKey, appKey, appItem, target) {
+    if (!target || !deviceKey || !appItem) return;
+    const entry = {id: `${deviceKey}::${appKey}`, deviceKey, appKey, pkg: appItem.pkg, cls: appItem.cls || '', label: appItem.label || appItem.pkg, userId: appItem.userId || 0, profileType: appItem.profileType || '', transport: target.transport, host: target.host, port: target.port || 19878, adbSerial: target.adbSerial || '', certFingerprint: target.certFingerprint || '', deviceName: target.deviceName || target.host, pinnedOnTop: false};
+    this.prefsStore.toggleFavorite(deviceKey, appKey, entry);
+    this.renderLobbyHistoryBar();
+  }
+
   renderInCastAppList() {
     this.syncQuotaBadges();
     this.renderInCastHistoryStrip();
     renderInCastAppListView({
       apps: this.app.currentApps,
-      historyEntries: this.historyEntries,
+      historyEntries: this.historyEntries.filter(entry => historyMatchesDevice(entry, this.currentCastTarget())),
       sortMode: this.inCastSortMode,
       target: this.currentCastTarget(),
       prefsStore: this.prefsStore,
       activeCount: this.getActiveCount(),
-      getActiveWindow: (pkg, uid) => this.getActiveWindowForPkg(pkg, uid),
-      onToggleFavorite: (deviceKey, appKey) => {
-        this.prefsStore.toggleFavorite(deviceKey, appKey);
+      getActiveWindow: (pkg, uid, deviceKey) => this.getActiveWindowForPkg(pkg, uid, deviceKey),
+      onToggleFavorite: (deviceKey, appKey, appItem) => {
+        const focus = captureWorkspaceFocus();
+        this.rememberFavorite(deviceKey, appKey, appItem, this.currentCastTarget());
         this.renderInCastAppList();
+        restoreWorkspaceFocus(focus);
       },
       onOpenInDesktop: (appItem) => {
         const payload = { action: 'launch', pkg: appItem.pkg, cls: appItem.cls || '' };
@@ -729,8 +772,8 @@ export class OpalStandaloneController {
     renderHistoryChipsStrip({
       wrapId: 'lobbyAppsHistoryWrap',
       listId: 'lobbyAppsHistoryList',
-      historyEntries: this.historyEntries,
-      getActiveWindow: (pkg, uid) => this.getActiveWindowForPkg(pkg, uid),
+      historyEntries: this.historyEntries.filter(entry => historyMatchesDevice(entry, this.lobbyCatalogTarget)),
+      getActiveWindow: (pkg, uid, deviceKey) => this.getActiveWindowForPkg(pkg, uid, deviceKey),
       onSelectEntry: (entry) => {
         const target = this.lobbyCatalogTarget || {
           transport: entry.transport,
@@ -756,16 +799,18 @@ export class OpalStandaloneController {
     this.renderLobbyPickerHistoryStrip();
     renderLobbyAppPickerListView({
       apps: this.lobbyCatalogApps,
-      historyEntries: this.historyEntries,
+      historyEntries: this.historyEntries.filter(entry => historyMatchesDevice(entry, this.lobbyCatalogTarget)),
       sortMode: this.lobbySortMode,
       target: this.lobbyCatalogTarget,
       prefsStore: this.prefsStore,
       activeCount: this.getActiveCount(),
       desktopEnabled: this.desktop.enabled,
-      getActiveWindow: (pkg, uid) => this.getActiveWindowForPkg(pkg, uid),
-      onToggleFavorite: (deviceKey, appKey) => {
-        this.prefsStore.toggleFavorite(deviceKey, appKey);
+      getActiveWindow: (pkg, uid, deviceKey) => this.getActiveWindowForPkg(pkg, uid, deviceKey),
+      onToggleFavorite: (deviceKey, appKey, appItem) => {
+        const focus = captureWorkspaceFocus();
+        this.rememberFavorite(deviceKey, appKey, appItem, this.lobbyCatalogTarget);
         this.renderLobbyAppPickerList();
+        restoreWorkspaceFocus(focus);
       },
       onCreateShortcut: (appItem, target) => void this.createDesktopShortcutForApp(appItem, target),
       onLaunchStandalone: (appItem, target) => {

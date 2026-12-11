@@ -1,6 +1,16 @@
 package io.github.lengsukq.opaldesk.ui
 
 import android.content.Context
+import android.app.Activity
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import io.github.lengsukq.opaldesk.net.Ipv6QrScanActivity
+import io.github.lengsukq.opaldesk.protocol.PendingPairingRequest
+import kotlinx.coroutines.launch
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -21,6 +31,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import io.github.lengsukq.opaldesk.net.Ipv6PairingLink
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +53,7 @@ import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.BridgeService
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.cast.OpalPeerCastMutex
+import io.github.lengsukq.opaldesk.cast.UsbAdbSenderController
 import io.github.lengsukq.opaldesk.cast.OpalPeerDiscovery
 import io.github.lengsukq.opaldesk.cast.UsbTetherGatewayPolicy
 import io.github.lengsukq.opaldesk.external.ExternalDisplayPolicy
@@ -95,6 +116,39 @@ internal fun InterconnectShareTab(
             showWebCastQr = showWebCastQr,
             onToggleWebCastQr = onToggleWebCastQr,
         )
+        Spacer(Modifier.height(8.dp))
+        ReversePairingScanButton(ctx)
+    }
+
+    Spacer(Modifier.height(9.dp))
+    val usbAdb by UsbAdbSenderController.state.collectAsState()
+    val usbAdbSubtitle = when (usbAdb.phase) {
+        UsbAdbSenderController.Phase.OFF -> R.string.usb_adb_idle
+        UsbAdbSenderController.Phase.WAITING -> R.string.usb_adb_wait
+        UsbAdbSenderController.Phase.MULTIPLE -> R.string.usb_adb_multiple
+        UsbAdbSenderController.Phase.PERMISSION -> R.string.usb_adb_permission
+        UsbAdbSenderController.Phase.AUTHORIZING -> R.string.usb_adb_authorizing
+        UsbAdbSenderController.Phase.OPENING -> R.string.usb_adb_opening
+        UsbAdbSenderController.Phase.RECEIVING -> R.string.usb_adb_receiving
+        UsbAdbSenderController.Phase.CONNECTED -> R.string.usb_adb_connected
+        UsbAdbSenderController.Phase.NO_RECEIVER -> R.string.usb_adb_no_receiver
+        UsbAdbSenderController.Phase.LAUNCH_FAILED -> R.string.usb_adb_launch_failed
+        UsbAdbSenderController.Phase.ERROR -> R.string.usb_adb_error
+    }
+    OpalSwitchRow(
+        title = stringResource(R.string.usb_adb_title),
+        subtitle = stringResource(usbAdbSubtitle),
+        checked = usbAdb.enabled,
+        enabled = usbAdb.enabled || (status.connected && !peerRole.isReceiving),
+        onCheckedChange = { UsbAdbSenderController.setEnabled(ctx, it) },
+    )
+    if (usbAdb.enabled) {
+        OpalSwitchRow(
+            title = stringResource(R.string.usb_adb_mirror_title),
+            subtitle = stringResource(R.string.usb_adb_mirror_subtitle),
+            checked = usbAdb.mirror,
+            onCheckedChange = { UsbAdbSenderController.setMirror(ctx, it) },
+        )
     }
 
     if (usbTetherEnabled && status.connected && !peerRole.isReceiving) {
@@ -108,6 +162,15 @@ internal fun InterconnectShareTab(
         )
     }
 
+    if (navController != null) {
+        Spacer(Modifier.height(9.dp))
+        OpalButton(
+            label = stringResource(R.string.nav_header_plugins_title),
+            compact = true, filled = false, modifier = Modifier.fillMaxWidth(),
+            onClick = { navController.selectedTab = 4 },
+        )
+    }
+
     Spacer(Modifier.height(9.dp))
     TrustedPeersCollapsible(
         ctx = ctx,
@@ -117,6 +180,92 @@ internal fun InterconnectShareTab(
         onToggle = onToggleTrustedPeers,
         navController = navController,
     )
+}
+
+@Composable
+private fun ReversePairingScanButton(ctx: Context) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var scanned by remember { mutableStateOf<Pair<PendingPairingRequest, String>?>(null) }
+    val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val raw = result.data?.getStringExtra(Ipv6QrScanActivity.EXTRA_RESULT)
+        if (result.resultCode == Activity.RESULT_OK && Ipv6QrScanActivity.isReverseQr(raw)) {
+            val proof = raw!!.substringAfterLast('/')
+            busy = true
+            scope.launch {
+                // The desktop may display the QR while its TLS HELLO is still in flight.
+                val request = withContext(Dispatchers.IO) {
+                    var match: PendingPairingRequest? = null
+                    repeat(10) {
+                        match = BridgeClient.findReversePairing(proof)
+                        if (match != null) return@withContext match
+                        delay(500)
+                    }
+                    match
+                }
+                busy = false
+                if (request != null) scanned = request to proof
+                else Toast.makeText(ctx, ctx.getString(R.string.interconnect_reverse_invalid), Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+    OpalButton(
+        label = stringResource(R.string.interconnect_reverse_scan),
+        compact = true, filled = false, accent = OpalPalette.AccentBlue,
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth(),
+        onClick = {
+            scanner.launch(Intent(ctx, Ipv6QrScanActivity::class.java).apply {
+                putExtra(Ipv6QrScanActivity.EXTRA_REVERSE, true)
+                putExtra(Ipv6QrScanActivity.EXTRA_HINT, ctx.getString(R.string.interconnect_reverse_scan_hint))
+                putExtra(Ipv6QrScanActivity.EXTRA_ERROR, ctx.getString(R.string.interconnect_ipv6_camera_error))
+            })
+        },
+    )
+    scanned?.let { (request, proof) ->
+        Dialog(onDismissRequest = { scanned = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            PairingConsentModal(request, qrProof = proof, onResolved = { scanned = null })
+        }
+    }
+}
+
+@Composable
+internal fun PublicIpv6QrCard(remote: RemoteStreamStatus, domain: String? = null) {
+    var expanded by remember { mutableStateOf(false) }
+    // Refresh the current address and expiring one-use invitation only while showing the QR.
+    LaunchedEffect(expanded) {
+        while (expanded) {
+            withContext(Dispatchers.IO) { BridgeClient.refreshRemoteStatus() }
+            delay(2_000)
+        }
+    }
+    val link = if (domain == null) {
+        Ipv6PairingLink.build(remote.publicIpv6Address, remote.wifiPort, remote.certFingerprint, remote.publicIpv6Invite)
+    } else {
+        Ipv6PairingLink.buildDomain(domain, remote.wifiPort, remote.certFingerprint, remote.publicIpv6Invite)
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+            .background(OpalPalette.ChipFill).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        OpalButton(
+            label = stringResource(if (expanded) R.string.common_collapse else if (domain != null) R.string.ddns_show_qr else R.string.interconnect_ipv6_show_qr),
+            compact = true, filled = false, accent = OpalPalette.AccentBlue,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = { expanded = !expanded },
+        )
+        if (expanded) {
+            OpalText(text = stringResource(if (domain != null) R.string.ddns_qr_hint else R.string.interconnect_ipv6_qr_hint), fontSize = 11.sp, color = OpalPalette.TextMuted)
+            if (link.isNotBlank()) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    OpalQrCodeCard(content = link, qrSize = 220.dp)
+                }
+            } else {
+                OpalText(text = stringResource(R.string.interconnect_public_ipv6_unavailable), fontSize = 11.sp, color = OpalPalette.TextMuted)
+            }
+        }
+    }
 }
 
 @Composable

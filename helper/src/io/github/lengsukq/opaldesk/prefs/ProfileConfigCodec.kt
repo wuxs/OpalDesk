@@ -2,6 +2,7 @@ package io.github.lengsukq.opaldesk.prefs
 
 import io.github.lengsukq.opaldesk.external.CustomResolutionPolicy
 import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
+import io.github.lengsukq.opaldesk.input.RemoteTrackpadGesture
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.CompositorScene
 import java.util.Locale
@@ -17,14 +18,14 @@ internal object ProfileConfigCodec {
         val cw = scene.canvasWidth.coerceAtLeast(360).toFloat()
         val ch = scene.canvasHeight.coerceAtLeast(360).toFloat()
         return scene.windows.sortedBy { it.zOrder }.map { w ->
+            val frame = w.orientationBaseFrame ?: w.frame
             SavedLayoutWindow(
                 pkg = w.pkg,
                 activityClass = w.activityClass,
-                profileCode = w.profileCode,
-                leftRatio = (w.frame.left / cw).coerceIn(-0.5f, 0.95f),
-                topRatio = (w.frame.top / ch).coerceIn(0f, 0.95f),
-                rightRatio = (w.frame.right / cw).coerceIn(0.1f, 1.5f),
-                bottomRatio = (w.frame.bottom / ch).coerceIn(0.1f, 1.2f),
+                leftRatio = (frame.left / cw).coerceIn(-0.5f, 0.95f),
+                topRatio = (frame.top / ch).coerceIn(0f, 0.95f),
+                rightRatio = (frame.right / cw).coerceIn(0.1f, 1.5f),
+                bottomRatio = (frame.bottom / ch).coerceIn(0.1f, 1.2f),
                 presentation = if (w.isFullscreen) BridgeProtocol.Presentation.FLOATING else w.presentation,
                 minimized = w.isMinimized,
                 zOrder = w.zOrder,
@@ -39,7 +40,6 @@ internal object ProfileConfigCodec {
             if (idx > 0) sb.append(',')
             sb.append("{\"pkg\":").append(MiniJson.quote(w.pkg))
             sb.append(",\"cls\":").append(MiniJson.quote(w.activityClass))
-            sb.append(",\"profileCode\":").append(w.profileCode)
             sb.append(",\"l\":").append((w.leftRatio * 10000f).roundToInt())
             sb.append(",\"t\":").append((w.topRatio * 10000f).roundToInt())
             sb.append(",\"r\":").append((w.rightRatio * 10000f).roundToInt())
@@ -66,7 +66,6 @@ internal object ProfileConfigCodec {
                 SavedLayoutWindow(
                     pkg = pkg,
                     activityClass = wo.str("cls", ""),
-                    profileCode = wo.int("profileCode", BridgeProtocol.Profile.AUTO),
                     leftRatio = wo.int("l", 1000) / 10000f,
                     topRatio = wo.int("t", 1000) / 10000f,
                     rightRatio = wo.int("r", 7000) / 10000f,
@@ -93,16 +92,16 @@ internal object ProfileConfigCodec {
                 rightRatio = o.int("r", 7000) / 10000f,
                 bottomRatio = o.int("b", 8000) / 10000f,
                 presentation = o.str("p", BridgeProtocol.Presentation.FLOATING),
+                userAdjusted = o.int("u", 1) != 0,
             )
         }
         return parsed
     }
 
     fun toJson(state: ProfileStoreState): String = buildString(1024) {
-        append("{\"version\":2")
+        append("{\"version\":3")
         append(",\"activeProfileId\":").append(state.activeSlotId.coerceIn(0, ProfileConfigStore.SLOT_COUNT - 1))
         append(",\"autoMatchTargetSlot\":").append(state.autoMatchTargetSlot)
-        append(",\"migratedLegacyResolution\":").append(state.migratedLegacyResolution)
         append(",\"profiles\":[")
         state.slots.forEachIndexed { idx, p ->
             if (idx > 0) append(',')
@@ -111,7 +110,6 @@ internal object ProfileConfigCodec {
             append(",\"globalCustomDpi\":").append(p.globalCustomDpi)
             append(",\"windowDpiScalePct\":").append(p.windowDpiScalePct)
             append(",\"targetFps\":").append(p.targetFps)
-            append(",\"externalUiScale\":").append(String.format(Locale.US, "%.4f", p.externalUiScale.toDouble()))
             append(",\"maxVdCount\":").append(p.maxVdCount)
             append(",\"inputBackendMode\":").append(p.inputBackendMode)
             append(",\"keepLayoutOnExit\":").append(p.keepLayoutOnExit)
@@ -155,6 +153,35 @@ internal object ProfileConfigCodec {
             }
             append('}')
 
+            append(",\"appMouseModes\":{")
+            p.appMouseModes.entries.filter { AppMouseMode.isValid(it.value) }.forEachIndexed { index, (pkg, mode) ->
+                if (index > 0) append(',')
+                append(MiniJson.quote(pkg)).append(':').append(mode)
+            }
+            append('}')
+
+            append(",\"remoteTrackpadGestureApps\":[")
+            p.remoteTrackpadGestureApps.filter { it.isNotBlank() }.sorted().forEachIndexed { index, pkg ->
+                if (index > 0) append(',')
+                append(MiniJson.quote(pkg))
+            }
+            append(']')
+
+            append(",\"remoteTrackpadGestureShortcuts\":{")
+            p.remoteTrackpadGestureShortcuts.mapNotNull { (pkg, raw) ->
+                val normalized = RemoteTrackpadGesture.normalizeOverrides(raw)
+                if (pkg.isNotBlank() && normalized.isNotEmpty()) pkg to normalized else null
+            }.forEachIndexed { index, (pkg, bindings) ->
+                if (index > 0) append(',')
+                append(MiniJson.quote(pkg)).append(":{")
+                bindings.entries.forEachIndexed { j, (action, shortcut) ->
+                    if (j > 0) append(',')
+                    append(MiniJson.quote(action)).append(':').append(MiniJson.quote(shortcut))
+                }
+                append('}')
+            }
+            append('}')
+
             append(",\"appWindowBounds\":{")
             var firstB = true
             p.appWindowBounds.forEach { (k, b) ->
@@ -166,12 +193,17 @@ internal object ProfileConfigCodec {
                 append(",\"r\":").append((b.rightRatio * 10000f).roundToInt())
                 append(",\"b\":").append((b.bottomRatio * 10000f).roundToInt())
                 append(",\"p\":").append(MiniJson.quote(b.presentation))
+                append(",\"u\":").append(if (b.userAdjusted) 1 else 0)
                 append('}')
             }
             append('}')
 
             append(",\"savedLayout\":")
             appendSavedLayoutJsonArray(this, p.savedLayout)
+            p.stageWorkspace?.let {
+                append(",\"stageWorkspace\":")
+                StageWorkspaceCodec.append(this, it)
+            }
             append('}')
         }
         append("]}")
@@ -181,10 +213,8 @@ internal object ProfileConfigCodec {
         if (raw.isNullOrBlank()) return null
         return try {
             val root = MiniJson.parseObject(raw) ?: return null
-            val version = root.int("version", 1)
             val activeId = root.int("activeProfileId", 0).coerceIn(0, ProfileConfigStore.SLOT_COUNT - 1)
             val autoMatch = root.bool("autoMatchTargetSlot", true)
-            val migratedLegacyRes = root.bool("migratedLegacyResolution", version >= 2)
             val defaults = ProfileConfigStore.defaultSlots()
             val byId = LinkedHashMap<Int, WorkspaceProfileConfig>()
             defaults.forEach { byId[it.id] = it }
@@ -200,7 +230,7 @@ internal object ProfileConfigCodec {
                     val dpisObj = po.obj("appCustomDpis")
                     if (dpisObj != null) {
                         for ((k, rawV) in dpisObj) {
-                            val v = ProfileConfigStore.clampDpiOrAuto((rawV as? Number)?.toInt() ?: 0)
+                            val v = ProfileConfigStore.normalizeAppDisplayPreference((rawV as? Number)?.toInt() ?: 0)
                             if (k.isNotBlank() && v > 0) dpisMap[k] = v
                         }
                     }
@@ -227,6 +257,7 @@ internal object ProfileConfigCodec {
                                 rightRatio = bo.int("r", 7000) / 10000f,
                                 bottomRatio = bo.int("b", 8000) / 10000f,
                                 presentation = bo.str("p", BridgeProtocol.Presentation.FLOATING),
+                                userAdjusted = bo.int("u", 1) != 0,
                             )
                         }
                     }
@@ -258,9 +289,8 @@ internal object ProfileConfigCodec {
                         id = id,
                         name = po.str("name", base.name).trim().ifEmpty { base.name },
                         globalCustomDpi = ProfileConfigStore.clampDpiOrAuto(po.int("globalCustomDpi", 0)),
-                        windowDpiScalePct = po.int("windowDpiScalePct", 100).coerceIn(70, 160),
+                        windowDpiScalePct = io.github.lengsukq.opaldesk.input.DisplayTuningBounds.clampDpiScalePercent(po.int("windowDpiScalePct", 100)),
                         targetFps = po.int("targetFps", 0).let { if (it == 0 || it in 30..165) it else 0 },
-                        externalUiScale = po.double("externalUiScale", 1.25).toFloat().coerceIn(0.85f, 2.0f),
                         maxVdCount = po.int("maxVdCount", 6).coerceIn(2, 12),
                         inputBackendMode = po.int("inputBackendMode", BridgeProtocol.InputBackend.AUTO)
                             .coerceIn(BridgeProtocol.InputBackend.AUTO, BridgeProtocol.InputBackend.UHID),
@@ -272,8 +302,22 @@ internal object ProfileConfigCodec {
                         boundTargets = boundTargetsList,
                         appCustomDpis = dpisMap,
                         appTopCropDps = topCropMap,
+                        appMouseModes = po.obj("appMouseModes")?.mapNotNull { (k, rawMode) ->
+                            val mode = (rawMode as? Number)?.toInt() ?: return@mapNotNull null
+                            if (k.isNotBlank() && AppMouseMode.isValid(mode)) k to mode else null
+                        }?.toMap().orEmpty(),
+                        remoteTrackpadGestureApps = po.arr("remoteTrackpadGestureApps")
+                            ?.mapNotNull { (it as? String)?.takeIf(String::isNotBlank) }?.toSet().orEmpty(),
+                        remoteTrackpadGestureShortcuts = po.obj("remoteTrackpadGestureShortcuts")?.mapNotNull { (pkg, raw) ->
+                            val obj = raw as? Map<*, *> ?: return@mapNotNull null
+                            val bindings = RemoteTrackpadGesture.normalizeOverrides(obj.mapNotNull { (action, text) ->
+                                if (action is String && text is String) action to text else null
+                            }.toMap())
+                            if (pkg.isNotBlank() && bindings.isNotEmpty()) pkg to bindings else null
+                        }?.toMap().orEmpty(),
                         appWindowBounds = boundsMap,
                         savedLayout = layoutList,
+                        stageWorkspace = StageWorkspaceCodec.parse(po.obj("stageWorkspace")),
                     )
                 }
             }
@@ -284,7 +328,6 @@ internal object ProfileConfigCodec {
                 workingConfig = list[activeId],
                 hasUnsavedChanges = false,
                 autoMatchTargetSlot = autoMatch,
-                migratedLegacyResolution = migratedLegacyRes,
             )
         } catch (_: Throwable) {
             null

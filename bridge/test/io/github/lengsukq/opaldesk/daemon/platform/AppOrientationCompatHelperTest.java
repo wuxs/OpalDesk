@@ -28,8 +28,8 @@ public class AppOrientationCompatHelperTest {
         String[] cmd34 = AppOrientationCompatHelper.buildApplyCommand(34, "com.example.piliplus");
         assertEquals("sh", cmd34[0]);
         assertEquals("-c", cmd34[1]);
-        assertTrue(cmd34[2].contains("enable --no-kill 310816437"));
-        assertTrue(cmd34[2].contains("enable --no-kill 254631730"));
+        assertTrue(cmd34[2].contains("disable --no-kill 310816437"));
+        assertTrue(cmd34[2].contains("disable --no-kill 254631730"));
         assertTrue(cmd34[2].contains("disable --no-kill 265452344"));
         assertFalse(cmd34[2].contains("357141415"));
         assertEquals("com.example.piliplus", cmd34[4]);

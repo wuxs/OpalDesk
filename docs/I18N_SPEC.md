@@ -1,65 +1,47 @@
-# OpalDesk Cross-Client Internationalization (i18n) Specification
+# OpalDesk 跨端国际化规范
 
-## 1. Supported Languages & Default Resolution Policy (SSOT)
+适用于当前源码版本 **1.0.31**。本文维护 OpalDesk Android 核心主机、OpalCast Android、macOS、Windows 和 Web 控制客户端的语言策略；3D/2D 产品展示页使用自己的双语文案数据。
 
-All 5 OpalDesk clients (`:helper`, `:receiver`, `macos/OpalDeskMac`, `site/cast`, `windows`) share one deterministic locale resolution policy:
+## 1. 支持语言与默认策略
 
-- **Supported locales**:
-  - `en` — English (canonical default / fallback for all non-Chinese system locales)
-  - `zh-CN` (Android `values-zh`, macOS `zh-Hans.lproj`) — Simplified Chinese
-- **Default preference**: `system` (follow OS / browser locale automatically).
-- **Optional manual override**: `system` | `zh-CN` (`zh-Hans`) | `en` persisted in each client's existing preferences store.
-- **Deterministic resolution rule**:
-  1. If explicit preference is `zh`, `zh-CN`, or `zh-Hans` -> resolve to Simplified Chinese.
-  2. If explicit preference is `en` or `en-*` -> resolve to English.
-  3. Otherwise (`system` or unrecognized) -> inspect system language tag(s):
-     - Any tag starting with `zh` (case-insensitive, e.g. `zh-CN`, `zh-Hans`, `zh-SG`, `zh-TW`, `zh-HK`, `zh_CN`) -> Simplified Chinese.
-     - Any other locale -> English (`en`).
+- 支持简体中文与 English。
+- 默认设置为跟随系统/浏览器语言。
+- 中文语言标签（例如 zh-CN、zh-Hans、zh-TW、zh-HK、zh-SG、zh_CN）统一显示简体中文。
+- 其他语言标签回退到 English。
+- 客户端设置允许用户手动选择跟随系统、简体中文或 English；手动选择需保存在各客户端自己的设置中。
 
-## 2. Clean Code Engineering Rules
+解析顺序：
 
-- **Zero Heavy Third-Party Dependencies**:
-  - `:helper` stays on `androidx.compose.foundation` + `OpalPrimitives.kt` (no Material3).
-  - `:receiver` stays on pure Android Framework Views (API 21–37).
-  - `macos/OpalDeskMac` uses native Swift 6 / SwiftPM bundle localization (`defaultLocalization: "en"`).
-  - `site/cast` and `windows` share one zero-build ES Module i18n engine (`site/cast/js/i18n.js`).
-- **Single Source of Truth (SSOT)**:
-  - Never duplicate locale resolution heuristics across views; centralize in one pure, unit-tested helper per client.
-  - Never leave hardcoded UI prose inside views/controllers once a module is localized.
-- **Concise English Copy**:
-  - English strings tend to be 30–60% longer than Chinese; keep pill buttons, HUD labels, taskbar labels, and tray menu items concise to avoid clipping.
-- **Proper Nouns (Do Not Translate)**:
-  - `OpalDesk`, `OpalCast`, `DeX`, `Wayland`, `WebCodecs`, `VirtualDisplay`, `ADB`, `Shizuku`, `mDNS`, `WebDAV`, `Finder`, `Spotlight`, `H.264`, `HEVC`, `AAC`, `OTP`, `APK`, `USB-C`, `HDMI`, `BLE`.
+1. 读取客户端明确保存的语言选择。
+2. 若为中文标签，解析为简体中文；若为英文标签，解析为 English。
+3. 否则读取系统或浏览器语言。任何以 zh 开头的标签解析为简体中文，其他语言解析为 English。
 
-## 3. Unified Cross-Client Glossary
+## 2. 客户端边界
 
-| Chinese (`zh-CN`) | English (`en`) |
-| :--- | :--- |
+- Android 主机端的语言策略位于 helper 的本地化与偏好代码。
+- Android OpalCast 接收端独立管理其偏好。
+- macOS 使用 SwiftPM bundle localization。
+- Web Cast 与 Windows 共享 site/cast/js/i18n.js；Windows 打包前将 Web 前端同步到 windows/dist/。
+- 3D/2D 展示页的词条分别维护在 site/experience/scene_data.js 与 site/app_data.js。不要将产品展示页的静态用词误认为客户端运行时的单一真相来源。
+
+新增或调整界面文案时，检查所有目标客户端、窄屏布局、按钮长度、快捷键标签和辅助功能名称。关键术语应在各端保持一致；各端可以依平台习惯调整句式。
+
+## 3. 术语表
+
+| 简体中文 | English |
+| --- | --- |
 | 跟随系统 | Follow System |
-| 简体中文 | 简体中文 |
-| English | English |
-| 语言 | Language |
+| 简体中文 | Simplified Chinese |
 | 控制台 | Console |
-| 进入 DeX / 桌面工作站 | Enter DeX / Desktop Workstation |
+| 桌面工作站 | Desktop Workstation |
 | 激活引擎 | Activate Engine |
-| 无线 / USB 投屏 | Wireless / USB Cast |
-| 后台随行 | Companion Mode |
-| 独立小窗 / 独立应用窗 | Standalone Window |
-| 手机文件管理 | Phone Files |
-| 存储空间分析 | Storage Analyzer |
-| 快捷拨号 | Quick Dialer |
+| 无线投屏 | Wireless Cast |
+| 独立小窗 | Standalone Window |
 | 物理息屏 | Host Screen Off |
-| 无线共享 | Wireless Share |
-| 通话浮窗 | Call HUD |
-| 来电响铃 / 正在拨号 / 通话中 | Incoming Call / Dialing / In Call |
-| 接听 / 拒接 / 挂断 / 暂隐 | Answer / Decline / Hang Up / Hide |
-| 静音 / 已静音 / 扬声器 | Mute / Muted / Speaker |
-| 剪贴板同步 | Clipboard Sync |
-| 通知同步 | Notification Sync |
-| 自动复制验证码 | Auto-Copy OTP |
+| 通知中心 | Notification Center |
 | 媒体控制 | Media Controls |
-| 蓝牙靠近发现 | BLE Nearby Discovery |
-| 切换主题 | Switch Theme |
+| 蓝牙附近发现 | BLE Nearby Discovery |
 | 诊断日志 | Diagnostics Log |
 | 问题反馈 | Report Issue |
-| 退出 OpalDesk | Quit OpalDesk |
+
+以下名称保持原样：OpalDesk、OpalCast、DeX、Wayland、WebCodecs、VirtualDisplay、ADB、Shizuku、mDNS、H.264、HEVC、AAC、APK、USB-C 和 HDMI。

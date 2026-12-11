@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
@@ -28,8 +30,21 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.OpalCast">
 
+        <provider android:name=".ui.CastUpdateProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+        <provider android:name=".ui.ClipboardImageProvider"
+            android:authorities="${applicationId}.clipboard"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <activity android:name="io.github.lengsukq.opaldesk.net.Ipv6QrScanActivity"
+            android:exported="false" android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
         <activity
             android:name=".ui.CastHomeActivity"
+            android:enableOnBackInvokedCallback="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
             android:exported="true"
             android:launchMode="singleTop"
@@ -41,11 +56,29 @@
         </activity>
 
         <activity
+            android:name=".ui.UsbReceiverEntryActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <activity
             android:name=".ui.CastViewerActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="false"
             android:theme="@style/Theme.OpalCast.Fullscreen"
             android:windowSoftInputMode="adjustResize|stateHidden" />
+
+        <activity android:name=".ui.RemoteFilesActivity"
+            android:exported="false"
+            android:documentLaunchMode="intoExisting"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:label="@string/remote_files_title" />
+        <activity android:name=".ui.DeviceNotificationsActivity"
+            android:exported="false" android:label="@string/device_notifications" />
+        <activity android:name=".ui.RemoteTransfersActivity"
+            android:exported="false" android:label="@string/remote_files_all_tasks" />
 
         <service
             android:name=".ui.FloatingCastService"

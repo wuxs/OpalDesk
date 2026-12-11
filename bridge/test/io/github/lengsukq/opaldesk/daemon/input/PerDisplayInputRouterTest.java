@@ -43,6 +43,27 @@ public class PerDisplayInputRouterTest {
     }
 
     @Test
+    public void nativeContactPinsActualBackendAndNeverReplaysFailedContinuation() {
+        DaemonConfig cfg = configWithMode(BridgeProtocol.INPUT_BACKEND_AUTO);
+        AtomicBoolean allowSystem = new AtomicBoolean(true);
+        AtomicInteger systemCalls = new AtomicInteger();
+        AtomicInteger uhidCalls = new AtomicInteger();
+        InputFallbackDispatcher dispatcher = new InputFallbackDispatcher(cfg, new InputFallbackDispatcher.BackendAdapter() {
+            @Override public boolean isSystemInjectorAvailable() { return true; }
+            @Override public boolean injectViaSystem(Object ev, int displayId) { systemCalls.incrementAndGet(); return allowSystem.get(); }
+            @Override public boolean injectViaUhid(Object ev, int displayId, String uid, int w, int h) { uhidCalls.incrementAndGet(); return true; }
+        });
+        assertEquals(BridgeProtocol.INJECT_STATUS_SYSTEM, dispatcher.dispatchWithBackend(new FakeEvent(), 20, "vd", 100, 100, true));
+        allowSystem.set(false);
+        assertFalse(dispatcher.dispatchPinned(new FakeEvent(), 20, "vd", 100, 100, false));
+        assertEquals(0, uhidCalls.get());
+        assertEquals(BridgeProtocol.INJECT_STATUS_UHID, dispatcher.dispatchWithBackend(new FakeEvent(), 21, "vd2", 100, 100, true));
+        assertTrue(dispatcher.dispatchPinned(new FakeEvent(), 21, "vd2", 100, 100, true));
+        assertEquals(3, systemCalls.get());
+        assertEquals(2, uhidCalls.get());
+    }
+
+    @Test
     public void autoModeFallsBackToUhidWhenSystemReturnsFalseSilently() {
         DaemonConfig cfg = configWithMode(BridgeProtocol.INPUT_BACKEND_AUTO);
         AtomicInteger systemCalls = new AtomicInteger(0);

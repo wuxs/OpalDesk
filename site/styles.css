@@ -319,7 +319,7 @@ section { padding: 92px 0; scroll-margin-top: 86px; }
   font-weight: 620;
   color: var(--text-secondary);
 }
-.status-live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+.status-source-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent-fill); }
 .hero-title {
   margin: 18px 0 14px;
   font-size: clamp(32px, 4.6vw, 54px);
@@ -336,6 +336,17 @@ section { padding: 92px 0; scroll-margin-top: 86px; }
 .hero-subtitle { margin: 0 auto 24px; max-width: 680px; font-size: 16px; color: var(--text-secondary); }
 
 .hero-cta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; }
+.release-note-card {
+  max-width: 720px;
+  margin: 22px auto 0;
+  padding: 16px 20px;
+  border: 1px solid var(--rim-outer);
+  text-align: left;
+}
+.release-note-card h2 { margin: 4px 0 6px; font-size: 16px; font-weight: 700; }
+.release-note-card p { margin: 0 0 8px; font-size: 13px; color: var(--text-secondary); }
+.release-note-card a { font-size: 12.5px; font-weight: 650; color: var(--accent-text); }
+.release-note-card a:hover { text-decoration: underline; }
 .btn-hero-primary, .btn-hero-secondary {
   display: inline-flex;
   align-items: center;
@@ -354,7 +365,7 @@ section { padding: 92px 0; scroll-margin-top: 86px; }
 .hero-text-link { font-size: 14px; font-weight: 620; color: var(--accent-text); padding: 8px 10px; }
 .hero-text-link:hover { text-decoration: underline; }
 
-/* Interactive 120fps Multi-Window Simulator */
+/* Interactive browser-only layout illustration */
 .sim-controls {
   display: flex;
   flex-wrap: wrap;

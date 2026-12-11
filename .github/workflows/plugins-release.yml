@@ -1,0 +1,83 @@
+name: Build official plugins
+
+on:
+  workflow_dispatch:
+    inputs:
+      plugin:
+        description: Plugin to build
+        required: true
+        type: choice
+        options:
+          - moonlight
+          - ipv6
+      version:
+        description: Independent plugin version (MAJOR.MINOR.PATCH)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plugin:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Install Android SDK and NDK
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          SDKMGR="$(find "$SDK/cmdline-tools" -name sdkmanager -type f | head -n 1)"
+          "$SDKMGR" --sdk_root="$SDK" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358"
+      - name: Test and stage native payload
+        env:
+          ORG_GRADLE_PROJECT_officialPluginPublicKey: ${{ vars.OPALDESK_PLUGIN_PUBLIC_KEY }}
+          OPALDESK_ALLOW_UNSIGNED_RELEASE: '1'
+        shell: bash
+        run: |
+          test -n "$ORG_GRADLE_PROJECT_officialPluginPublicKey"
+          ARGS=(:bridge:test -PofficialPluginMode=official -PallowUnsignedRelease=true --no-daemon --console=plain)
+          if [ "${{ inputs.plugin }}" = "moonlight" ]; then
+            ARGS+=(:bridge:testGameStreamEnetNative :bridge:stageMoonlightPluginPayload)
+          else
+            ARGS+=(:bridge:stageIpv6PluginPayload :helper:testDebugUnitTest)
+          fi
+          ./gradlew "${ARGS[@]}"
+      - name: Sign plugin with dedicated release key
+        env:
+          PLUGIN_KEY: ${{ secrets.OPALDESK_PLUGIN_SIGNING_KEY }}
+          EXPECTED_PUBLIC_KEY: ${{ vars.OPALDESK_PLUGIN_PUBLIC_KEY }}
+          PLUGIN_VERSION: ${{ inputs.version }}
+          PLUGIN_ID: ${{ inputs.plugin }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$PLUGIN_KEY" && test -n "$EXPECTED_PUBLIC_KEY"
+          umask 077
+          KEY_FILE="$(mktemp)"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          printf '%s\n' "$PLUGIN_KEY" > "$KEY_FILE"
+          ACTUAL="$(openssl pkey -in "$KEY_FILE" -pubout -outform DER | openssl base64 -A)"
+          test "$ACTUAL" = "$EXPECTED_PUBLIC_KEY"
+          EXTRA=()
+          case "$PLUGIN_ID" in
+            moonlight) ABI=arm64-v8a; EXTRA+=(--native bridge/build/plugins/moonlight/libopal_enet.so) ;;
+            ipv6) ABI=any ;;
+            *) exit 1 ;;
+          esac
+          python3 scripts/package-official-plugin.py --id "$PLUGIN_ID" --abi "$ABI" \
+            --version-name "$PLUGIN_VERSION" --dex "bridge/build/plugins/$PLUGIN_ID/plugin.dex" "${EXTRA[@]}" \
+            --key "$KEY_FILE" --output "build/plugins/opaldesk-$PLUGIN_ID.oplugin"
+      - name: Upload signed plugin for review (does not publish)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: official-${{ inputs.plugin }}-${{ inputs.version }}
+          path: build/plugins/opaldesk-*.oplugin*
+          if-no-files-found: error

@@ -35,6 +35,23 @@ internal object DesktopPlacementStore {
         flow.value = next
     }
 
+    /** Save the resolved positions, not just user-dragged cells, so future widget changes
+     *  only displace actual collisions. Do not overwrite a newer explicit drag. */
+    @Synchronized
+    fun recordLayout(context: Context, slot: Int, cols: Int, expected: Map<String, Pair<Int, Int>>,
+                     resolved: Map<String, Pair<Int, Int>>) {
+        val flow = observe(context, slot, cols)
+        if (flow.value != expected) return
+        val next = LinkedHashMap(expected)
+        resolved.forEach { (key, position) -> next[key] = position }
+        if (next == expected) return
+        val json = JSONObject()
+        next.forEach { (key, pos) -> json.put(key, org.json.JSONArray(listOf(pos.first, pos.second))) }
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(key(slot, cols), json.toString()).apply()
+        flow.value = next
+    }
+
     @Synchronized
     fun remove(context: Context, slot: Int, itemKey: String) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -85,19 +102,26 @@ internal object DesktopPlacementMath {
         widgets.forEach { w -> for (r in w.row until w.row + w.rowSpan) for (c in w.col until w.col + w.colSpan) occupied.add(c to r) }
         val result = mutableMapOf<String, Pair<Int, Int>>()
         fun free(c: Int, r: Int) = c in 0 until cols && r >= 0 && (c to r) !in occupied
-        // Prefer the nearest available cell instead of silently overlapping another icon.
+        // Reserve every unaffected preferred cell before relocating collisions.
+        val displaced = mutableListOf<Pair<String, Pair<Int, Int>>>()
         preferred.forEach { (key, pos) ->
             if (key in keys) {
                 val (c, r) = pos
-                val target = if (free(c,r)) pos else {
-                    val maxRow = maxOf(rows, r + 1, (occupied.maxOfOrNull { it.second } ?: 0) + 2)
-                    (0..maxRow).asSequence().flatMap { y -> (0 until cols).asSequence().map { x -> x to y } }
-                        .filter { free(it.first,it.second) }.minByOrNull { kotlin.math.abs(it.first-c) + kotlin.math.abs(it.second-r) }
-                }
-                if (target != null) { result[key] = target; occupied.add(target) }
+                if (free(c,r)) { result[key] = pos; occupied.add(pos) }
+                else displaced.add(key to pos)
             }
         }
-        val startRow = if (adaptive) widgets.maxOfOrNull { it.row + it.rowSpan } ?: 0 else 0
+        for ((key, pos) in displaced) {
+            val (c, r) = pos
+            val maxRow = maxOf(rows, r + 1, (occupied.maxOfOrNull { it.second } ?: 0) + 1)
+            val target = (0..maxRow).asSequence().flatMap { y -> (0 until cols).asSequence().map { x -> x to y } }
+                .filter { free(it.first, it.second) }
+                .minWithOrNull(compareBy<Pair<Int, Int>>(
+                    { kotlin.math.abs(it.first - c) + kotlin.math.abs(it.second - r) },
+                    { if (it.second < r) 1 else 0 }, { kotlin.math.abs(it.second - r) }, { it.second }, { it.first }))
+            if (target != null) { result[key] = target; occupied.add(target) }
+        }
+        val startRow = 0
         var spill = startRow
         keys.forEach { key ->
             if (key !in result) {

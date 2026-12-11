@@ -2,6 +2,7 @@ package io.github.lengsukq.opaldesk.daemon.platform;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.PixelFormat;
 import android.os.Binder;
 import android.os.Build;
@@ -42,6 +43,25 @@ public final class VirtualDisplayStatusBarInset {
 
     public static boolean isSdkSupported(int sdkInt) {
         return io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.isVirtualDisplayStatusBarInsetSupported(sdkInt);
+    }
+
+    boolean requiresTaskLocalFallback() {
+        return windowAddUnsupported && isSdkSupported(Build.VERSION.SDK_INT);
+    }
+
+    /**
+     * Shell app_process is not a normal ActivityThread application. Do not create
+     * a fake process-global shared memory instance just to register a WM window.
+     */
+    private static boolean hasInitializedApplicationSharedMemory() {
+        try {
+            Class<?> cls = Class.forName("com.android.internal.os.ApplicationSharedMemory");
+            return cls.getMethod("getInstance").invoke(null) != null;
+        } catch (ClassNotFoundException | NoSuchMethodException ignored) {
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+            return false;
+        }
     }
 
     static boolean shouldDisableInsetAttachment(Throwable t) {
@@ -90,6 +110,12 @@ public final class VirtualDisplayStatusBarInset {
         CountDownLatch latch = new CountDownLatch(1);
         Runnable task = () -> {
             try {
+                if (windowAddUnsupported) return;
+                if (Build.VERSION.SDK_INT >= 37 && !hasInitializedApplicationSharedMemory()) {
+                    windowAddUnsupported = true;
+                    System.out.println("OPALDESK_STATUS_INSET_DISABLED reason=uninitialized-app-process-shared-memory");
+                    return;
+                }
                 Context dispCtx = baseContext.createDisplayContext(display);
                 dispCtx = AndroidServices.fixShellContext(dispCtx);
                 WindowManager wm = (WindowManager) dispCtx.getSystemService(Context.WINDOW_SERVICE);
@@ -108,9 +134,25 @@ public final class VirtualDisplayStatusBarInset {
                                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                         PixelFormat.TRANSLUCENT);
                 lp.gravity = Gravity.TOP | Gravity.FILL_HORIZONTAL;
+                // The provider itself must not fit the very insets it publishes.
+                lp.setFitInsetsTypes(0);
                 lp.setTitle("OpalDeskStatusInset-" + displayId);
-                configureStatusBarInsetProvider(lp);
+                if (!configureStatusBarInsetProvider(lp, heightPx)) {
+                    System.err.println("OPALDESK_STATUS_INSET_PROVIDER_UNAVAILABLE displayId=" + displayId);
+                    return;
+                }
 
+                view.setOnApplyWindowInsetsListener((v, insets) -> {
+                    // The provider's own inset snapshot is diagnostic, not an app crop amount.
+                    int status = insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top;
+                    int caption = insets.getInsetsIgnoringVisibility(WindowInsets.Type.captionBar()).top;
+                    int nav = insets.getInsetsIgnoringVisibility(WindowInsets.Type.navigationBars()).bottom;
+                    if (status > heightPx || caption > 0 || nav > 0) {
+                        System.out.println("OPALDESK_VD_INSET_DIAG displayId=" + displayId
+                                + " status=" + status + " caption=" + caption + " nav=" + nav);
+                    }
+                    return insets;
+                });
                 wm.addView(view, lp);
                 activeByDisplay.put(displayId, new Entry(wm, view, heightPx));
                 ok.set(true);
@@ -161,26 +203,40 @@ public final class VirtualDisplayStatusBarInset {
         }
     }
 
-    private static void configureStatusBarInsetProvider(WindowManager.LayoutParams lp) {
+    private static boolean configureStatusBarInsetProvider(WindowManager.LayoutParams lp, int heightPx) {
         // Android 14+ (API 34+): LayoutParams.providedInsets = new InsetsFrameProvider[]{ ... }
         if (Build.VERSION.SDK_INT >= 34) {
             try {
                 Class<?> providerCls = Class.forName("android.view.InsetsFrameProvider");
-                Constructor<?> ctor = providerCls.getConstructor(Object.class, int.class, int.class);
+                Constructor<?> ctor;
+                try {
+                    ctor = providerCls.getConstructor(IBinder.class, int.class, int.class);
+                } catch (NoSuchMethodException ignored) {
+                    ctor = providerCls.getConstructor(Object.class, int.class, int.class);
+                }
                 Object provider = ctor.newInstance(new Binder(), 0, WindowInsets.Type.statusBars());
+                // Explicit frame-relative top inset, never a full display/container frame.
+                providerCls.getMethod("setSource", int.class).invoke(provider,
+                        providerCls.getField("SOURCE_FRAME").getInt(null));
+                providerCls.getMethod("setInsetsSize", Insets.class).invoke(provider,
+                        Insets.of(0, heightPx, 0, 0));
                 Object arr = Array.newInstance(providerCls, 1);
                 Array.set(arr, 0, provider);
                 Field f = WindowManager.LayoutParams.class.getField("providedInsets");
                 f.set(lp, arr);
-                return;
-            } catch (Throwable ignored) {
+                return true;
+            } catch (Throwable t) {
+                System.err.println("OPALDESK_STATUS_INSET_PROVIDER_WARN " + t);
+                return false;
             }
         }
         // Android 12-13 (API 31-33): LayoutParams.providesInsetsTypes = new int[]{ ITYPE_STATUS_BAR }
         try {
             Field f = WindowManager.LayoutParams.class.getField("providesInsetsTypes");
             f.set(lp, new int[]{ITYPE_STATUS_BAR});
+            return true;
         } catch (Throwable ignored) {
+            return false;
         }
     }
 }

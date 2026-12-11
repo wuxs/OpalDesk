@@ -9,11 +9,18 @@
  *    call HUD, file manager, and APK installer live in the background / system tray!
  */
 
+import { formatEndpointAuthority } from './endpoint.js';
+import { OpalFileBrowserClient } from './file_browser_client.js';
+import { getSavedToken, saveDeviceRecord } from './cast_storage.js';
+import { CompanionDevicePool } from './companion_device_pool.js';
 import {
   TYPE_HELLO,
   TYPE_AUTH_RESULT,
   TYPE_DEVICE_STATE,
   TYPE_CLIPBOARD_PUSH,
+  TYPE_INPUT_TEXT,
+  TEXT_MODE_SET_CLIPBOARD_ONLY,
+  FLAG_CLIPBOARD_IMAGE_PNG,
   TYPE_NOTIFICATION_EVENT,
   TYPE_MEDIA_STATE,
   TYPE_CALL_STATE,
@@ -29,6 +36,8 @@ import {
   decodeAuthResult,
   decodeDeviceState,
   decodeClipboardPush,
+  encodeTextEvent,
+  encodeImageClipboardEvent,
   decodeNotificationEvent,
   decodeMediaState,
   decodeCallState,
@@ -45,6 +54,8 @@ import {
   resolveHandoffInfo,
 } from './companion_core.js';
 import { t } from './i18n.js';
+import { configureDeviceFiles, refreshDeviceFileAccess, verifiedLobbyFileRoutes } from './device_lobby.js';
+import { validClipboardPng, MAX_CLIPBOARD_PNG } from './clipboard_image.js';
 import { renderBleNearbyCard, renderNotificationsList } from './companion_notifications_view.js';
 import {
   renderWebCallHud,
@@ -64,7 +75,9 @@ export class OpalCompanionController {
     this.app = app;
     this.desktop = app.desktop;
 
-    this.notifications = createNotificationStore();
+    this.castNotifications = createNotificationStore();
+    this.notificationRouteSequence = 0;
+    this.castNotificationRoute = ++this.notificationRouteSequence;
     this.mediaState = null;
     this.callState = null;
     this.handoff = null;
@@ -72,13 +85,15 @@ export class OpalCompanionController {
     this.dismissedCallKey = '';
     this.callTimer = null;
 
-    // Standalone background companion socket (used only when desktop cast is idle)
-    this.ws = null;
-    this.connected = false;
-    this.authenticated = false;
-    this.target = null; // { host, port, transport, deviceName, certFingerprint, adbSerial }
-    this.pingTimer = null;
-    this.pingSeq = 1n;
+    this.pool = new CompanionDevicePool();
+    // Device details must use an authenticated route for that exact device,
+    // independently of the background hub's current selection.
+    configureDeviceFiles(() => verifiedLobbyFileRoutes(this.pool.list(), this.fileRoutes()), async route => {
+      if (await this.app.fileBrowser.openNativeDeviceWindow(route)) return;
+      if (route.isOnline()) this.app.fileBrowser.openDeviceWindow('files', route);
+      else this.app.showToast(t('fm.needConnectToast'));
+    });
+    this.clipboardSequence = 1;
     this.autoConnectAttempted = false;
     this.recentNativeNotifTimes = [];
 
@@ -89,8 +104,128 @@ export class OpalCompanionController {
     this.bleBusyAddress = '';
   }
 
-  get isCompanionOnline() {
-    return Boolean(this.authenticated && this.ws && this.ws.readyState === WebSocket.OPEN);
+  get selectedEntry() { return this.pool.selected; }
+  get notifications() {
+    return this.app.authenticated ? this.castNotifications :
+      this.selectedEntry?.notifications || this.castNotifications;
+  }
+  notificationSources() {
+    const sources = [];
+    const seen = new Set();
+    if (this.app.authenticated) {
+      const fp = String(this.app.authenticatedDeviceFingerprint || '').toLowerCase();
+      if (fp) seen.add(fp);
+      sources.push({ id: this.castNotificationRoute, store: this.castNotifications,
+        label: this.activePeerName, owner: true,
+        send: payload => this.app.authenticated && this.app.sendOpalFrame(TYPE_NOTIFICATION_ACTION, 0, payload) });
+    }
+    for (const entry of this.pool.list()) {
+      if (!this.isOnline(entry) || !entry.notifications) continue;
+      const fp = String(entry.target.certFingerprint || '').toLowerCase();
+      if (fp && seen.has(fp)) continue;
+      if (fp) seen.add(fp);
+      sources.push({ id: entry.notificationRoute, store: entry.notifications,
+        label: entry.target.deviceName || entry.target.host,
+        owner: !this.app.authenticated && entry === this.selectedEntry,
+        send: payload => this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, payload) });
+    }
+    return sources;
+  }
+  aggregateNotifications() {
+    return this.notificationSources().flatMap(source => source.store.getItems().map(item => ({
+      ...item, key: JSON.stringify([source.id, item.key]), sourceLabel: source.label, canPopout: source.owner,
+    }))).sort((a, b) => b.postTimeMs - a.postTimeMs || a.key.localeCompare(b.key)).slice(0, 120);
+  }
+  notificationRoute(key) {
+    try {
+      const [id, originalKey] = JSON.parse(key);
+      const source = this.notificationSources().find(s => s.id === id);
+      if (!source || !source.store.getItems().some(item => item.key === originalKey)) return null;
+      return { source, originalKey };
+    } catch { return null; }
+  }
+  sendNotificationForKey(key, op, extra = {}) {
+    const route = this.notificationRoute(key);
+    if (!route) return false;
+    const sent = route.source.send(encodeNotificationAction({ op, key: route.originalKey, ...extra }));
+    if (sent !== false && op === 'dismiss') route.source.store.dismissLocal(route.originalKey);
+    this.renderCompanionHub();
+    this._syncTrayStatus();
+    return sent !== false;
+  }
+  get ws() { return this.selectedEntry?.ws || null; }
+  get target() { return this.selectedEntry?.target || null; }
+  get isCompanionOnline() { return this.isOnline(this.selectedEntry); }
+  isOnline(entry) {
+    return Boolean(entry?.authenticated && entry.ws?.readyState === WebSocket.OPEN);
+  }
+
+  sendEntryFrame(entry, type, flags = 0, payload = null) {
+    if (!this.pool.contains(entry) || !this.isOnline(entry)) return false;
+    try {
+      entry.ws.send(encodeFrame(type, flags, undefined, payload || new Uint8Array(0)));
+      return true;
+    } catch { return false; }
+  }
+
+  getFileRoute(preferCompanion = false) {
+    const entry = this.selectedEntry;
+    if (preferCompanion && entry && !this.isOnline(entry)) return null;
+    if ((preferCompanion || !this.app.authenticated) && this.isOnline(entry)) {
+      const client = entry.fileClient;
+      return { client, name: entry.target.deviceName || entry.target.host,
+        fingerprint: entry.target.certFingerprint || '',
+        isOnline: () => this.pool.contains(entry) && this.isOnline(entry) && entry.fileClient === client };
+    }
+    const socket = this.app.ws;
+    if (this.app.authenticated && socket?.readyState === WebSocket.OPEN) {
+      return { client: this.app.fileBrowserClient, name: $('stagePeerName')?.textContent || this.app.activeHost,
+        fingerprint: this.app.authenticatedDeviceFingerprint || '',
+        isOnline: () => this.app.ws === socket && this.app.authenticated && socket.readyState === WebSocket.OPEN };
+    }
+    return null;
+  }
+
+  async openCompanionFile(tab) {
+    const route = this.getFileRoute(true);
+    if (!route) { this.app.showToast(t('fm.needConnectToast')); return; }
+    if (tab === 'files' && await this.app.fileBrowser.openNativeDeviceWindow(route)) return;
+    this.app.fileBrowser.openDeviceWindow(tab, route);
+  }
+
+  fileRoutes() {
+    const routes = this.pool.list().filter(entry => this.isOnline(entry)).map(entry => {
+      const client = entry.fileClient;
+      return { client, name: entry.target.deviceName || entry.target.host,
+        fingerprint: entry.target.certFingerprint || '',
+        isOnline: () => this.pool.contains(entry) && this.isOnline(entry) && entry.fileClient === client };
+    });
+    if (this.app.authenticated) {
+      const cast = this.getFileRoute(false);
+      if (cast) routes.push(cast);
+    }
+    return routes;
+  }
+
+  selectDevice(key) {
+    if (!this.pool.select(key)) return;
+    if (!this.app.authenticated) {
+      this.clearCompanionState();
+      this.sendEntryFrame(this.selectedEntry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'sync' }));
+    }
+    this.renderCompanionHub();
+    this._syncTrayStatus();
+  }
+
+  onCastOwnerChanged() {
+    this.castNotifications.clearAll();
+    this.castNotificationRoute = ++this.notificationRouteSequence;
+    this.clearCompanionState();
+    if (!this.app.authenticated) {
+      this.sendEntryFrame(this.selectedEntry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'sync' }));
+    }
+    this.renderCompanionHub();
+    this._syncTrayStatus();
   }
 
   get activePeerName() {
@@ -101,11 +236,13 @@ export class OpalCompanionController {
   }
 
   bindEvents() {
+    $('companionClipboardBtn')?.addEventListener('click', () => this.openScopedClipboard());
     $('companionConnectBtn')?.addEventListener('click', () => void this.connectFromLobbyInput());
     $('companionDisconnectBtn')?.addEventListener('click', () => this.disconnect(t('companion.disconnectedToast')));
-    $('companionFilesBtn')?.addEventListener('click', () => this.app.fileBrowser.open('files'));
-    $('companionStorageBtn')?.addEventListener('click', () => this.app.fileBrowser.open('storage'));
-    $('companionApkBtn')?.addEventListener('click', () => this.app.fileBrowser.open('apk'));
+    $('companionDeviceSelect')?.addEventListener('change', (ev) => this.selectDevice(ev.target.value));
+    $('companionFilesBtn')?.addEventListener('click', () => this.openCompanionFile('files'));
+    $('companionStorageBtn')?.addEventListener('click', () => this.openCompanionFile('storage'));
+    $('companionApkBtn')?.addEventListener('click', () => this.openCompanionFile('apk'));
     $('companionDialerBtn')?.addEventListener('click', () => this.openDialerModal());
     $('companionClearNotifsBtn')?.addEventListener('click', () => this.clearAllNotifications());
     $('companionHandoffPopoutBtn')?.addEventListener('click', () => {
@@ -235,37 +372,29 @@ export class OpalCompanionController {
   // ==================== COMPANION BACKGROUND SESSION ====================
 
   async tryAutoConnectCompanion(manual = false) {
-    if (this.app.authenticated || this.isCompanionOnline) return;
     if (!manual && this.autoConnectAttempted) return;
     this.autoConnectAttempted = true;
-
     const mdns = this.desktop.mdnsDevices || [];
     const trusted = this.desktop.trustedDevices || [];
-    // Prefer an online mDNS device that is already permanently trusted (zero approval popup)
+    let found = false;
     for (const dev of mdns) {
-      const match = trusted.find(
-        (t) => t.authToken && ((t.host === dev.host && Number(t.port) === Number(dev.port || 19878)) ||
-          (dev.fingerprintPrefix && t.certFingerprint?.startsWith(dev.fingerprintPrefix)))
-      );
-      if (match) {
-        await this.connectTarget({
-          host: dev.host,
-          port: dev.port || 19878,
-          transport: 'wifi',
-          deviceName: dev.displayName || match.displayName || dev.host,
-          certFingerprint: match.certFingerprint || '',
-        }, { silent: !manual });
-        return;
-      }
-    }
-    if (manual && trusted[0]) {
+      const match = trusted.find((item) => item.authToken &&
+        ((item.host === dev.host && Number(item.port) === Number(dev.port || 19878)) ||
+         (dev.fingerprintPrefix && item.certFingerprint?.startsWith(dev.fingerprintPrefix))));
+      if (!match) continue;
+      found = true;
       await this.connectTarget({
-        host: trusted[0].host,
-        port: trusted[0].port || 19878,
-        transport: 'wifi',
+        host: dev.host, port: dev.port || 19878, transport: 'wifi',
+        deviceName: dev.displayName || match.displayName || dev.host,
+        certFingerprint: match.certFingerprint || '',
+      }, { silent: !manual, select: false });
+    }
+    if (manual && !found && trusted[0]) {
+      await this.connectTarget({
+        host: trusted[0].host, port: trusted[0].port || 19878, transport: 'wifi',
         deviceName: trusted[0].displayName || trusted[0].host,
         certFingerprint: trusted[0].certFingerprint || '',
-      }, { silent: false });
+      });
     }
   }
 
@@ -294,199 +423,301 @@ export class OpalCompanionController {
     await this.connectTarget({ host, port, transport: 'wifi', deviceName: host });
   }
 
-  async connectTarget(target, { silent = false } = {}) {
-    if (this.app.authenticated) return;
-    this.disconnect('', { quiet: true });
-    this.target = { ...target };
-    this.renderCompanionHub('connecting');
-
+  async connectTarget(target, { silent = false, select = true } = {}) {
+    const entry = this.pool.ensure(target);
+    if (!entry) return;
+    if (select || !this.selectedEntry) this.selectDevice(entry.key);
+    if (entry.connecting || this.isOnline(entry)) return;
+    // Only update an offline endpoint. Do not mutate the transport lease of
+    // a connection that still owns pending operations.
+    if (!this.pool.retargetOffline(entry, target)) return;
+    target = { ...entry.target };
+    clearTimeout(entry.retryTimer);
+    entry.retryTimer = null;
+    entry.connecting = true;
+    entry.state = 'connecting';
+    const generation = ++entry.generation;
+    entry.lobbyVerifiedFingerprint = ''; // Presentation identity never survives a reconnect.
+    const current = () => this.pool.contains(entry) && entry.generation === generation;
+    this.renderCompanionHub();
     try {
       let wsUrl = '';
       const isUsb = target.transport === 'usb';
       if (this.desktop.enabled) {
         if (isUsb) {
           const fwd = await this.desktop.bootstrapAndForwardUsb(target.adbSerial || '');
-          this.target.port = fwd.localPort;
+          if (!current()) return;
+          entry.target.port = fwd.localPort;
           wsUrl = fwd.localWsUrl;
         } else {
           const tunnel = await this.app.ensureDesktopTlsTunnel(
-            target.host,
-            target.port || 19878,
-            '/ws',
-            target.certFingerprint || ''
+            target.host, target.port || 19878, '/ws', entry.target.certFingerprint || ''
           );
-          if (!tunnel) {
-            this.disconnect('', { quiet: true });
-            return;
-          }
-          this.target.certFingerprint = tunnel.verifiedFingerprint;
+          if (!current()) return;
+          if (!tunnel) { this.closeEntry(entry, 'failed'); return; }
+          entry.target.certFingerprint = tunnel.verifiedFingerprint;
+          entry.lobbyVerifiedFingerprint = tunnel.verifiedFingerprint;
           wsUrl = tunnel.localWsUrl;
         }
       } else {
-        wsUrl = isUsb
-          ? `ws://127.0.0.1:${target.port || 19878}/ws`
-          : `wss://${target.host}:${target.port || 19878}/ws`;
+        wsUrl = isUsb ? `ws://127.0.0.1:${target.port || 19878}/ws`
+          : `wss://${formatEndpointAuthority(target.host, target.port || 19878)}/ws`;
       }
-
-      const authToken = isUsb
-        ? ''
-        : (this.desktop.enabled && this.desktop.getTrustedToken(target.host, target.port || 19878)) || '';
-
+      const authToken = isUsb ? '' :
+        ((this.desktop.enabled && this.desktop.getTrustedToken(target.host, target.port || 19878)) ||
+          getSavedToken(target.host, target.port || 19878));
+      if (!current()) return;
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'arraybuffer';
-      this.ws = ws;
-
+      entry.ws = ws;
+      const ownsSocket = () => current() && entry.ws === ws;
+      entry.fileClient = new OpalFileBrowserClient({
+        sendFrame: (type, flags, payload) => ownsSocket() && this.sendEntryFrame(entry, type, flags, payload),
+        getBufferedAmount: () => ownsSocket() ? Number(ws.bufferedAmount || 0) : 0,
+      });
+      entry.handshakeTimer = setTimeout(() => {
+        if (ownsSocket() && !entry.authenticated) this.closeEntry(entry, 'failed');
+      }, 75_000);
       ws.onopen = () => {
-        this.connected = true;
+        if (!ownsSocket()) return;
         const hello = encodeHello({
-          clientName: this.desktop.enabled ? 'OpalDesk Windows' : 'OpalDesk Web',
-          clientId: this.app.clientId,
-          width: 720,
-          height: 1280,
-          dpi: 240,
-          fps: 30,
-          bitrateKbps: 2500,
-          audioEnabled: false,
-          authToken,
+          clientName: this.desktop.enabled ? 'OpalCast Windows' : 'OpalCast Web',
+          clientId: this.app.clientId, width: 720, height: 1280, dpi: 240, fps: 30,
+          bitrateKbps: 2500, audioEnabled: false, authToken,
           transportHint: isUsb ? 'usb' : 'wifi_tls',
           clientPlatform: this.desktop.enabled ? 'windows' : 'web',
-          sessionRole: SESSION_ROLE_COMPANION,
-          companionEvents: true,
+          sessionRole: SESSION_ROLE_COMPANION, companionEvents: true,
         });
         ws.send(encodeFrame(TYPE_HELLO, 0, undefined, hello));
       };
-
       ws.onmessage = (ev) => {
-        if (!(ev.data instanceof ArrayBuffer)) return;
+        if (!ownsSocket() || !(ev.data instanceof ArrayBuffer)) return;
         let frame;
-        try {
-          frame = decodeFrame(ev.data);
-        } catch {
-          return;
-        }
-        this.handleCompanionSocketFrame(frame);
+        try { frame = decodeFrame(ev.data); } catch { return; }
+        this.handleCompanionSocketFrame(frame, entry);
       };
-
       ws.onerror = () => {
+        if (!ownsSocket()) return;
         if (!silent) this.app.showToast(t('companion.errConnectFailed'));
+        this.closeEntry(entry, 'offline', { retry: true });
       };
-
       ws.onclose = () => {
-        if (this.ws === ws) {
-          this.disconnect('', { quiet: true });
-        }
+        if (ownsSocket()) this.closeEntry(entry, 'offline', { retry: true });
       };
     } catch (err) {
-      this.disconnect('', { quiet: true });
+      if (!current()) return;
+      this.closeEntry(entry, 'failed', { retry: true });
       if (!silent) this.app.showToast(t('companion.errConnectDetail', { error: err?.message || err }));
     }
   }
 
-  disconnect(toastMsg = '', { quiet = false } = {}) {
-    clearInterval(this.pingTimer);
-    this.pingTimer = null;
-    if (this.ws) {
-      this.ws.onopen = null;
-      this.ws.onmessage = null;
-      this.ws.onerror = null;
-      this.ws.onclose = null;
-      try { this.ws.close(); } catch {}
-      this.ws = null;
+  closeEntry(entry, state = 'offline', { remove = false, retry = false } = {}) {
+    if (!this.pool.contains(entry)) return;
+    ++entry.generation;
+    clearInterval(entry.pingTimer);
+    clearTimeout(entry.handshakeTimer);
+    clearTimeout(entry.retryTimer);
+    entry.pingTimer = entry.handshakeTimer = entry.retryTimer = null;
+    const ws = entry.ws;
+    entry.ws = null;
+    entry.authenticated = entry.connecting = false;
+    entry.notifications?.clearAll();
+    entry.scopedClipboard = null;
+    entry.notificationRoute = null;
+    entry.state = state;
+    if (ws) {
+      ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+      try { ws.close(); } catch {}
     }
-    this.connected = false;
-    this.authenticated = false;
-    if (!this.app.authenticated) {
-      this.app.fileBrowserClient?.reset(t('companion.resetDisconnected'));
-      this.app.fileBrowser?.clearSessionCaches?.();
+    entry.fileClient?.reset(t('companion.resetDisconnected'));
+    if (entry.fileClient && this.app.fileBrowser?.client === entry.fileClient) this.app.fileBrowser.clearSessionCaches?.();
+    const wasSelected = entry === this.selectedEntry;
+    if (remove) this.pool.remove(entry);
+    if (wasSelected && !this.app.authenticated) {
       this.clearCompanionState();
+      if (remove) this.sendEntryFrame(this.selectedEntry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'sync' }));
+    }
+    if (!remove && retry && entry.retryAllowed &&
+        this.desktop.clientPrefs?.companionAutoConnect !== false) {
+      const delay = Math.min(60_000, 5000 * (2 ** Math.min(entry.retryCount++, 4)));
+      entry.retryTimer = setTimeout(() => {
+        if (this.pool.contains(entry) && !entry.connecting) {
+          void this.connectTarget(entry.target, { silent: true, select: false });
+        }
+      }, delay);
     }
     this.renderCompanionHub();
     this._syncTrayStatus();
+  }
+
+  disconnect(toastMsg = '', { quiet = false } = {}) {
+    if (this.selectedEntry) this.closeEntry(this.selectedEntry, 'offline', { remove: true });
     if (toastMsg && !quiet) this.app.showToast(toastMsg);
   }
 
-  handleCompanionSocketFrame(frame) {
-    if (this.app.fileBrowserClient?.handleFrame(frame)) return;
-    switch (frame.type) {
-      case TYPE_AUTH_RESULT: {
-        const auth = decodeAuthResult(frame.payload);
-        if (!auth.ok) {
-          this.disconnect(auth.message || t('companion.errRejected'));
+  handleCompanionSocketFrame(frame, entry) {
+    if (!this.pool.contains(entry)) return;
+    if (frame.type === TYPE_AUTH_RESULT) {
+      const auth = decodeAuthResult(frame.payload);
+      const expected = String(entry.target.certFingerprint || '').toLowerCase();
+      const reported = String(auth.certFingerprint || '').toLowerCase();
+      if (!auth.ok || (expected && reported && expected !== reported)) {
+        entry.retryAllowed = false;
+        this.closeEntry(entry, 'failed');
+        this.app.showToast(auth.ok ? t('cast.errInvalidCert') : (auth.message || t('companion.errRejected')));
+        return;
+      }
+      if (entry.authenticated) return;
+      const identity = reported || expected;
+      if (identity) {
+        const resolved = this.pool.resolveAuthenticatedIdentity(entry, identity);
+        if (!resolved) {
+          entry.retryAllowed = false;
+          this.closeEntry(entry, 'failed');
           return;
         }
-        this.authenticated = true;
-        if (auth.deviceName && this.target) this.target.deviceName = auth.deviceName;
-        if (this.target?.transport !== 'usb' && auth.authToken && this.desktop.enabled && this.target?.certFingerprint) {
+        if (resolved.redundant.includes(this.selectedEntry)) this.selectDevice(resolved.owner.key);
+        for (const redundant of resolved.redundant) this.closeEntry(redundant, 'offline', { remove: true });
+        if (resolved.owner !== entry) return;
+      }
+      clearTimeout(entry.handshakeTimer);
+      entry.handshakeTimer = null;
+      entry.authenticated = true;
+      entry.notifications = createNotificationStore();
+      entry.scopedClipboard = null;
+      entry.notificationRoute = ++this.notificationRouteSequence;
+      entry.connecting = false;
+      entry.state = 'online';
+      entry.retryCount = 0;
+      if (auth.deviceName) entry.target.deviceName = auth.deviceName;
+      if (reported) entry.target.certFingerprint = reported;
+      if (entry.target.transport !== 'usb') {
+        const { host, port, deviceName, certFingerprint } = entry.target;
+        const token = auth.authToken ||
+          (this.desktop.enabled && this.desktop.getTrustedToken(host, port)) || getSavedToken(host, port);
+        if (token) {
+          entry.retryAllowed = true;
+          saveDeviceRecord({ host, port, deviceName, authToken: token, permanent: Boolean(auth.permanent) });
+        }
+        if (auth.authToken && this.desktop.enabled && certFingerprint) {
           this.desktop.upsertTrustedDevice({
-            host: this.target.host,
-            port: this.target.port || 19878,
-            displayName: auth.deviceName || this.target.host,
-            model: '',
-            certFingerprint: this.target.certFingerprint,
-            authToken: auth.authToken,
-            permanent: Boolean(auth.permanent),
+            host, port, displayName: deviceName || host, model: '',
+            certFingerprint, authToken: auth.authToken, permanent: Boolean(auth.permanent),
             lastConnectedAtMs: Date.now(),
           }).catch(() => {});
         }
-        this.sendControlFrame(TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'sync' }));
-        clearInterval(this.pingTimer);
-        this.pingTimer = setInterval(() => {
-          if (this.isCompanionOnline) {
-            this.sendControlFrame(TYPE_PING, 0, encodePingPong(this.pingSeq++));
-          }
-        }, 12_000);
-        this.renderCompanionHub();
-        this._syncTrayStatus();
-        break;
       }
-      case TYPE_DEVICE_STATE:
-        this.handleDeviceState(decodeDeviceState(frame.payload));
-        break;
-      case TYPE_CLIPBOARD_PUSH: {
-        try {
-          const clip = decodeClipboardPush(frame.payload, frame.flags);
-          void this._syncRemoteClipboardInBackground(clip);
-        } catch {
-          // Ignore malformed clipboard payload
+      this.sendEntryFrame(entry, TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'sync' }));
+      clearInterval(entry.pingTimer);
+      entry.pingTimer = setInterval(() => this.sendEntryFrame(entry, TYPE_PING, 0, encodePingPong(entry.pingSeq++)), 12_000);
+      this.renderCompanionHub();
+      this._syncTrayStatus();
+      return;
+    }
+    if (!entry.authenticated) return;
+    if (entry.fileClient?.handleFrame(frame)) return;
+    if (frame.type === TYPE_NOTIFICATION_EVENT) {
+      // Avoid duplicate copies from the currently casting device.
+      const duplicate = this.app.authenticated && this.app.authenticatedDeviceFingerprint &&
+        this.app.authenticatedDeviceFingerprint === entry.target.certFingerprint;
+      this.handleNotificationFrame(frame.payload, entry, !duplicate);
+      return;
+    }
+    if (frame.type === TYPE_CLIPBOARD_PUSH) {
+      try {
+        const clip = decodeClipboardPush(frame.payload, frame.flags);
+        // Retain only the latest bounded text value per connection; no
+        // background socket can automatically write the system clipboard.
+        if (!clip.isImage && typeof clip.text === 'string' && clip.text.length <= 256 * 1024) {
+          entry.scopedClipboard = { generation: entry.generation, text: clip.text };
+        } else if (clip.isImage && validClipboardPng(clip.pngData)) {
+          entry.scopedClipboard = { generation: entry.generation, png: clip.pngData.slice() };
         }
-        break;
-      }
-      case TYPE_NOTIFICATION_EVENT:
-        this.handleNotificationFrame(frame.payload);
-        break;
-      case TYPE_MEDIA_STATE:
-        this.handleMediaStateFrame(frame.payload);
-        break;
-      case TYPE_CALL_STATE:
-        this.handleCallStateFrame(frame.payload);
-        break;
-      case TYPE_PONG:
-        break;
-      default:
-        break;
+      } catch {}
+      return;
+    }
+    // Media and calls retain one explicitly selected owner.
+    if (entry !== this.selectedEntry || this.app.authenticated) return;
+    switch (frame.type) {
+      case TYPE_DEVICE_STATE: this.handleDeviceState(decodeDeviceState(frame.payload)); break;
+      case TYPE_MEDIA_STATE: this.handleMediaStateFrame(frame.payload); break;
+      case TYPE_CALL_STATE: this.handleCallStateFrame(frame.payload); break;
+      case TYPE_PONG: break;
+      default: break;
     }
   }
 
-  async _syncRemoteClipboardInBackground(clip) {
-    if (!clip) return;
-    if (clip.isImage && clip.pngData && clip.pngData.byteLength > 0) {
-      if (this.desktop.enabled && typeof this.desktop.writeClipboardImagePng === 'function') {
-        const ok = await this.desktop.writeClipboardImagePng(clip.pngData);
-        if (ok) return;
-      }
-      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
-        const blob = new Blob([clip.pngData], { type: 'image/png' });
-        await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]).catch(() => {});
-      }
-      return;
-    }
-    if (!clip.isImage && clip.text) {
-      if (this.desktop.enabled && typeof this.desktop.writeClipboardText === 'function') {
-        const ok = await this.desktop.writeClipboardText(clip.text);
-        if (ok) return;
-      }
-      await navigator.clipboard?.writeText(clip.text).catch(() => {});
-    }
+  scopedClipboardRoute(entry = this.selectedEntry) {
+    if (!entry || !this.isOnline(entry)) return null;
+    const generation = entry.generation;
+    const valid = () => this.pool.contains(entry) && this.isOnline(entry) && entry.generation === generation;
+    return {
+      name: entry.target.deviceName || entry.target.host,
+      valid,
+      read: () => valid() && entry.scopedClipboard?.generation === generation ? entry.scopedClipboard.text ?? null : null,
+      readImage: () => valid() && entry.scopedClipboard?.generation === generation ? entry.scopedClipboard.png ?? null : null,
+      sendImage: png => valid() && validClipboardPng(png) &&
+        this.sendEntryFrame(entry, TYPE_INPUT_TEXT, FLAG_CLIPBOARD_IMAGE_PNG,
+          encodeImageClipboardEvent(TEXT_MODE_SET_CLIPBOARD_ONLY, this.clipboardSequence++, png)),
+      send: text => valid() && typeof text === 'string' && !!text &&
+        new TextEncoder().encode(text).length <= 256 * 1024 &&
+        this.sendEntryFrame(entry, TYPE_INPUT_TEXT, 0,
+          encodeTextEvent(TEXT_MODE_SET_CLIPBOARD_ONLY, this.clipboardSequence++, text)),
+    };
+  }
+
+  openScopedClipboard() {
+    const route = this.scopedClipboardRoute();
+    if (!route) { this.app.showToast(t('fm.notConnectedBanner')); return; }
+    const dialog = $('companionClipboardDialog');
+    if (!dialog) return;
+    $('companionClipboardName').textContent = route.name;
+    const text = $('companionClipboardText');
+    text.value = route.read() ?? '';
+    $('companionClipboardReceive').onclick = () => {
+      const value = route.read();
+      if (value === null) { this.app.showToast(t('companion.clipboardEmpty')); return; }
+      text.value = value;
+      this.app.copyText(value, t('cast.clipboardCopiedToast'));
+    };
+    $('companionClipboardSend').onclick = () => {
+      if (!route.send(text.value)) { this.app.showToast(t('companion.clipboardEmpty')); return; }
+      this.app.showToast(t('companion.clipboardSent'));
+    };
+    $('companionClipboardReceiveImage').onclick = async () => {
+      const png = route.readImage();
+      if (!png) { this.app.showToast(t('companion.clipboardEmpty')); return; }
+      try {
+        if (this.desktop?.enabled && this.desktop.writeClipboardImagePng &&
+            await this.desktop.writeClipboardImagePng(png)) return;
+        if (!route.valid() || typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) throw new Error();
+        await navigator.clipboard.write([new ClipboardItem({'image/png':new Blob([png],{type:'image/png'})})]);
+      } catch { this.app.showToast(t('cast.clipboardImgUnsupportedToast')); }
+    };
+    const imageInput = $('companionClipboardImageInput');
+    $('companionClipboardSendImage').onclick = () => { if (route.valid()) imageInput.click(); };
+    imageInput.onchange = async () => {
+      const file = imageInput.files?.[0];
+      imageInput.value = '';
+      try {
+        if (!file || file.size > MAX_CLIPBOARD_PNG || !dialog.open || !route.valid()) throw new Error();
+        const png = new Uint8Array(await file.arrayBuffer());
+        if (!dialog.open || !route.sendImage(png)) throw new Error();
+        this.app.showToast(t('companion.clipboardSent'));
+      } catch { this.app.showToast(t('companion.clipboardImageInvalid')); }
+    };
+    $('companionClipboardClose').onclick = () => dialog.close();
+    dialog.onclose = () => {
+      text.value = '';
+      $('companionClipboardReceive').onclick = null;
+      $('companionClipboardSend').onclick = null;
+      $('companionClipboardReceiveImage').onclick = null;
+      $('companionClipboardSendImage').onclick = null;
+      imageInput.onchange = null;
+      imageInput.value = '';
+    };
+    this.app.input?.releaseAllInputs?.();
+    if (!dialog.open) dialog.showModal();
   }
 
   _consumeNativeNotifBudget() {
@@ -507,22 +738,26 @@ export class OpalCompanionController {
     this.renderCompanionHub();
   }
 
-  handleNotificationFrame(payload) {
+  handleNotificationFrame(payload, entry = null, deliverNative = true) {
     let evt;
     try {
       evt = decodeNotificationEvent(payload);
     } catch {
       return;
     }
-    const { added } = this.notifications.applyEvent(evt);
-    if (evt.action === 'posted' && added.length > 0 && this.desktop.enabled && this.app.sessionRole !== 'standalone_app') {
+    const store = entry ? entry.notifications : this.castNotifications;
+    if (!store) return;
+    const sourceName = entry ? (entry.target.deviceName || entry.target.host) : this.activePeerName;
+    const sourceId = entry ? entry.notificationRoute : this.castNotificationRoute;
+    const { added } = store.applyEvent(evt);
+    if (deliverNative && evt.action === 'posted' && added.length > 0 && this.desktop.enabled && this.app.sessionRole !== 'standalone_app') {
       for (const item of added.slice(0, NOTIF_BURST_MAX)) {
         if (!this._consumeNativeNotifBudget()) break;
         void this.desktop.sendNativeNotification({
           title: item.title || item.appLabel || t('companion.nativeNotifTitle'),
           body: item.otpCode ? t('companion.nativeNotifOtpBody', { code: item.otpCode, text: item.text }) : item.text,
-          appLabel: item.appLabel || item.pkg || 'OpalDesk',
-          tag: item.key,
+          appLabel: sourceName + ' · ' + (item.appLabel || item.pkg || 'OpalDesk'),
+          tag: JSON.stringify([sourceId, item.key]),
         });
       }
     }
@@ -560,7 +795,6 @@ export class OpalCompanionController {
   }
 
   clearCompanionState() {
-    this.notifications.clearAll();
     this.mediaState = null;
     this.callState = null;
     this.handoff = null;
@@ -578,37 +812,30 @@ export class OpalCompanionController {
   }
 
   dismissNotification(key) {
-    this.notifications.dismissLocal(key);
-    this.sendControlFrame(TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'dismiss', key }));
-    this.renderCompanionHub();
-    this._syncTrayStatus();
+    this.sendNotificationForKey(key, 'dismiss');
   }
 
   clearAllNotifications() {
-    this.notifications.clearLocal();
-    this.sendControlFrame(TYPE_NOTIFICATION_ACTION, 0, encodeNotificationAction({ op: 'clear_all' }));
+    // Clear only the explicitly displayed, live sources. No fallback route.
+    for (const source of this.notificationSources()) {
+      if (source.send(encodeNotificationAction({ op: 'clear_all' })) !== false) source.store.clearLocal();
+    }
     this.renderCompanionHub();
     this._syncTrayStatus();
   }
 
   invokeNotificationAction(key, actionIndex) {
-    this.sendControlFrame(
-      TYPE_NOTIFICATION_ACTION,
-      0,
-      encodeNotificationAction({ op: 'invoke_action', key, actionIndex })
-    );
-    this.app.showToast(t('companion.notifActionTriggered'));
+    if (this.sendNotificationForKey(key, 'invoke_action', { actionIndex })) {
+      this.app.showToast(t('companion.notifActionTriggered'));
+    }
   }
 
   replyToNotification(key, text) {
     const clean = String(text || '').trim();
     if (!clean) return;
-    this.sendControlFrame(
-      TYPE_NOTIFICATION_ACTION,
-      0,
-      encodeNotificationAction({ op: 'reply', key, replyText: clean })
-    );
-    this.app.showToast(t('companion.notifReplySent'));
+    if (this.sendNotificationForKey(key, 'reply', { replyText: clean })) {
+      this.app.showToast(t('companion.notifReplySent'));
+    }
   }
 
   handleCallHudAction(action) {
@@ -755,10 +982,26 @@ export class OpalCompanionController {
   // ==================== LOBBY COMPANION HUB RENDERER ====================
 
   renderCompanionHub(overrideState = '') {
+    refreshDeviceFileAccess();
+    if (this.app.fileBrowser?.syncDeviceWindows) this.app.fileBrowser.syncDeviceWindows(this.fileRoutes());
     const card = $('companionHubCard');
     if (!card) return;
     const online = this.hasControlChannel();
-    const connecting = overrideState === 'connecting';
+    const connecting = overrideState === 'connecting' || Boolean(this.selectedEntry?.connecting);
+    const selector = $('companionDeviceSelect');
+    if (selector) {
+      const entries = this.pool.list();
+      selector.hidden = entries.length === 0;
+      selector.replaceChildren(...entries.map(entry => {
+        const option = document.createElement('option');
+        option.value = entry.key;
+        option.textContent = (entry.target.deviceName || entry.target.host) + ' · ' +
+          t(entry.state === 'online' ? 'companion.deviceOnline' : entry.state === 'connecting' ?
+            'companion.deviceConnecting' : 'companion.deviceOffline');
+        return option;
+      }));
+      selector.value = this.selectedEntry?.key || '';
+    }
 
     const statusPill = $('companionStatusPill');
     if (statusPill) {
@@ -778,10 +1021,17 @@ export class OpalCompanionController {
       }
     }
 
-    if ($('companionConnectBtn')) $('companionConnectBtn').hidden = online || connecting;
-    if ($('companionDisconnectBtn')) $('companionDisconnectBtn').hidden = !this.isCompanionOnline;
-    if ($('companionBody')) $('companionBody').hidden = !online;
-    if (!online) return;
+    if ($('companionConnectBtn')) $('companionConnectBtn').hidden = false;
+    if ($('companionDisconnectBtn')) $('companionDisconnectBtn').hidden = !this.selectedEntry;
+    const anyOnline = online || this.pool.list().some(entry => this.isOnline(entry));
+    if ($('companionBody')) $('companionBody').hidden = !anyOnline;
+    for (const id of ['companionFilesBtn', 'companionStorageBtn', 'companionApkBtn', 'companionDialerBtn']) {
+      if ($(id)) $(id).disabled = !online;
+    }
+    if ($('companionClipboardOwner')) $('companionClipboardOwner').textContent = online ?
+      (this.app.authenticated ? t('companion.clipboardOwner', { name: this.activePeerName }) : t('companion.clipboardManual')) : '';
+    if ($('companionClipboardBtn')) $('companionClipboardBtn').disabled = !this.isOnline(this.selectedEntry);
+    if (!anyOnline) return;
 
     // 1. Handoff card
     const handoffWrap = $('companionHandoffRow');
@@ -818,11 +1068,13 @@ export class OpalCompanionController {
 
     // 5. Notifications list
     renderNotificationsList({
-      items: this.notifications.getItems(),
+      items: this.aggregateNotifications(),
       onDismiss: (key) => this.dismissNotification(key),
       onCopyOtp: (code) => this.app.copyText(code, t('companion.otpCopiedToast', { code })),
       onInvokeAction: (key, idx) => this.invokeNotificationAction(key, idx),
-      onPopoutApp: (pkg, label) => this.app.launchPopoutByPackage(pkg, label),
+      onPopoutApp: (pkg, label, key) => {
+        if (this.notificationRoute(key)?.source.owner) this.app.launchPopoutByPackage(pkg, label);
+      },
       onReply: (key, text) => this.replyToNotification(key, text),
     });
   }
@@ -832,7 +1084,7 @@ export class OpalCompanionController {
     void this.desktop.updateTrayStatus({
       connected: this.hasControlChannel(),
       deviceName: this.activePeerName,
-      unreadCount: this.notifications.getItems().length,
+      unreadCount: this.aggregateNotifications().length,
       callActive: Boolean(this.callState?.isActive),
     });
   }

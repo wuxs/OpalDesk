@@ -63,9 +63,9 @@ export const COMPAT_RESOLUTION_SPEC = Object.freeze({
 
 export const POPOUT_DPI_CHOICES = Object.freeze([0, 200, 240, 280, 320, 360, 400, 440, 480]);
 
-const MIN_WIN_WIDTH = 340;
+export const MIN_WIN_WIDTH = 340;
 const MAX_WIN_WIDTH = 1920;
-const MIN_WIN_HEIGHT = 420;
+export const MIN_WIN_HEIGHT = 280;
 const MAX_WIN_HEIGHT = 1280;
 const MIN_STREAM_DIM = 480;
 const MAX_STREAM_DIM = 2560;
@@ -119,6 +119,7 @@ export function normalizeAppPref(raw = {}) {
     customDpi,
     compatibilityResolution: Boolean(raw?.compatibilityResolution),
     updatedAtMs: Number.isFinite(Number(raw?.updatedAtMs)) ? Math.max(0, Math.round(Number(raw.updatedAtMs))) : 0,
+    ...(raw?.favoriteTarget && typeof raw.favoriteTarget === 'object' ? {favoriteTarget: raw.favoriteTarget} : {}),
   };
 }
 
@@ -273,7 +274,7 @@ export function createStandalonePrefsStore({ storage = null, storageKey = STORAG
     return maxOrder + 1;
   }
 
-  function toggleFavorite(deviceKey, pkg) {
+  function toggleFavorite(deviceKey, pkg, favoriteTarget = null) {
     if (!pkg) return createDefaultAppPref();
     const all = loadAll();
     const key = entryStorageKey(deviceKey, pkg);
@@ -283,6 +284,7 @@ export function createStandalonePrefsStore({ storage = null, storageKey = STORAG
       ...current,
       isFavorite: nextFav,
       favoriteOrder: nextFav ? nextFavoriteOrder(all, deviceKey) : 0,
+      favoriteTarget: nextFav ? (favoriteTarget || current.favoriteTarget) : null,
       updatedAtMs: Date.now(),
     });
     all[key] = next;
@@ -304,6 +306,10 @@ export function createStandalonePrefsStore({ storage = null, storageKey = STORAG
     }
     items.sort((a, b) => (a.pref.favoriteOrder - b.pref.favoriteOrder) || a.pkg.localeCompare(b.pkg));
     return items;
+  }
+
+  function savedFavoriteTargets() {
+    return Object.values(loadAll()).filter(pref => pref?.isFavorite && pref.favoriteTarget).map(pref => pref.favoriteTarget);
   }
 
   function sortAppsWithFavorites(apps, deviceKey) {
@@ -328,6 +334,7 @@ export function createStandalonePrefsStore({ storage = null, storageKey = STORAG
     updatePref,
     toggleFavorite,
     listFavorites,
+    savedFavoriteTargets,
     sortAppsWithFavorites,
   };
 }

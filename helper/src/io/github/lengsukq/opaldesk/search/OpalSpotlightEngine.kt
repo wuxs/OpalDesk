@@ -11,6 +11,7 @@ enum class SpotlightCategory(
     DEX_ACTION("桌面指令", 350),
     CONSOLE_ACTION("快捷操作", 300),
     CONSOLE_SECTION("控制台设置", 250),
+    WORKFLOW("工作台", 380),
 }
 
 data class SpotlightItem(
@@ -300,6 +301,7 @@ object OpalSpotlightEngine {
         SpotlightCategory.DEX_ACTION -> 55
         SpotlightCategory.CONSOLE_ACTION -> 45
         SpotlightCategory.CONSOLE_SECTION -> 35
+        SpotlightCategory.WORKFLOW -> 85
     }
 
     private fun buildRecentRankMap(recentIds: List<String>): Map<String, Int> {

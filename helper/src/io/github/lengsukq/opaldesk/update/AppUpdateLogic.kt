@@ -17,6 +17,13 @@ object AppUpdateLogic {
     const val ALL_RELEASES_WEB_URL =
         "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
+    const val REMINDER_SNOOZE_MS = 7L * 24 * 60 * 60 * 1000
+
+    fun reminderSnoozeUntil(nowMs: Long): Long = nowMs + REMINDER_SNOOZE_MS
+
+    fun isReminderSnoozed(nowMs: Long, untilMs: Long): Boolean =
+        untilMs > nowMs && untilMs - nowMs <= REMINDER_SNOOZE_MS
+
     enum class DownloadRoute(
         val index: Int,
         val label: String,

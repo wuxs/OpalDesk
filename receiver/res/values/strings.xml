@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="usb_adb_forward_title">USB ADB devices (Beta)</string>
+    <string name="usb_adb_forward_hint">Connect an Android sender with USB debugging enabled using an OTG cable.</string>
+    <string name="usb_adb_forward_empty">No USB ADB devices. Check cable, USB host role and USB debugging.</string>
     <string name="app_name">OpalCast</string>
 
     <!-- Common -->
@@ -59,6 +62,46 @@
     <string name="home_action_cast_desktop">Desktop</string>
     <string name="home_action_mirror">Mirror</string>
     <string name="home_action_app_window">App Window</string>
+    <string name="background_connect">Connect in background</string>
+    <string name="background_online">Background online · Disconnect</string>
+    <string name="background_connecting">Background connecting · Cancel</string>
+    <string name="background_failed">Background failed · Remove</string>
+    <string name="background_offline">Background offline · Remove</string>
+    <string name="background_limit">Maximum background connections reached</string>
+    <string name="remote_files_title">Files</string>
+    <string name="device_notifications">Device notifications</string>
+    <string name="device_notifications_hint">Notifications are grouped by source. Actions only affect the original device.</string>
+    <string name="device_notification_dismiss">Dismiss notification</string>
+    <string name="device_notification_copy">Copy verification code</string>
+    <string name="device_notification_reply">Reply</string>
+    <string name="device_clipboard">Device clipboard</string>
+    <string name="device_clipboard_receive">Copy latest remote text</string>
+    <string name="device_clipboard_send">Send local text to device</string>
+    <string name="device_clipboard_empty">No available text or connection</string>
+    <string name="device_clipboard_receive_image">Copy remote PNG</string>
+    <string name="device_clipboard_send_image">Select PNG to send</string>
+    <string name="device_clipboard_image_invalid">Select a PNG up to 8 MiB and reconnect the original device if needed.</string>
+    <string name="remote_files_up">Up</string>
+    <string name="remote_files_refresh">Refresh</string>
+    <string name="remote_files_folder">New folder</string>
+    <string name="remote_files_upload">Upload</string>
+    <string name="remote_files_retry">Retry / Save</string>
+    <string name="remote_files_discard">Discard task</string>
+    <string name="remote_files_queue">Transfers</string>
+    <string name="remote_files_all_tasks">All device transfers</string>
+    <string name="remote_files_all_hint">Open a pending task to retry or save it on its original device.</string>
+    <string name="remote_files_task_ready">Ready to save</string>
+    <string name="remote_files_task_completed">Completed</string>
+    <string name="remote_files_task_interrupted">Interrupted</string>
+    <string name="remote_files_task_queued">Queued</string>
+    <string name="remote_files_rename">Rename</string>
+    <string name="remote_files_delete">Delete</string>
+    <string name="remote_files_delete_confirm">Delete %1$s?</string>
+    <string name="remote_files_pending">Pending task: %1$s</string>
+    <string name="remote_files_offline">Reconnect the original device</string>
+    <string name="remote_files_working">Working…</string>
+    <string name="remote_files_transfer_busy">File transfers are busy. Retry after another transfer finishes.</string>
+    <string name="remote_files_failed">File operation failed</string>
     <string name="home_recent_title">Recent hosts (tap to fill)</string>
     <string name="home_invalid_ip_toast">Enter a valid host IP (e.g. 192.168.31.88)</string>
     <string name="home_enter_ip_for_app_toast">Enter a host IP before opening a remote app window</string>
@@ -119,8 +162,8 @@
     <string name="viewer_chip_app_window">Apps</string>
     <string name="viewer_chip_collapse">Hide</string>
     <string name="viewer_chip_disconnect">Disconnect</string>
-    <string name="viewer_exit_fullscreen">Exit Fullscreen</string>
-    <string name="viewer_exit_fullscreen_fmt">Exit Fullscreen · %1$s</string>
+    <string name="viewer_exit_fullscreen">Exit App Fullscreen</string>
+    <string name="viewer_exit_fullscreen_fmt">Exit App Fullscreen · %1$s</string>
     <string name="viewer_connecting_tls">Establishing encrypted TLS connection…</string>
     <string name="viewer_back_home">Home</string>
     <string name="viewer_waiting_approval">Waiting for host approval…</string>
@@ -191,4 +234,30 @@
     <string name="mic_err_permission">Microphone init failed; check recording permission</string>
     <string name="mic_err_start_fmt">Failed to start microphone: %1$s</string>
     <string name="mic_err_read_fmt">Microphone capture error (err=%1$d)</string>
+    <string name="home_ipv6_scan_qr">Scan IPv6 pairing QR</string>
+    <string name="home_ipv6_scan_hint">Point the camera at the OpalDesk IPv6 pairing QR.</string>
+    <string name="home_ipv6_camera_error">Camera unavailable. Allow camera access and try again.</string>
+    <string name="workspace_device_search">Search devices</string>
+    <string name="workspace_no_matches">No matching devices</string>
+    <string name="workspace_settings_search">Search settings</string>
+    <string name="workspace_favorite">Add to favorites</string>
+    <string name="workspace_unfavorite">Remove from favorites</string>
+    <string name="workspace_performance">Performance</string>
+    <string name="workspace_decoded_fps">Decoder output: %1$d fps</string>
+    <string name="workspace_details">Device details</string>
+    <string name="workspace_back_devices">Back to devices</string>
+    <string name="workspace_list">List</string>
+    <string name="workspace_grid">Grid</string>
+    <string name="workspace_large">Large</string>
+    <string name="workspace_recent_apps">Favorites &amp; recent apps</string>
+    <string name="workspace_recent_apps_hint">Open a saved app using the current device catalog.</string>
+    <string name="workspace_no_recent_apps">No recent or favorite apps yet.</string>
+    <string name="workspace_more_controls">More controls</string>
+    <string name="workspace_fewer_controls">Fewer controls</string>
+    <string name="workspace_bitrate_auto">Bitrate: Auto</string>
+    <string name="workspace_auto">Auto</string>
+    <string name="workspace_bitrate_value">Bitrate: %1$d Mbps</string>
+    <string name="workspace_connection_category">Connection</string>
+    <string name="workspace_security_category">Security</string>
+    <string name="workspace_no_settings">No matching settings</string>
 </resources>

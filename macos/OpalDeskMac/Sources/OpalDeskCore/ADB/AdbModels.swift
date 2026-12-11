@@ -99,7 +99,7 @@ public enum AdbError: Error, Sendable, Equatable, LocalizedError {
                 ? "ADB 命令失败 (退出码 \(code))：\(cmd)"
                 : "ADB 命令失败 (退出码 \(code))：\(detail)"
         case .helperNotInstalled(let serial):
-            return "设备 \(serial) 未安装 OpalDesk Helper（io.github.lengsukq.opaldesk），且不存在 /data/local/tmp/opaldesk.jar"
+            return "设备 \(serial) 未安装 OpalDesk Helper（io.github.lengsukq.opaldesk），且不存在 /data/local/tmp/opaldesk/bin/opaldesk.jar"
         case .untrustedApk(let serial):
             return "设备 \(serial) 上的 io.github.lengsukq.opaldesk 签名证书未通过校验，请重新安装官方签名的 OpalDesk Helper"
         case .daemonStartFailed(let detail):

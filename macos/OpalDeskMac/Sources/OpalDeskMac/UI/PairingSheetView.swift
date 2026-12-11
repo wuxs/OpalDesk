@@ -1,19 +1,23 @@
 import OpalDeskCore
 import SwiftUI
+import CoreImage
 
 /// Secure TOFU certificate verification and interactive host-consent pairing dialog.
 public struct PairingSheetView: View {
     public let context: PairingPromptContext
     public let onRequestPairing: () -> Void
+    public let onReversePairing: () -> Void
     public let onCancel: () -> Void
 
     public init(
         context: PairingPromptContext,
         onRequestPairing: @escaping () -> Void,
+        onReversePairing: @escaping () -> Void = {},
         onCancel: @escaping () -> Void
     ) {
         self.context = context
         self.onRequestPairing = onRequestPairing
+        self.onReversePairing = onReversePairing
         self.onCancel = onCancel
     }
 
@@ -48,7 +52,24 @@ public struct PairingSheetView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if context.isSubmitting {
+            if context.isSubmitting, let secret = context.reverseSecret {
+                VStack(spacing: OpalSpacing.sm) {
+                    if let image = qrImage(secret: secret) {
+                        Image(decorative: image, scale: 1)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 192, height: 192)
+                            .padding(18)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    Text(OpalL10n.text("pairing.reverse_hint"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+            } else if context.isSubmitting {
                 OpalNoticeBanner(
                     tone: .loading,
                     title: OpalL10n.text("pairing.submitting_title"),
@@ -60,6 +81,11 @@ public struct PairingSheetView: View {
                 OpalNoticeBanner(tone: .error, message: errorMessage)
             }
 
+            if !context.isSubmitting {
+                Button(OpalL10n.text("pairing.reverse_action"), action: onReversePairing)
+                    .buttonStyle(OpalLiquidButtonStyle(variant: .prominent, size: .regular, isPill: true))
+                    .frame(maxWidth: .infinity)
+            }
             HStack {
                 Button(context.isSubmitting ? OpalL10n.text("pairing.cancel_request") : OpalL10n.text("common.cancel"), role: .cancel, action: onCancel)
                     .buttonStyle(OpalLiquidButtonStyle(variant: .secondary, size: .regular, isPill: true))
@@ -74,7 +100,16 @@ public struct PairingSheetView: View {
             }
         }
         .padding(OpalSpacing.xxl)
-        .opalModalSheetChrome(width: 440)
+        .opalModalSheetChrome(width: 480)
+    }
+
+    private func qrImage(secret: String) -> CGImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(("opalcast://approve/" + secret).utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
+        return CIContext().createCGImage(scaled, from: scaled.extent)
     }
 
     private var primaryActionTitle: String {

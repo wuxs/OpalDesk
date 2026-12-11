@@ -462,6 +462,37 @@ struct LocalWebDavServerTests {
         #expect(backend.state.withLock { $0.deleteCalls.isEmpty })
     }
 
+    @MainActor
+    @Test("Device Finder registry isolates same-name device mounts and unmounts")
+    func deviceFinderRegistryIsolation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let registry = DeviceFinderMountRegistry(root: root)
+        let firstID = String(repeating: "a1", count: 32)
+        let secondID = String(repeating: "b2", count: 32)
+        let commands = OSAllocatedUnfairLock<[[String]]>(initialState: [])
+        let executor: MountCommandExecutor = { executable, args, _ in
+            commands.withLock { $0.append([executable] + args) }
+            return MountCommandResult(exitCode: 0)
+        }
+        let first = try #require(registry.manager(for: firstID, commandExecutor: executor))
+        let second = try #require(registry.manager(for: secondID, commandExecutor: executor))
+        #expect(first !== second)
+        #expect(registry.existing(firstID.uppercased()) === first)
+        #expect(registry.manager(for: "../invalid") == nil)
+        let a = try await first.mount(deviceName: "Same Phone", backend: MockRemoteFileSystemBackend())
+        let b = try await second.mount(deviceName: "Same Phone", backend: MockRemoteFileSystemBackend())
+        #expect(a != b)
+        #expect(a.deletingLastPathComponent().lastPathComponent == firstID)
+        #expect(b.deletingLastPathComponent().lastPathComponent == secondID)
+        await first.unmount()
+        #expect(first.currentState == .unmounted)
+        #expect(second.currentState.isMounted)
+        #expect(commands.withLock { $0.filter { $0.first == "/sbin/umount" }.last?.last } == a.path)
+        await second.unmount()
+        #expect(second.currentState == .unmounted)
+    }
+
     @Test("FinderMountManager sanitizes device names, cleans stale dirs, mounts via mount_webdav, and falls back to diskutil on unmount")
     func finderMountManagerLifecycle() async throws {
         #expect(FinderMountManager.sanitizeDeviceName("Xiaomi 15 / Pro:2026\\Test\n") == "Xiaomi 15 _ Pro_2026_Test")

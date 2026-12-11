@@ -52,8 +52,8 @@ final class OpalLocalizationTests: XCTestCase {
         XCTAssertEqual(OpalL10n.text("lang.title", language: .en), "Language")
         XCTAssertEqual(OpalL10n.text("lang.title", language: .zhHans), "语言")
 
-        XCTAssertEqual(OpalL10n.text("menu.quit_opaldesk", language: .en), "Quit OpalDesk")
-        XCTAssertEqual(OpalL10n.text("menu.quit_opaldesk", language: .zhHans), "退出 OpalDesk")
+        XCTAssertEqual(OpalL10n.text("menu.quit_opaldesk", language: .en), "Quit OpalCast")
+        XCTAssertEqual(OpalL10n.text("menu.quit_opaldesk", language: .zhHans), "退出 OpalCast")
 
         XCTAssertEqual(OpalL10n.text("files.tab.files", language: .en), "Phone Files")
         XCTAssertEqual(OpalL10n.text("files.tab.files", language: .zhHans), "手机文件管理")

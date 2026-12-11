@@ -88,6 +88,40 @@ public class RemoteApkInstallerTest {
     }
 
     @Test
+    public void testFileReadDenialRetriesWithStdinOnly() throws Exception {
+        File root = tmpDir.newFolder("stdin_root");
+        File apk = new File(root, "sample.apk");
+        Files.write(apk.toPath(), new byte[]{1, 2, 3});
+        List<String> ops = new ArrayList<>();
+        RemoteApkInstaller.CommandRunner runner = new RemoteApkInstaller.CommandRunner() {
+            @Override public ShellCommand.Result run(String[] cmd, long timeoutMs) {
+                ops.add(cmd[1]);
+                if ("install-create".equals(cmd[1])) return new ShellCommand.Result(0, "Success: created install session [88]", false);
+                if ("install-write".equals(cmd[1])) return new ShellCommand.Result(1, "System server has no access to read file context u:object_r:fuse:s0", false);
+                return new ShellCommand.Result(0, "Success", false);
+            }
+            @Override public ShellCommand.Result runWithStdin(String[] cmd, long timeoutMs, File file) {
+                ops.add("stdin");
+                assertEquals("-", cmd[6]);
+                assertEquals("3", cmd[3]);
+                try {
+                    assertEquals(apk.getCanonicalFile(), file.getCanonicalFile());
+                } catch (java.io.IOException e) {
+                    throw new AssertionError(e);
+                }
+                return new ShellCommand.Result(0, "Success", false);
+            }
+        };
+        RemoteApkInstaller installer = new RemoteApkInstaller(Collections.singletonList(root),
+                tmpDir.newFolder("stdin_work"), null, root, runner, RemoteApkInstaller.MAX_TOTAL_EXTRACTED_BYTES);
+        assertTrue(installer.install(new OpalCastProtocol.ApkInstallRequestMsg(30,
+                apk.getAbsolutePath(), "apk", true, false), status -> {}));
+        assertEquals(Arrays.asList("install-create", "install-write", "stdin", "install-commit"), ops);
+        assertFalse(RemoteApkInstaller.isFileAccessDenied(new ShellCommand.Result(1, "INSTALL_FAILED_INVALID_APK", false)));
+        assertFalse(RemoteApkInstaller.isFileAccessDenied(new ShellCommand.Result(-1, "System server has no access to read file", true)));
+    }
+
+    @Test
     public void testXapkBundleSplitsOrderingObbCopyAndTempCleanup() throws Exception {
         File sdcard = tmpDir.newFolder("sdcard_xapk");
         File workRoot = tmpDir.newFolder("work_xapk");

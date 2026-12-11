@@ -97,13 +97,12 @@ internal fun openNotificationAppAction(
     val cls = entry?.activityClass.orEmpty()
     AppPrefs.recordAppLaunch(ctx, pkg)
     scope.launch(Dispatchers.IO) {
-        BridgeClient.openWindow(pkg, cls, BridgeProtocol.Profile.AUTO)
+        BridgeClient.openWindow(pkg, cls)
     }
 }
 
 internal fun minimizeAllVisibleWindows(scene: CompositorScene) {
     scene.visibleWindows.forEach { win ->
-        LiveWindowPreviewRegistry.captureLivePreview(win.windowId)
         BridgeClient.sendWindowActionAsync(win.windowId, BridgeProtocol.WinAction.MINIMIZE)
     }
 }
@@ -127,24 +126,39 @@ internal fun launchOrToggleDockAppAction(
     pkg: String,
     cls: String,
     userId: Int,
+    instanceKey: String = "",
 ) {
-    val appKey = AppProfileKey.format(pkg, userId)
+    val appKey = AppProfileKey.format(pkg, userId, instanceKey)
     val nowMs = SystemClock.uptimeMillis()
     val prevTapMs = ui.dockLastTapMsByPkg[appKey] ?: 0L
     if (nowMs - prevTapMs < 280L) return
     ui.dockLastTapMsByPkg[appKey] = nowMs
+    if (ui.stageRequested && ui.stage.busy) return
+    if (WorkspaceWindowActions.selectSplitCompanion(ui, appKey, scene)) return
     ui.dismissAllPopovers()
-    val candidates = scene.windows.filter { it.pkg == pkg && it.userId == userId }
-    val existing = candidates.firstOrNull { it.focused && !it.isMinimized } ?: candidates.firstOrNull { !it.isMinimized } ?: candidates.firstOrNull()
+    val candidates = scene.windows.filter { it.appKey == appKey }
+    val currentMembers = ui.stage.groups?.active?.windows.orEmpty()
+    val preferred = if (ui.stageRequested) candidates.filter { it.windowId in currentMembers }.ifEmpty { candidates } else candidates
+    val existing = preferred.firstOrNull { it.focused && !it.isMinimized } ?: preferred.firstOrNull { !it.isMinimized } ?: preferred.firstOrNull()
     if (existing != null && existing.focused && !existing.isMinimized) {
-        LiveWindowPreviewRegistry.captureLivePreview(existing.windowId)
-        BridgeClient.sendWindowActionAsync(existing.windowId, BridgeProtocol.WinAction.MINIMIZE)
+        if (ui.stageRequested && existing.windowId in ui.stage.groups?.active?.windows.orEmpty()) {
+            ui.stage.moveRequest = existing.windowId to StageTaskGroups.NEW_GROUP_TARGET
+        } else BridgeClient.sendWindowActionAsync(existing.windowId, BridgeProtocol.WinAction.MINIMIZE)
     } else if (existing != null) {
-        BridgeClient.sendWindowActionAsync(existing.windowId, BridgeProtocol.WinAction.FOCUS)
+        WorkspaceWindowActions.focus(ui, existing)
     } else {
+        val entry = ui.allApps.firstOrNull { it.appKey == appKey } ?: AppCatalogRepository.getShortcutEntryByKey(appKey)
         AppPrefs.recordAppLaunch(ctx, appKey)
         scope.launch(Dispatchers.IO) {
-            BridgeClient.openWindow(pkg, cls, BridgeProtocol.Profile.AUTO, userId = userId)
+            BridgeClient.openWindow(
+                pkg = pkg,
+                activityClass = entry?.activityClass?.ifEmpty { cls } ?: cls,
+                userId = userId,
+                instanceKey = entry?.instanceKey?.ifEmpty { instanceKey } ?: instanceKey,
+                intentAction = entry?.intentAction.orEmpty(),
+                intentDataUri = entry?.intentDataUri.orEmpty(),
+                customTitle = if (entry?.isShortcutInstance == true) entry.label else "",
+            )
         }
     }
 }
@@ -214,6 +228,7 @@ internal fun handleWorkspaceSpotlightSelection(
     onPickCustomWallpaper: () -> Unit,
     onOpenConsole: () -> Unit,
     onOpenConsoleSection: ((tabIndex: Int, sectionKey: String) -> Unit)?,
+    desktopCaptureWindow: android.view.Window? = null,
 ) {
     AppPrefs.recordSpotlightRecent(ctx, chosen.id)
     ui.showSpotlight = false
@@ -226,19 +241,22 @@ internal fun handleWorkspaceSpotlightSelection(
         }
         SpotlightCategory.APP -> {
             val appKey = chosen.payload.ifBlank { chosen.id.removePrefix("app:") }
-            val (pkg, userId) = AppProfileKey.parse(appKey)
-            val existing = scene.windows.firstOrNull { it.pkg == pkg && it.userId == userId }
+            val (pkg, userId, instKey) = AppProfileKey.parseFull(appKey)
+            val existing = scene.windows.firstOrNull { it.appKey == appKey }
             if (existing != null) {
                 BridgeClient.sendWindowActionAsync(existing.windowId, BridgeProtocol.WinAction.FOCUS)
             } else {
-                val entry = appsByKey[appKey]
+                val entry = appsByKey[appKey] ?: AppCatalogRepository.getShortcutEntryByKey(appKey)
                 AppPrefs.recordAppLaunch(ctx, appKey)
                 scope.launch(Dispatchers.IO) {
                     BridgeClient.openWindow(
-                        pkg,
-                        entry?.activityClass.orEmpty(),
-                        BridgeProtocol.Profile.AUTO,
+                        pkg = pkg,
+                        activityClass = entry?.activityClass.orEmpty(),
                         userId = userId,
+                        instanceKey = entry?.instanceKey?.ifEmpty { instKey } ?: instKey,
+                        intentAction = entry?.intentAction.orEmpty(),
+                        intentDataUri = entry?.intentDataUri.orEmpty(),
+                        customTitle = if (entry?.isShortcutInstance == true) entry.label else "",
                     )
                 }
             }
@@ -247,35 +265,35 @@ internal fun handleWorkspaceSpotlightSelection(
             when (chosen.id) {
                 DexCommandIds.SPLIT_2 -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_2_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_2_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp, ui)
                 }
                 DexCommandIds.SPLIT_2_MAIN_SIDE -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_2_MAIN_SIDE, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_2_MAIN_SIDE, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp, ui)
                 }
                 DexCommandIds.SPLIT_3 -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_3_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_3_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp, ui)
                 }
                 DexCommandIds.SPLIT_4_COLS -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_4_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_4_COLS, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp, ui)
                 }
                 DexCommandIds.SPLIT_4_GRID -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_4_GRID, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_4_GRID, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp, ui)
                 }
                 DexCommandIds.SPLIT_6_GRID -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_6_GRID, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.SPLIT_6_GRID, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp, ui)
                 }
                 DexCommandIds.CASCADE -> {
                     ui.dismissAllPopovers()
-                    applyWindowTilingLayout(WindowTilingLayout.CASCADE, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp)
+                    applyWindowTilingLayout(WindowTilingLayout.CASCADE, scene, canvasW, canvasH, densityVal, effectiveDockInsetDp, effectiveTopWorkInsetDp, ui)
                 }
                 DexCommandIds.EXPOSE -> ui.showExposeOverview = true
-                DexCommandIds.MINIMIZE_ALL -> minimizeAllVisibleWindows(scene)
-                DexCommandIds.CLOSE_ALL -> BridgeClient.closeAllWindowsAsync(removeTasks = true)
+                DexCommandIds.MINIMIZE_ALL -> WorkspaceWindowActions.minimizeAll(scene, ui)
+                DexCommandIds.CLOSE_ALL -> WorkspaceWindowActions.closeAll(scene, ui, removeTasks = true)
                 DexCommandIds.SCREENSHOT_WINDOW -> {
                     ControlCenterActions.captureFocusedWindowScreenshot(
                         ctx,
@@ -285,7 +303,7 @@ internal fun handleWorkspaceSpotlightSelection(
                 DexCommandIds.SCREENSHOT_DESKTOP -> {
                     scope.launch {
                         delay(120L)
-                        ControlCenterActions.captureDesktopScreenshot(ctx)
+                        ControlCenterActions.captureDesktopScreenshot(ctx, desktopCaptureWindow)
                     }
                 }
                 DexCommandIds.TOGGLE_BLACKOUT -> toggleHostScreenPowerAction(ctx, status.hostScreenOff)
@@ -335,5 +353,18 @@ internal fun handleWorkspaceSpotlightSelection(
             openConsoleSectionAction(ctx, isExternalMonitor, onOpenConsoleSection, tab, section)
         }
         SpotlightCategory.CONSOLE_ACTION -> onOpenConsole()
+        SpotlightCategory.WORKFLOW -> {
+            val store = io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
+            val snapshot = store.stateFlow.value.slots.firstOrNull { it.id == chosen.payload.toIntOrNull() }?.stageWorkspace
+            if (snapshot != null && snapshot.groups.isNotEmpty()) {
+                runCatching {
+                    android.app.AlertDialog.Builder(ctx)
+                        .setTitle(chosen.title)
+                        .setMessage(if (ctx.resources.configuration.locales[0].language == "zh") "恢复此工作台布局？当前工作台可能发生变化。" else "Restore this workspace layout? The current workspace may change.")
+                        .setPositiveButton(android.R.string.ok) { _, _ -> store.requestStageTemplateRestore(snapshot) }
+                        .setNegativeButton(android.R.string.cancel, null).show()
+                }
+            }
+        }
     }
 }

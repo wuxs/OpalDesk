@@ -19,46 +19,61 @@ extension AppModel {
     }
 
     public func ensureFileBrowserInitialLoad() {
-        guard isAnyChannelConnected else { return }
+        ensureFileDeviceSelection()
+        guard isFileDeviceConnected else { return }
         if fileBrowserItems.isEmpty && !isLoadingFileBrowser {
             navigateFileBrowser(to: fileBrowserCurrentPath)
         }
     }
 
     public func makeFileBrowserActions() -> RemoteFileBrowserActions {
-        RemoteFileBrowserActions(
+        let channel = deviceFileChannel
+        return RemoteFileBrowserActions(
             onNavigateToPath: { [weak self] path in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.navigateFileBrowser(to: path)
             },
             onRefreshDirectory: { [weak self] path in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.refreshFileBrowser(path: path)
             },
             onCreateFolder: { [weak self] parentPath, name in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.createRemoteFolder(parentPath: parentPath, name: name)
             },
             onUploadFiles: { [weak self] localURLs, remoteDirectory in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.uploadFilesToRemoteDirectory(localURLs, remoteDirectory: remoteDirectory)
             },
             onDownloadItems: { [weak self] items in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.downloadRemoteItems(items)
             },
             onRenameItem: { [weak self] item, newName in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.renameRemoteItem(item, newName: newName)
             },
             onDeleteItems: { [weak self] items in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.deleteRemoteItems(items)
             },
             onInstallApk: { [weak self] item in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.presentApkInstaller(forRemoteItem: item)
             },
             onRequestThumbnail: { [weak self] item in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.requestRemoteThumbnail(for: item)
             },
             onScanStorage: { [weak self] in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.scanRemoteStorage()
             },
             onCancelTransfer: { [weak self] transferItemId in
                 self?.cancelFileBrowserTransfer(id: transferItemId)
+            },
+            onRetryTransfer: { [weak self] transferItemId in
+                self?.retryFileBrowserTransfer(id: transferItemId)
             },
             onDismissTransfer: { [weak self] transferItemId in
                 self?.dismissFileBrowserTransfer(id: transferItemId)
@@ -77,15 +92,20 @@ extension AppModel {
                 Task { await self.unmountFinderIfNeeded(showToastOnSuccess: true) }
             },
             onQuickLookItem: { [weak self] item in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.previewRemoteItemWithQuickLook(item)
             },
             onOpenItem: { [weak self] item in
+                guard self?.deviceFileChannel === channel, channel?.isConnected == true else { return }
                 self?.openRemoteItemDirectly(item)
             },
             onOpenAppPopout: { [weak self] app in
+                guard self?.deviceFileChannel === channel, let channel, channel.isConnected else { return }
                 self?.openAppPopoutForRemotePackage(
                     packageName: app.pkg,
-                    appLabel: app.displayLabel
+                    appLabel: app.displayLabel,
+                    preferredDeviceKey: channel.fingerprint,
+                    preferredDeviceName: channel.deviceName
                 )
             },
             onPullFileForDrag: { [fileBrowserClient] remotePath, destinationURL in
@@ -97,20 +117,24 @@ extension AppModel {
     // MARK: - Native Finder WebDAV Volume Mount
 
     public func toggleFinderMount() {
+        ensureFileDeviceSelection()
+        guard let id = fileDeviceFingerprint, !finderUnmountingDevices.contains(id) else { return }
         if finderMountState.isMounted {
-            Task { await unmountFinderIfNeeded(showToastOnSuccess: true) }
+            Task { await unmountFinderDevice(id, showToastOnSuccess: true) }
             return
         }
         guard finderMountState != .mounting else { return }
-        guard isAnyChannelConnected else {
+        guard let channel = deviceFileChannel, channel.isConnected,
+              channel.fingerprint == id, let manager = deviceFinderMounts.manager(for: id),
+              finderMountTasks[id] == nil else {
             let msg = OpalL10n.text("app.files.mount_disconnected")
             fileBrowserError = msg
             showToast(msg)
             return
         }
 
-        let targetDeviceName = activeChannelDeviceName
-        let browserClient = fileBrowserClient
+        let targetDeviceName = channel.deviceName
+        let browserClient = channel.client
         let backend = CompanionRemoteFileSystemBackend(browserClient: browserClient) { [weak self] localURL, toRemoteDirectory, remoteFileName in
             guard let self else { throw RemoteFileSystemError.ioError(OpalL10n.text("app.files.session_closed")) }
             guard let remotePath = FileBrowserPresentation.joining(base: toRemoteDirectory, name: remoteFileName) else {
@@ -119,22 +143,43 @@ extension AppModel {
             _ = try await self.uploadFileAwaitingAck(
                 url: localURL,
                 remoteFileNameOverride: remotePath,
+                channel: channel,
                 trackAsApkUpload: false,
                 onProgress: { _ in }
             )
         }
 
-        finderMountTask?.cancel()
-        finderMountTask = Task { @MainActor [weak self] in
+        finderMountChannels[id] = channel
+        finderMountState = .mounting
+        manager.setOnStateChanged { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard self?.fileDeviceFingerprint == id else { return }
+                self?.refreshSelectedFinderMountState()
+            }
+        }
+        finderMountTasks[id] = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                self.finderMountTasks.removeValue(forKey: id)
+                if !manager.currentState.isMounted, self.finderMountChannels[id] === channel {
+                    self.finderMountChannels.removeValue(forKey: id)
+                }
+                self.refreshSelectedFinderMountState()
+            }
             do {
-                let mountPoint = try await self.finderMountManager.mount(
+                await self.finderRecoveryTask?.value
+                try Task.checkCancellation()
+                guard channel.isConnected else { throw RemoteFileBrowserError.notConnected }
+                let mountPoint = try await manager.mount(
                     deviceName: targetDeviceName,
                     backend: backend,
                     rootPath: "/sdcard"
                 )
-                guard !Task.isCancelled else { return }
-                self.finderMountState = self.finderMountManager.currentState
+                guard !Task.isCancelled, channel.isConnected else {
+                    await manager.unmount()
+                    return
+                }
+                guard self.fileDeviceFingerprint == id else { return }
                 NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: mountPoint.path)
                 self.showToast(
                     OpalL10n.format("app.files.mounted_fmt", targetDeviceName),
@@ -143,34 +188,62 @@ extension AppModel {
                     revealURL: mountPoint
                 )
             } catch is CancellationError {
-                self.finderMountState = self.finderMountManager.currentState
+                // The device-scoped unmount operation owns cleanup.
             } catch {
                 OpalDeskLog.file.error("Finder WebDAV mount failed: \(error.localizedDescription, privacy: .public)")
-                self.finderMountState = self.finderMountManager.currentState
-                self.fileBrowserError = error.localizedDescription
-                self.showToast(error.localizedDescription)
+                if self.fileDeviceFingerprint == id {
+                    self.fileBrowserError = error.localizedDescription
+                    self.showToast(error.localizedDescription)
+                }
             }
         }
     }
 
     public func openMountedFinderVolume() {
-        guard let mountPoint = finderMountState.mountPoint ?? finderMountManager.currentState.mountPoint else { return }
+        guard let id = fileDeviceFingerprint,
+              let mountPoint = deviceFinderMounts.existing(id)?.currentState.mountPoint else { return }
         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: mountPoint.path)
     }
 
     public func unmountFinderIfNeeded(showToastOnSuccess: Bool = false) async {
-        finderMountTask?.cancel()
-        finderMountTask = nil
-        let hadMount = finderMountState.isMounted
-            || finderMountState == .mounting
-            || finderMountManager.currentState.isMounted
-        guard hadMount else {
+        guard let id = fileDeviceFingerprint else { return }
+        await unmountFinderDevice(id, showToastOnSuccess: showToastOnSuccess)
+    }
+
+    func refreshSelectedFinderMountState() {
+        guard let id = fileDeviceFingerprint else {
             finderMountState = .unmounted
             return
         }
-        await finderMountManager.unmount()
-        finderMountState = .unmounted
-        if showToastOnSuccess {
+        if finderUnmountingDevices.contains(id) || finderMountTasks[id] != nil {
+            finderMountState = .mounting
+        } else {
+            finderMountState = deviceFinderMounts.existing(id)?.currentState ?? .unmounted
+        }
+    }
+
+    func retireDisconnectedFinderMounts() {
+        for (id, channel) in finderMountChannels where !channel.isConnected {
+            guard !finderUnmountingDevices.contains(id) else { continue }
+            Task { @MainActor [weak self] in
+                guard let self, self.finderMountChannels[id] === channel, !channel.isConnected else { return }
+                await self.unmountFinderDevice(id, showToastOnSuccess: false)
+            }
+        }
+    }
+
+    private func unmountFinderDevice(_ id: String, showToastOnSuccess: Bool) async {
+        guard let manager = deviceFinderMounts.existing(id),
+              finderUnmountingDevices.insert(id).inserted else { return }
+        refreshSelectedFinderMountState()
+        let task = finderMountTasks[id]
+        task?.cancel()
+        await task?.value
+        await manager.unmount()
+        finderMountChannels.removeValue(forKey: id)
+        finderUnmountingDevices.remove(id)
+        refreshSelectedFinderMountState()
+        if showToastOnSuccess && fileDeviceFingerprint == id {
             showToast(OpalL10n.text("app.files.unmounted"))
         }
     }
@@ -179,23 +252,30 @@ extension AppModel {
     /// covering both `.mounted` and in-flight `.mounting` states.
     func detachFinderUnmountIfNeeded() {
         finderMountState = .unmounted
-        finderMountManager.detachUnmountForTermination()
+        for task in finderMountTasks.values { task.cancel() }
+        deviceFinderMounts.detachAll()
     }
 
     // MARK: - Quick Look Bounded Temp Cache & Preview
 
     /// Downloads a remote non-directory file into a bounded temporary cache (`OpalDeskQuickLook`) keyed by
-    /// `path + sizeBytes + modifiedAtMs` so repeated Spacebar Quick Look previews open instantaneously.
+    /// `device + path + sizeBytes + modifiedAtMs` so repeated Spacebar Quick Look previews open instantaneously.
     public func downloadForQuickLook(_ item: RemoteFileItem) async throws -> URL {
+        guard let channel = deviceFileChannel else { throw RemoteFileBrowserError.notConnected }
+        return try await downloadForQuickLook(item, channel: channel)
+    }
+
+    private func downloadForQuickLook(_ item: RemoteFileItem, channel: DeviceFileChannel) async throws -> URL {
         guard !item.isDirectory else {
             throw RemoteFileBrowserError.localFileError(OpalL10n.text("app.files.quicklook_folder"))
         }
-        guard isAnyChannelConnected else {
+        try Task.checkCancellation()
+        guard channel.isConnected, !channel.fingerprint.isEmpty else {
             throw RemoteFileBrowserError.notConnected
         }
 
         let cacheRoot = Self.quickLookCacheRootURL()
-        let keyHash = Self.quickLookCacheKey(for: item)
+        let keyHash = Self.quickLookCacheKey(for: item, device: channel.fingerprint)
         let entryDir = cacheRoot.appendingPathComponent(keyHash, isDirectory: true)
         let safeName = RemoteFilePromiseDelegate.sanitizedFileName(item.name)
         let destinationURL = entryDir.appendingPathComponent(safeName)
@@ -210,7 +290,7 @@ extension AppModel {
         }
 
         try fm.createDirectory(at: entryDir, withIntermediateDirectories: true)
-        let savedURL = try await fileBrowserClient.pullFile(
+        let savedURL = try await channel.client.pullFile(
             remotePath: item.path,
             toLocalURL: destinationURL
         )
@@ -222,24 +302,31 @@ extension AppModel {
     }
 
     public func previewRemoteItemWithQuickLook(_ item: RemoteFileItem) {
-        guard !item.isDirectory else { return }
+        guard !item.isDirectory, let channel = deviceFileChannel, channel.isConnected else { return }
         quickLookDownloadTask?.cancel()
+        let requestID = UUID()
+        quickLookRequestID = requestID
         quickLookLoadingPath = item.path
 
         quickLookDownloadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.quickLookLoadingPath == item.path {
+                if self.quickLookRequestID == requestID {
+                    self.quickLookRequestID = nil
                     self.quickLookLoadingPath = nil
                 }
             }
             do {
-                let localURL = try await self.downloadForQuickLook(item)
-                guard !Task.isCancelled else { return }
+                try Task.checkCancellation()
+                guard self.deviceFileChannel === channel else { return }
+                let localURL = try await self.downloadForQuickLook(item, channel: channel)
+                guard !Task.isCancelled, self.quickLookRequestID == requestID,
+                      self.deviceFileChannel === channel else { return }
                 self.quickLookCoordinator.togglePreview(url: localURL)
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled, self.quickLookRequestID == requestID else { return }
                 OpalDeskLog.file.warning("Quick Look download failed for \(item.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 self.showToast(OpalL10n.format("app.files.quicklook_failed_fmt", error.localizedDescription))
             }
@@ -249,20 +336,26 @@ extension AppModel {
     /// Streams a remote file into the bounded LRU temp cache (instant hit on repeat opens) and launches
     /// it directly with macOS's default application without cluttering the user's Downloads folder.
     public func openRemoteItemDirectly(_ item: RemoteFileItem) {
-        guard !item.isDirectory else { return }
+        guard !item.isDirectory, let channel = deviceFileChannel, channel.isConnected else { return }
         quickLookDownloadTask?.cancel()
+        let requestID = UUID()
+        quickLookRequestID = requestID
         quickLookLoadingPath = item.path
 
         quickLookDownloadTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.quickLookLoadingPath == item.path {
+                if self.quickLookRequestID == requestID {
+                    self.quickLookRequestID = nil
                     self.quickLookLoadingPath = nil
                 }
             }
             do {
-                let localURL = try await self.downloadForQuickLook(item)
-                guard !Task.isCancelled else { return }
+                try Task.checkCancellation()
+                guard self.deviceFileChannel === channel else { return }
+                let localURL = try await self.downloadForQuickLook(item, channel: channel)
+                guard !Task.isCancelled, self.quickLookRequestID == requestID,
+                      self.deviceFileChannel === channel else { return }
                 let opened = NSWorkspace.shared.open(localURL)
                 if !opened {
                     self.quickLookCoordinator.togglePreview(url: localURL)
@@ -271,6 +364,7 @@ extension AppModel {
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled, self.quickLookRequestID == requestID else { return }
                 OpalDeskLog.file.warning("Direct open failed for \(item.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 self.showToast(OpalL10n.format("app.files.direct_open_failed_fmt", error.localizedDescription))
             }
@@ -289,8 +383,8 @@ extension AppModel {
             .appendingPathComponent("OpalDeskQuickLook", isDirectory: true)
     }
 
-    private static func quickLookCacheKey(for item: RemoteFileItem) -> String {
-        let raw = "\(item.path)|\(item.sizeBytes)|\(item.modifiedAtMs)"
+    private static func quickLookCacheKey(for item: RemoteFileItem, device: String) -> String {
+        let raw = "\(device)|\(item.path)|\(item.sizeBytes)|\(item.modifiedAtMs)"
         let digest = SHA256.hash(data: Data(raw.utf8))
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
@@ -355,7 +449,7 @@ extension AppModel {
 
     public func refreshFileBrowser(path: String) {
         let normalized = FileBrowserPresentation.normalizePath(path)
-        guard isAnyChannelConnected else {
+        guard let channel = deviceFileChannel, channel.isConnected else {
             fileBrowserError = OpalL10n.text("app.files.disconnected")
             isLoadingFileBrowser = false
             return
@@ -368,8 +462,8 @@ extension AppModel {
         fileBrowserDirectoryTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let entries = try await self.fileBrowserClient.listDirectory(path: normalized)
-                guard !Task.isCancelled else { return }
+                let entries = try await channel.client.listDirectory(path: normalized)
+                guard !Task.isCancelled, self.deviceFileChannel === channel else { return }
                 let mapped = entries.map { entry in
                     RemoteFileItem(
                         name: entry.name,
@@ -385,8 +479,9 @@ extension AppModel {
                 self.isLoadingFileBrowser = false
                 self.fileBrowserError = nil
             } catch is CancellationError {
-                self.isLoadingFileBrowser = false
+                if self.deviceFileChannel === channel { self.isLoadingFileBrowser = false }
             } catch {
+                guard self.deviceFileChannel === channel else { return }
                 OpalDeskLog.file.warning("listDirectory(\(normalized, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
                 self.isLoadingFileBrowser = false
                 self.fileBrowserError = error.localizedDescription
@@ -395,6 +490,7 @@ extension AppModel {
     }
 
     public func createRemoteFolder(parentPath: String, name: String) {
+        guard let channel = deviceFileChannel, channel.isConnected else { return }
         guard let targetPath = FileBrowserPresentation.joining(base: parentPath, name: name) else {
             fileBrowserError = OpalL10n.format("app.files.invalid_folder_fmt", name)
             return
@@ -402,7 +498,8 @@ extension AppModel {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                try await self.fileBrowserClient.makeDirectory(path: targetPath)
+                try await channel.client.makeDirectory(path: targetPath)
+                guard self.deviceFileChannel === channel else { return }
                 self.refreshFileBrowser(path: parentPath)
                 self.showToast(OpalL10n.format("app.files.created_folder_fmt", name))
             } catch {
@@ -412,6 +509,7 @@ extension AppModel {
     }
 
     public func renameRemoteItem(_ item: RemoteFileItem, newName: String) {
+        guard let channel = deviceFileChannel, channel.isConnected else { return }
         guard let parent = FileBrowserPresentation.parentPath(of: item.path),
               let newPath = FileBrowserPresentation.joining(base: parent, name: newName)
         else {
@@ -421,7 +519,8 @@ extension AppModel {
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                try await self.fileBrowserClient.rename(from: item.path, to: newPath)
+                try await channel.client.rename(from: item.path, to: newPath)
+                guard self.deviceFileChannel === channel else { return }
                 self.refreshFileBrowser(path: self.fileBrowserCurrentPath)
                 self.showToast(OpalL10n.format("app.files.renamed_fmt", newName))
             } catch {
@@ -431,14 +530,16 @@ extension AppModel {
     }
 
     public func deleteRemoteItems(_ items: [RemoteFileItem]) {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, let channel = deviceFileChannel, channel.isConnected else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             var deletedCount = 0
             var lastError: String?
             for item in items {
                 do {
-                    try await self.fileBrowserClient.delete(path: item.path)
+                    guard self.deviceFileChannel === channel else { return }
+                    try await channel.client.delete(path: item.path)
+                    guard self.deviceFileChannel === channel else { return }
                     deletedCount += 1
                     self.fileBrowserThumbnailCache.removeValue(forKey: item.path)
                 } catch {
@@ -457,8 +558,8 @@ extension AppModel {
         }
     }
 
-    public func uploadFilesToRemoteDirectory(_ localURLs: [URL], remoteDirectory: String) {
-        guard isAnyChannelConnected else {
+    public func uploadFilesToRemoteDirectory(_ localURLs: [URL], remoteDirectory: String, retryItem: RemoteFileTransferItem? = nil, scopedChannel: DeviceFileChannel? = nil) {
+        guard let channel = scopedChannel ?? deviceFileChannel, channel.isConnected else {
             fileBrowserError = OpalL10n.text("app.files.disconnected")
             return
         }
@@ -471,21 +572,30 @@ extension AppModel {
                 continue
             }
             let fileSize = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            let token = retryItem?.resumeToken ?? (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+            let transferItemId = retryItem?.id ?? "upload-\(UUID().uuidString)"
+            let allowLegacy = retryItem == nil || retryItem?.resumeToken == nil
             do {
                 let transferId = try fileSender.sendFile(
                     at: url,
                     remoteFileNameOverride: remotePath,
-                    sendFrame: { [weak self] frame in
-                        guard let self else { return }
-                        _ = await self.sendPacedFileFrameOnActiveChannel(frame)
+                    bulkGate: bulkTransferGate,
+                    deviceFingerprint: channel.fingerprint,
+                    prepare: { id, size, hash in
+                        guard channel.isConnected else { throw RemoteFileBrowserError.notConnected }
+                        return try await channel.client.prepareUpload(path: remotePath, transferID: id,
+                            token: token, size: size, hash: hash, allowLegacy: allowLegacy)
+                    },
+                    sendFrame: { frame in
+                        guard await channel.sendPaced(frame) else { throw RemoteFileBrowserError.notConnected }
                     },
                     onProgress: { [weak self] progress in
                         Task { @MainActor [weak self] in self?.handleFileSenderProgress(progress) }
                     }
                 )
-                let transferItemId = "up-\(transferId)"
+                deviceUploadChannels[transferId] = channel
                 fileBrowserUploadTransferMap[transferId] = (transferItemId, targetDir)
-                let item = RemoteFileTransferItem(
+                var item = RemoteFileTransferItem(
                     id: transferItemId,
                     direction: .upload,
                     fileName: url.lastPathComponent,
@@ -493,8 +603,11 @@ extension AppModel {
                     remotePath: remotePath,
                     totalBytes: fileSize,
                     transferredBytes: 0,
-                    state: .inProgress
+                    state: .queued
                 )
+                item.deviceFingerprint = channel.fingerprint
+                item.deviceName = channel.deviceName
+                item.resumeToken = token
                 upsertFileBrowserTransfer(item)
             } catch {
                 OpalDeskLog.file.error("File browser upload failed for \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
@@ -503,14 +616,17 @@ extension AppModel {
         }
     }
 
-    public func downloadRemoteItems(_ items: [RemoteFileItem]) {
+    public func downloadRemoteItems(_ items: [RemoteFileItem], scopedChannel: DeviceFileChannel? = nil) {
         let files = items.filter { !$0.isDirectory }
-        guard !files.isEmpty, isAnyChannelConnected else { return }
+        guard !files.isEmpty, let channel = scopedChannel ?? deviceFileChannel, channel.isConnected else { return }
 
         let downloadsDir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads", isDirectory: true)
 
-        var targets: [(item: RemoteFileItem, localURL: URL)] = []
+        var targets: [(item: RemoteFileItem, localURL: URL, replacement: DownloadReplacement?)] = []
+        var reserved = Set(fileBrowserTransfers.compactMap { item in
+            fileBrowserDownloadTasks[item.id] != nil ? item.localURL.map(Self.destinationKey) : nil
+        })
         if files.count == 1, let single = files.first {
             let panel = NSSavePanel()
             panel.title = OpalL10n.text("app.files.save_single_title")
@@ -518,7 +634,11 @@ extension AppModel {
             panel.directoryURL = downloadsDir
             panel.canCreateDirectories = true
             guard panel.runModal() == .OK, let destination = panel.url else { return }
-            targets.append((single, destination))
+            guard !reserved.contains(Self.destinationKey(destination)) else {
+                showToast(OpalL10n.text("files.transfer.destination_busy"))
+                return
+            }
+            targets.append((single, destination, DownloadReplacement(destination: destination)))
         } else {
             let panel = NSOpenPanel()
             panel.title = OpalL10n.format("app.files.save_multi_title_fmt", files.count)
@@ -530,39 +650,67 @@ extension AppModel {
             panel.directoryURL = downloadsDir
             guard panel.runModal() == .OK, let folder = panel.url else { return }
             for file in files {
-                targets.append((file, uniqueLocalURL(in: folder, fileName: file.name)))
+                let url = uniqueLocalURL(in: folder, fileName: file.name, reserved: reserved)
+                reserved.insert(Self.destinationKey(url))
+                targets.append((file, url, nil))
             }
         }
 
         for pair in targets {
-            startSingleDownload(remoteItem: pair.item, destinationURL: pair.localURL)
+            guard (scopedChannel != nil || deviceFileChannel === channel), channel.isConnected else { return }
+            startSingleDownload(remoteItem: pair.item, destinationURL: pair.localURL, channel: channel, replacement: pair.replacement)
         }
     }
 
-    private func startSingleDownload(remoteItem: RemoteFileItem, destinationURL: URL) {
-        let transferId = "down-\(UUID().uuidString)"
-        let initial = RemoteFileTransferItem(
+    private func startSingleDownload(remoteItem: RemoteFileItem, destinationURL: URL, channel: DeviceFileChannel, retryID: String? = nil, replacement: DownloadReplacement? = nil) {
+        let transferId = retryID ?? "down-\(UUID().uuidString)"
+        guard fileBrowserDownloadTasks[transferId] == nil else { return }
+        guard !fileBrowserTransfers.contains(where: {
+            fileBrowserDownloadTasks[$0.id] != nil &&
+                $0.localURL.map(Self.destinationKey) == Self.destinationKey(destinationURL)
+        }) else {
+            showToast(OpalL10n.text("files.transfer.destination_busy"))
+            return
+        }
+        let checkpoint = Self.downloadCheckpoint(destination: destinationURL, transferID: transferId)
+        let existing = fileBrowserTransfers.first { $0.id == transferId }
+        var initial = RemoteFileTransferItem(
             id: transferId,
             direction: .download,
             fileName: remoteItem.name,
             localURL: destinationURL,
             remotePath: remoteItem.path,
             totalBytes: max(remoteItem.sizeBytes, 0),
-            transferredBytes: 0,
-            state: .inProgress
+            transferredBytes: existing?.transferredBytes ?? 0,
+            state: .queued
         )
+        initial.deviceFingerprint = channel.fingerprint
+        initial.deviceName = channel.deviceName
         upsertFileBrowserTransfer(initial)
 
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { self.fileBrowserDownloadTasks.removeValue(forKey: transferId) }
+            defer {
+                self.fileBrowserDownloadTasks.removeValue(forKey: transferId)
+                self.fileBrowserDownloadChannels.removeValue(forKey: transferId)
+            }
             do {
-                let savedURL = try await self.fileBrowserClient.pullFile(
+                let gate = self.bulkTransferGate
+                let lease = try await gate.acquire(device: channel.fingerprint)
+                defer { Task { await gate.release(device: channel.fingerprint, token: lease) } }
+                try Task.checkCancellation()
+                guard channel.isConnected else { throw RemoteFileBrowserError.notConnected }
+                self.updateFileBrowserTransfer(id: transferId) { $0.state = .inProgress }
+                let savedURL = try await channel.client.pullFile(
                     remotePath: remoteItem.path,
                     toLocalURL: destinationURL,
+                    checkpointURL: checkpoint,
+                    expectedResumeSize: existing?.totalBytes,
+                    replacement: replacement,
                     onProgress: { [weak self] progress in
                         Task { @MainActor [weak self] in
                             self?.updateFileBrowserTransfer(id: transferId) { entry in
+                                guard entry.state == .inProgress else { return }
                                 if progress.totalBytes > 0 {
                                     entry.totalBytes = progress.totalBytes
                                 }
@@ -587,14 +735,50 @@ extension AppModel {
             } catch RemoteFileBrowserError.cancelled {
                 self.updateFileBrowserTransfer(id: transferId) { $0.state = .cancelled }
             } catch {
-                self.updateFileBrowserTransfer(id: transferId) { $0.state = .failed(error.localizedDescription) }
+                self.updateFileBrowserTransfer(id: transferId) {
+                    let size = (try? checkpoint.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    $0.transferredBytes = Int64(size)
+                    $0.state = .failed(error.localizedDescription)
+                }
             }
         }
         fileBrowserDownloadTasks[transferId] = task
+        fileBrowserDownloadChannels[transferId] = channel
+    }
+
+    private static func downloadCheckpoint(destination: URL, transferID: String) -> URL {
+        DownloadTaskStore.checkpoint(destination: destination, id: transferID)
+    }
+
+    public func retryFileBrowserTransfer(id: String, scopedChannel: DeviceFileChannel? = nil) {
+        guard fileBrowserDownloadTasks[id] == nil,
+              let item = fileBrowserTransfers.first(where: { $0.id == id }),
+              item.canRetry, let url = item.localURL,
+              let channel = scopedChannel ?? deviceFileChannel, channel.isConnected,
+              item.deviceFingerprint == channel.fingerprint else {
+            showToast(OpalL10n.text("files.transfer.retry_same_device"))
+            return
+        }
+        switch item.direction {
+        case .upload:
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            guard !fileBrowserUploadTransferMap.values.contains(where: { $0.transferItemId == id }) else { return }
+            uploadFilesToRemoteDirectory([url], remoteDirectory: (item.remotePath as NSString).deletingLastPathComponent, retryItem: item, scopedChannel: channel)
+        case .download:
+            // A checkpoint is tied to this task, destination and device. Keep
+            // the destination stable; never replace a file created after failure.
+            guard !FileManager.default.fileExists(atPath: url.path) else {
+                showToast(OpalL10n.text("files.transfer.destination_busy"))
+                return
+            }
+            let destination = url
+            let remote = RemoteFileItem(name: item.fileName, path: item.remotePath, isDirectory: false, sizeBytes: item.totalBytes, modifiedAtMs: 0)
+            startSingleDownload(remoteItem: remote, destinationURL: destination, channel: channel, retryID: id)
+        }
     }
 
     public func requestRemoteThumbnail(for item: RemoteFileItem) {
-        guard isAnyChannelConnected, !item.isDirectory else { return }
+        guard let channel = deviceFileChannel, channel.isConnected, !item.isDirectory else { return }
         guard fileBrowserThumbnailCache[item.path] == nil else { return }
         guard inFlightThumbnailPaths.insert(item.path).inserted else { return }
 
@@ -603,7 +787,8 @@ extension AppModel {
             guard let self else { return }
             defer { self.inFlightThumbnailPaths.remove(targetPath) }
             do {
-                let data = try await self.fileBrowserClient.fetchThumbnail(path: targetPath)
+                let data = try await channel.client.fetchThumbnail(path: targetPath)
+                guard self.deviceFileChannel === channel else { return }
                 if self.fileBrowserThumbnailCache.count >= FileBrowserTuning.maxThumbnailCacheEntries {
                     self.fileBrowserThumbnailCache.removeAll(keepingCapacity: true)
                 }
@@ -618,7 +803,7 @@ extension AppModel {
     }
 
     public func scanRemoteStorage() {
-        guard isAnyChannelConnected else {
+        guard let channel = deviceFileChannel, channel.isConnected else {
             fileBrowserStorageError = OpalL10n.text("app.files.disconnected")
             isScanningRemoteStorage = false
             return
@@ -630,8 +815,8 @@ extension AppModel {
         fileBrowserStorageTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let summary = try await self.fileBrowserClient.scanStorage(path: "/sdcard")
-                guard !Task.isCancelled else { return }
+                let summary = try await channel.client.scanStorage(path: "/sdcard")
+                guard !Task.isCancelled, self.deviceFileChannel === channel else { return }
                 let categories = summary.categories.map { cat in
                     RemoteStorageCategory(
                         name: Self.localizedStorageCategoryName(cat.name),
@@ -671,22 +856,33 @@ extension AppModel {
     }
 
     public func cancelFileBrowserTransfer(id: String) {
-        if let downloadTask = fileBrowserDownloadTasks.removeValue(forKey: id) {
+        if let downloadTask = fileBrowserDownloadTasks[id] {
             downloadTask.cancel()
             updateFileBrowserTransfer(id: id) { $0.state = .cancelled }
             return
         }
-        if id.hasPrefix("up-"), let tid = UInt32(id.dropFirst(3)) {
+        if let tid = fileBrowserUploadTransferMap.first(where: { $0.value.transferItemId == id })?.key {
+            cancelFileTransfer(tid)
+        } else if id.hasPrefix("up-"), let tid = UInt32(id.dropFirst(3)) {
             cancelFileTransfer(tid)
         }
     }
 
     public func dismissFileBrowserTransfer(id: String) {
+        guard fileBrowserDownloadTasks[id] == nil,
+              !fileBrowserUploadTransferMap.values.contains(where: { $0.transferItemId == id }) else { return }
+        if let item = fileBrowserTransfers.first(where: { $0.id == id }),
+           item.direction == .download, let url = item.localURL {
+            try? FileManager.default.removeItem(at: Self.downloadCheckpoint(destination: url, transferID: id))
+        }
         fileBrowserTransfers.removeAll { $0.id == id }
+        persistDownloadTasks()
     }
 
     public func clearCompletedFileBrowserTransfers() {
-        fileBrowserTransfers.removeAll { $0.state.isTerminal }
+        for item in fileBrowserTransfers.filter({ $0.state.isTerminal }) {
+            dismissFileBrowserTransfer(id: item.id)
+        }
     }
 
     // MARK: - Internal & Private File Browser Transfer Helpers
@@ -697,11 +893,22 @@ extension AppModel {
         } else {
             fileBrowserTransfers.insert(item, at: 0)
         }
+        persistDownloadTasks()
     }
 
     func updateFileBrowserTransfer(id: String, mutate: (inout RemoteFileTransferItem) -> Void) {
         guard let idx = fileBrowserTransfers.firstIndex(where: { $0.id == id }) else { return }
+        let old = fileBrowserTransfers[idx]
         mutate(&fileBrowserTransfers[idx])
+        let new = fileBrowserTransfers[idx]
+        if old.state != new.state || old.totalBytes != new.totalBytes {
+            persistDownloadTasks()
+        }
+    }
+
+    func persistDownloadTasks() {
+        do { try downloadTaskStore.save(fileBrowserTransfers) }
+        catch { OpalDeskLog.file.error("Unable to persist download tasks: \(error.localizedDescription, privacy: .public)") }
     }
 
     func updateFileBrowserUploadProgress(itemId: String, progress: FileTransferProgress) {
@@ -722,15 +929,23 @@ extension AppModel {
         }
     }
 
-    private func uniqueLocalURL(in folder: URL, fileName: String) -> URL {
+    private static func destinationKey(_ url: URL) -> String {
+        url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            .appendingPathComponent(url.lastPathComponent).path.lowercased()
+    }
+
+    private func uniqueLocalURL(in folder: URL, fileName: String, reserved: Set<String> = []) -> URL {
+        func available(_ url: URL) -> Bool {
+            !reserved.contains(Self.destinationKey(url)) && !FileManager.default.fileExists(atPath: url.path)
+        }
         let initial = folder.appendingPathComponent(fileName)
-        guard FileManager.default.fileExists(atPath: initial.path) else { return initial }
+        if available(initial) { return initial }
         let stem = (fileName as NSString).deletingPathExtension
         let ext = (fileName as NSString).pathExtension
         for idx in 1...999 {
             let candidateName = ext.isEmpty ? "\(stem) (\(idx))" : "\(stem) (\(idx)).\(ext)"
             let candidate = folder.appendingPathComponent(candidateName)
-            if !FileManager.default.fileExists(atPath: candidate.path) {
+            if available(candidate) {
                 return candidate
             }
         }

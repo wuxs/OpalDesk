@@ -210,16 +210,16 @@ export function getSavedToken(host, port) {
 export function detectBrowserName() {
   if (isTauriDesktop()) {
     const ua = navigator.userAgent || '';
-    if (ua.includes('Windows')) return 'OpalDesk Windows';
-    if (ua.includes('Macintosh')) return 'OpalDesk Desktop (macOS)';
-    return 'OpalDesk Desktop';
+    if (ua.includes('Windows')) return 'OpalCast Windows';
+    if (ua.includes('Macintosh')) return 'OpalCast Desktop (macOS)';
+    return 'OpalCast Desktop';
   }
   const ua = navigator.userAgent || '';
-  if (ua.includes('Edg/')) return 'OpalDesk Web (Edge)';
-  if (ua.includes('Chrome/')) return 'OpalDesk Web (Chrome)';
-  if (ua.includes('Firefox/')) return 'OpalDesk Web (Firefox)';
-  if (ua.includes('Safari/')) return 'OpalDesk Web (Safari)';
-  return 'OpalDesk Web';
+  if (ua.includes('Edg/')) return 'OpalCast Web (Edge)';
+  if (ua.includes('Chrome/')) return 'OpalCast Web (Chrome)';
+  if (ua.includes('Firefox/')) return 'OpalCast Web (Firefox)';
+  if (ua.includes('Safari/')) return 'OpalCast Web (Safari)';
+  return 'OpalCast Web';
 }
 
 export function isSafariBrowser() {

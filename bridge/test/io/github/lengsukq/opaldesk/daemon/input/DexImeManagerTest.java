@@ -66,7 +66,7 @@ public class DexImeManagerTest {
 
     private DaemonConfig newTempConfig() throws Exception {
         File dir = tmp.newFolder();
-        return new DaemonConfig(new File(dir, "opaldesk_v2.conf"), new File(dir, "opaldesk_profiles.conf"));
+        return new DaemonConfig(new File(dir, "opaldesk_v2.conf"));
     }
 
     @Test
@@ -90,14 +90,14 @@ public class DexImeManagerTest {
         File mainConf = new File(dir, "opaldesk_v2.conf");
         File profConf = new File(dir, "opaldesk_profiles.conf");
 
-        DaemonConfig cfg = new DaemonConfig(mainConf, profConf);
+        DaemonConfig cfg = new DaemonConfig(mainConf);
         cfg.updateDexImeConfig(
                 BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL,
                 IME_WETYPE,
                 true,
                 BridgeProtocol.HARD_KBD_SOFT_IME_HIDE);
 
-        DaemonConfig reloaded = new DaemonConfig(mainConf, profConf);
+        DaemonConfig reloaded = new DaemonConfig(mainConf);
         reloaded.loadAll();
         assertEquals(BridgeProtocol.DEX_IME_DISPLAY_ALWAYS_LOCAL, reloaded.getDexImeDisplayMode());
         assertEquals(IME_WETYPE, reloaded.getDexLockedImeId());

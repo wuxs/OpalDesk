@@ -125,6 +125,7 @@ object PostmortemLogParser {
         return joined.contains("opaldesk") ||
             joined.contains("opaldaemon") ||
             joined.contains("extctlsocket") ||
+            joined.contains("/data/local/tmp/opaldesk/bin/opaldesk.jar") ||
             joined.contains("/data/local/tmp/opaldesk.jar") ||
             joined.contains("/system/bin/app_process") ||
             joined.contains("app_process64") ||
@@ -156,11 +157,11 @@ object PostmortemLogParser {
                 filteredCrash.forEach { appendLine("$POSTMORTEM_PREFIX $it") }
             }
             if (curTail.isNotEmpty()) {
-                appendLine("$POSTMORTEM_PREFIX --- /data/local/tmp/opaldesk.log tail ---")
+                appendLine("$POSTMORTEM_PREFIX --- daemon current log (new or legacy layout) ---")
                 curTail.forEach { appendLine("$POSTMORTEM_PREFIX $it") }
             }
             if (prevTail.isNotEmpty()) {
-                appendLine("$POSTMORTEM_PREFIX --- /data/local/tmp/opaldesk.prev.log tail ---")
+                appendLine("$POSTMORTEM_PREFIX --- daemon previous log (new or legacy layout) ---")
                 prevTail.forEach { appendLine("$POSTMORTEM_PREFIX $it") }
             }
         }.trimEnd()
@@ -309,20 +310,25 @@ object DaemonPostmortemCollector {
     }
 
     private fun runBestEffortShell(appCtx: Context, cmd: String): Pair<String, String>? {
+        fun hasDiagnostics(raw: String): Boolean {
+            val parsed = PostmortemLogParser.parseSections(raw)
+            return parsed.curLogLines.isNotEmpty() || parsed.prevLogLines.isNotEmpty() ||
+                PostmortemLogParser.filterRelevantCrashLogcat(parsed.crashLogcatLines).isNotEmpty()
+        }
         if (ShizukuBootstrap.isReadyAndGranted()) {
             val res = ShizukuBootstrap.execShell(3500L, null, cmd)
-            if (res.output.isNotBlank()) {
+            if (hasDiagnostics(res.output)) {
                 return "shizuku" to res.output
             }
         }
         val wirelessOut = AdbBootstrap.tryRunPostmortemOverWirelessSync(appCtx, cmd)
-        if (!wirelessOut.isNullOrBlank()) {
+        if (!wirelessOut.isNullOrBlank() && hasDiagnostics(wirelessOut)) {
             return "wireless_adb" to wirelessOut
         }
         val allowRootProbe = AdbBootstrap.wasRootActivatedRecently() || AppPrefs.isAutoRootEnabled(appCtx)
         if (allowRootProbe && AdbProcessRunner.hasSuBinaryHint()) {
             val suRes = AdbProcessRunner.runSu(3500L, cmd)
-            if (suRes.output.isNotBlank()) {
+            if (hasDiagnostics(suRes.output)) {
                 return "root" to suRes.output
             }
         }

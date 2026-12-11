@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +30,7 @@ import io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadLauncher
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.OpalLocalePolicy
-import io.github.lengsukq.opaldesk.prefs.WallpaperStorage
+import io.github.lengsukq.opaldesk.wallpaper.WallpaperPickerHandler
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalSpotlightController
 import io.github.lengsukq.opaldesk.ui.OpalTheme
@@ -63,7 +64,7 @@ class MainActivity : ComponentActivity() {
             if (fromDesktop) putExtra(EXTRA_FROM_DESKTOP, true)
             if (bypassAutoEnterDex) putExtra(EXTRA_BYPASS_AUTO_ENTER_DEX, true)
             if (openActivation) putExtra(EXTRA_OPEN_ACTIVATION, true)
-            if (focusTab in 0..3) putExtra(EXTRA_FOCUS_TAB, focusTab)
+            if (focusTab in 0..4) putExtra(EXTRA_FOCUS_TAB, focusTab)
             if (!focusSectionKey.isNullOrBlank()) putExtra(EXTRA_FOCUS_SECTION_KEY, focusSectionKey)
         }
     }
@@ -91,18 +92,9 @@ class MainActivity : ComponentActivity() {
             OpalPeerDiscovery.startBrowsing(this, r.lanIp)
         }
     }
-    private val wallpaperPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    private val wallpaperPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        Thread({
-            val saved = WallpaperStorage.importWallpaperFromUri(this, uri)
-            runOnUiThread {
-                Toast.makeText(
-                    this,
-                    getString(if (saved != null) R.string.toast_wallpaper_updated else R.string.toast_wallpaper_read_failed),
-                    Toast.LENGTH_SHORT,
-                ).show()
-            }
-        }, "OpalWallpaperImport").start()
+        WallpaperPickerHandler.handle(this, uri)
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -111,13 +103,20 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (UnsupportedPlatformGuard.stopIfUnsupported(this)) return
         OpalLogStore.init(applicationContext)
         io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.hydrate(applicationContext)
         BridgeClient.bindAppContext(applicationContext)
         OpalLogStore.i("App", "MainActivity started (API ${Build.VERSION.SDK_INT})")
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        requestNotificationPermissionIfNeeded()
+        // Notification permission is optional; never let an OEM permission controller
+        // prevent the console from being created.
+        if (savedInstanceState == null) {
+            window.decorView.post {
+                if (!isFinishing && !isDestroyed) requestNotificationPermissionIfNeeded()
+            }
+        }
         localNetworkPermGranted = OpalPeerDiscovery.hasLocalNetworkPermission(this)
         BridgeService.sUserStopping = false
         BridgeService.ensureStarted(this)
@@ -128,6 +127,21 @@ class MainActivity : ComponentActivity() {
         setContent {
             OpalTheme {
                 val isDark = OpalPalette.isDark
+                val pluginDaemonStatus by BridgeClient.statusFlow.collectAsState()
+                val autoCheckPlugins by AppPrefs.autoCheckUpdateFlow.collectAsState()
+                LaunchedEffect(pluginDaemonStatus.connected, autoCheckPlugins) {
+                    if (!pluginDaemonStatus.connected || !autoCheckPlugins) return@LaunchedEffect
+                    kotlinx.coroutines.delay(1500)
+                    val updates = io.github.lengsukq.opaldesk.plugins.OfficialPluginUpdateChecker.automaticReminder(applicationContext)
+                    if (updates.isNotEmpty()) {
+                        val zh = resources.configuration.locales[0].language == "zh"
+                        val detail = updates.joinToString(" · ")
+                        Toast.makeText(this@MainActivity,
+                            if (zh) "插件有新版本：$detail，请前往官方插件中心更新"
+                            else "Plugin updates: $detail. Open Official plugins to update.",
+                            Toast.LENGTH_LONG).show()
+                    }
+                }
                 LaunchedEffect(isDark) {
                     val ctrl = WindowCompat.getInsetsController(window, window.decorView)
                     ctrl.isAppearanceLightStatusBars = !isDark
@@ -155,7 +169,7 @@ class MainActivity : ComponentActivity() {
                     onProjectExternalOrTrackpad = ::launchExternalOrTrackpad,
                     onProjectSpecificDisplay = ::launchSpecificExternalDisplay,
                     onConnectPeerCast = ::launchPeerCastViewer,
-                    onPickCustomWallpaper = { wallpaperPicker.launch("image/*") },
+                        onPickCustomWallpaper = { wallpaperPicker.launch(arrayOf("image/*", "video/*")) },
                     onStopEngine = {
                         BridgeService.stopAllAndExit(this)
                     },
@@ -165,6 +179,12 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onDestroy() {
+        // Symmetric teardown of the auto-edge observer installed in onResume.
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.uninstallForOwner(this)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -179,7 +199,7 @@ class MainActivity : ComponentActivity() {
         val openActivation = launchIntent?.getBooleanExtra(EXTRA_OPEN_ACTIVATION, false) == true
         val focusTab = launchIntent?.getIntExtra(EXTRA_FOCUS_TAB, -1) ?: -1
         val focusSection = launchIntent?.getStringExtra(EXTRA_FOCUS_SECTION_KEY)?.trim().orEmpty()
-        val hasFocusTarget = focusTab in 0..3 || focusSection.isNotEmpty()
+        val hasFocusTarget = focusTab in 0..4 || focusSection.isNotEmpty()
         if (fromDesktop || bypassAutoEnter || openActivation || hasFocusTarget) {
             autoEnterDexArmed = false
         } else if (isColdCreate) {
@@ -198,6 +218,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (!UnsupportedPlatformGuard.isSupported(Build.VERSION.SDK_INT)) return
+        io.github.lengsukq.opaldesk.external.MouseEdgeAutoController.install(this)
         BridgeClient.requestBinder(this)
         io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.refreshAccessState(this)
         io.github.lengsukq.opaldesk.notifications.OpalCallControlBridge.syncEnabledState(this)
@@ -218,7 +240,7 @@ class MainActivity : ComponentActivity() {
             BridgeClient.refreshTrustedPeers()
             val pending = BridgeClient.refreshPendingPairing()
             BridgeService.updatePairingNotification(this, pending)
-            OpalPeerCastMutex.syncDaemonSendingState(r.connected, r.peerName)
+            OpalPeerCastMutex.syncDaemonSendingState(r.blocksPeerReceiving, if (r.moonlightEnabled || r.moonlightActive) "Moonlight" else r.peerName)
             val hasLocalNet = OpalPeerDiscovery.hasLocalNetworkPermission(this)
             runOnUiThread { localNetworkPermGranted = hasLocalNet }
             if (hasLocalNet) {
@@ -263,7 +285,7 @@ class MainActivity : ComponentActivity() {
             remote.lanIp
         }
         val check = OpalPeerCastMutex.validateStartReceiving(
-            daemonSending = remote.connected,
+            daemonSending = remote.blocksPeerReceiving,
             sendingPeerName = remote.peerName,
             targetHost = host,
             selfLanIp = selfIpToGuard,
@@ -282,7 +304,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchDesktopWorkstation(forceLandscape: Boolean = false) {
-        if (BridgeClient.remoteStatusFlow.value.connected) {
+        if (!DesktopSessionCoordinator.canEnterLocal()) {
             Toast.makeText(
                 this,
                 getString(R.string.toast_cast_locks_local_desktop),
@@ -346,7 +368,11 @@ class MainActivity : ComponentActivity() {
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= 33) {
             if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                try {
+                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } catch (e: RuntimeException) {
+                    OpalLogStore.w("App", "Notification permission dialog unavailable: ${e.javaClass.simpleName}")
+                }
             }
         }
     }

@@ -8,11 +8,31 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,19 +48,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -78,6 +96,7 @@ private val CONSOLE_NAV_ITEMS = listOf(
     ConsoleNavItem(1, R.string.nav_tab_display),
     ConsoleNavItem(2, R.string.nav_tab_settings),
     ConsoleNavItem(3, R.string.nav_tab_logs),
+    ConsoleNavItem(4, R.string.nav_tab_plugins),
 )
 
 /**
@@ -87,7 +106,6 @@ private val CONSOLE_NAV_ITEMS = listOf(
 @Composable
 fun OpalConsoleHeader(
     selectedTab: Int,
-    currentVersion: String,
     connected: Boolean,
     rootEnhanced: Boolean,
     availableReleaseTag: String?,
@@ -101,133 +119,91 @@ fun OpalConsoleHeader(
         0 -> stringResource(R.string.app_name) to stringResource(R.string.nav_header_workstation_subtitle)
         1 -> stringResource(R.string.nav_header_display_title) to stringResource(R.string.nav_header_display_subtitle)
         2 -> stringResource(R.string.nav_header_settings_title) to stringResource(R.string.nav_header_settings_subtitle)
+        4 -> stringResource(R.string.nav_header_plugins_title) to stringResource(R.string.nav_header_plugins_subtitle)
         else -> stringResource(R.string.nav_header_logs_title) to stringResource(R.string.nav_header_logs_subtitle)
     }
-    val isDark = OpalPalette.isDark
-    val ctx = LocalContext.current
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp, bottom = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                OpalText(
-                    text = title,
-                    fontSize = 27.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = OpalPalette.TextPrimary,
-                    maxLines = 1,
-                )
-                if (selectedTab == 0) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(OpalPalette.ChipFill)
-                            .border(0.75.dp, OpalPalette.BorderSubtle, CircleShape)
-                            .padding(horizontal = 8.dp, vertical = 2.5.dp),
-                    ) {
-                        OpalText(
-                            text = "v$currentVersion",
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = OpalPalette.TextSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(OpalPalette.AccentBlue.copy(alpha = if (isDark) 0.20f else 0.12f))
-                            .border(0.75.dp, OpalPalette.AccentBlue.copy(alpha = 0.42f), CircleShape)
-                            .clickable { joinOpalDeskQqGroup(ctx) }
-                            .padding(horizontal = 8.dp, vertical = 2.5.dp),
-                    ) {
-                        OpalText(
-                            text = stringResource(R.string.nav_qq_group_badge),
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = OpalPalette.AccentBlue,
-                            maxLines = 1,
-                        )
-                    }
-                }
+    Column(modifier.fillMaxWidth().padding(top = 5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                OpalText(title, modifier = Modifier.semantics { heading() }, fontSize = 32.sp, lineHeight = 38.sp,
+                    fontWeight = FontWeight.Bold)
+                OpalText(subtitle, fontSize = 14.sp, lineHeight = 19.sp, color = OpalPalette.TextSecondary)
             }
-            OpalText(
-                text = subtitle,
-                fontSize = 12.5.sp,
-                color = OpalPalette.TextSecondary,
-                maxLines = 1,
-            )
+            if (onOpenSearch != null) ConsoleHeaderSearchButton(onClick = onOpenSearch)
         }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (availableReleaseTag != null) {
-                val badgeColor = if (readyToInstallUpdate) OpalPalette.AccentEmerald else OpalPalette.AccentBlue
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(badgeColor.copy(alpha = if (isDark) 0.22f else 0.14f))
-                        .border(0.8.dp, badgeColor.copy(alpha = 0.45f), CircleShape)
-                        .clickable(onClick = onOpenUpdate)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                ) {
-                    OpalText(
-                        text = if (readyToInstallUpdate) stringResource(R.string.nav_install_tag, availableReleaseTag) else availableReleaseTag,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = badgeColor,
-                        maxLines = 1,
-                    )
+        // Home already explains the engine state in its hero. Don't put a second activation action above it.
+        if (selectedTab != 0 || availableReleaseTag != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (selectedTab != 0) {
+                    val label = stringResource(when {
+                        connected && rootEnhanced -> R.string.nav_status_root
+                        connected -> R.string.nav_status_ready
+                        else -> R.string.common_not_activated
+                    })
+                    val tone = if (connected) OpalPalette.AccentEmerald else OpalPalette.AccentAmber
+                    HostConsoleStatusPill(label = label, tone = tone, onClick = onOpenActivation)
+                }
+                if (availableReleaseTag != null) {
+                    val label = if (readyToInstallUpdate) stringResource(R.string.nav_install_tag, availableReleaseTag)
+                        else stringResource(R.string.host_update_available, availableReleaseTag)
+                    HostConsoleStatusPill(label = label, tone = OpalPalette.AccentBlue, onClick = onOpenUpdate)
                 }
             }
+        }
+    }
+}
 
-            if (onOpenSearch != null) {
-                ConsoleHeaderSearchButton(onClick = onOpenSearch)
-            }
+@Composable
+private fun HostConsoleStatusPill(label: String, tone: Color, onClick: () -> Unit) {
+    val isDark = OpalPalette.isDark
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(tone.copy(alpha = if (isDark) 0.16f else 0.10f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 36.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(tone))
+        OpalText(label, fontSize = 12.5.sp, color = OpalPalette.TextPrimary, fontWeight = FontWeight.Medium)
+    }
+}
 
-            val statusColor = if (connected) OpalPalette.AccentEmerald else OpalPalette.AccentAmber
-            val statusLabel = when {
-                connected && rootEnhanced -> stringResource(R.string.nav_status_root)
-                connected -> stringResource(R.string.nav_status_ready)
-                else -> stringResource(R.string.common_not_activated)
-            }
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(statusColor.copy(alpha = if (isDark) 0.20f else 0.13f))
-                    .border(0.8.dp, statusColor.copy(alpha = 0.42f), CircleShape)
-                    .clickable(onClick = onOpenActivation)
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(statusColor),
+@Composable
+internal fun HostConsoleFooterMeta(currentVersion: String, onCommunity: () -> Unit) {
+    MacGlassSectionCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                OpalText(
+                    text = stringResource(R.string.app_name),
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 OpalText(
-                    text = statusLabel,
+                    text = if (currentVersion.isBlank()) "—" else "v$currentVersion",
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = statusColor,
-                    maxLines = 1,
+                    color = OpalPalette.TextSecondary,
                 )
             }
+            HostConsoleStatusPill(
+                label = stringResource(R.string.nav_qq_group_badge),
+                tone = OpalPalette.AccentBlue,
+                onClick = onCommunity,
+            )
         }
     }
 }
@@ -243,106 +219,105 @@ fun ConsoleSectionTitle(
 ) {
     OpalText(
         text = title,
-        fontSize = 12.sp,
+        fontSize = 15.sp,
         fontWeight = FontWeight.SemiBold,
-        color = OpalPalette.TextMuted,
-        modifier = modifier.padding(start = 8.dp, top = 4.dp),
+        color = OpalPalette.TextSecondary,
+        modifier = modifier.semantics { heading() }.padding(start = 5.dp, top = 9.dp),
     )
 }
 
-/**
- * Floating Liquid Glass Bottom Navigation Bar for the OpalDesk Console.
- * Floats cleanly above the system navigation bar with custom minimalist Canvas vector icons and
- * smooth pill selection highlights.
- */
+/** Floating glass navigation, with adaptive widths and stable touch targets. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun OpalConsoleBottomBar(
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val isDark = OpalPalette.isDark
+    val c = LocalOpalColors.current
+    val duration = LocalDesktopChromeAppearance.current.duration(160)
+    val activeColor = remember(c.accentBlue, c.bgElevated) {
+        hostReadableAccent(c.accentBlue, c.bgElevated)
+    }
     val barShape = RoundedCornerShape(30.dp)
-    val barFill = if (isDark) {
-        Brush.verticalGradient(listOf(Color(0xEE1D2434), Color(0xE6131824)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0xF5FFFFFF), Color(0xEBF4F7FC)))
-    }
-    val barRim = if (isDark) {
-        Brush.verticalGradient(listOf(Color(0x40FFFFFF), Color(0x14FFFFFF)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0xE6FFFFFF), Color(0x280F172A)))
-    }
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 18.dp, vertical = 10.dp),
+    val barFill = if (c.isDark) Brush.verticalGradient(listOf(Color(0xEE1D2434), Color(0xE6131824)))
+        else Brush.verticalGradient(listOf(Color(0xF5FFFFFF), Color(0xEBF4F7FC)))
+    val barRim = if (c.isDark) Brush.verticalGradient(listOf(Color(0x40FFFFFF), Color(0x14FFFFFF)))
+        else Brush.verticalGradient(listOf(Color(0xE6FFFFFF), Color(0x280F172A)))
+    BoxWithConstraints(
+        modifier = modifier.fillMaxWidth()
+            .navigationBarsPadding().padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
+        val fontScale = LocalDensity.current.fontScale
+        val navWidth = minOf(maxWidth.value, 440f)
+        val inline = hostNavInline(navWidth, fontScale)
+        val overflow = hostNavOverflows(navWidth, fontScale)
+        val scroll = rememberScrollState()
         Row(
-            modifier = Modifier
-                .widthIn(max = 440.dp)
-                .fillMaxWidth()
-                .liquidGlassSurface(
-                    shape = barShape,
-                    fill = barFill,
-                    rim = barRim,
-                    elevation = if (isDark) 22.dp else 18.dp,
-                )
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+            modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth()
+                .liquidGlassSurface(shape = barShape, fill = barFill, rim = barRim,
+                    elevation = if (c.isDark) 22.dp else 18.dp)
+                .then(if (overflow) Modifier.horizontalScroll(scroll) else Modifier)
+                .selectableGroup().height(IntrinsicSize.Min).padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CONSOLE_NAV_ITEMS.forEach { item ->
                 val selected = item.index == selectedTab
-                val pillColor by animateColorAsState(
-                    targetValue = if (selected) {
-                        OpalPalette.AccentBlue.copy(alpha = if (isDark) 0.24f else 0.13f)
-                    } else {
-                        Color.Transparent
-                    },
-                    animationSpec = tween(durationMillis = 180),
-                    label = "navPillBg",
-                )
                 val contentColor by animateColorAsState(
-                    targetValue = if (selected) OpalPalette.AccentBlue else OpalPalette.TextMuted,
-                    animationSpec = tween(durationMillis = 180),
-                    label = "navTint",
+                    targetValue = if (selected) activeColor else OpalPalette.TextMuted,
+                    animationSpec = tween(durationMillis = duration), label = "tabInk",
                 )
-                val interactionSource = remember { MutableInteractionSource() }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(pillColor)
-                        .clickable(
-                            interactionSource = interactionSource,
-                            indication = null,
-                        ) { onSelectTab(item.index) }
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    ConsoleNavIcon(
-                        index = item.index,
-                        tint = contentColor,
-                        selected = selected,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    OpalText(
-                        text = stringResource(item.labelRes),
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = contentColor,
-                        maxLines = 1,
-                    )
+                val mark by animateColorAsState(
+                    targetValue = if (selected) activeColor.copy(alpha = if (c.isDark) .24f else .13f) else Color.Transparent,
+                    animationSpec = tween(durationMillis = duration), label = "tabMark",
+                )
+                val requester = remember { BringIntoViewRequester() }
+                var placed by remember { mutableStateOf(false) }
+                LaunchedEffect(overflow, selected, placed) {
+                    if (overflow && selected && placed) requester.bringIntoView()
+                }
+                val itemModifier = (if (overflow) Modifier.width((82f * fontScale.coerceAtLeast(1f)).dp)
+                    else Modifier.weight(1f)).fillMaxHeight()
+                    .bringIntoViewRequester(requester).onPlaced { placed = true }
+                    .clip(RoundedCornerShape(24.dp)).background(mark)
+                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelectTab(item.index) })
+                    .heightIn(min = 48.dp)
+                val label = stringResource(item.labelRes)
+                if (inline) {
+                    Row(itemModifier.padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) {
+                        HostNavMark(item.index, selected, Color.Transparent, contentColor)
+                        HostNavCaption(label, selected, contentColor)
+                    }
+                } else {
+                    Column(itemModifier.padding(vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center) {
+                        HostNavMark(item.index, selected, Color.Transparent, contentColor)
+                        HostNavCaption(label, selected, contentColor)
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun HostNavMark(index: Int, selected: Boolean, mark: Color, tint: Color) {
+    // Fixed optical box: selecting a tab never changes its label baseline or touch target.
+    Box(Modifier.size(width = 32.dp, height = 25.dp)
+        .background(mark, RoundedCornerShape(7.dp)), contentAlignment = Alignment.Center) {
+        ConsoleNavIcon(index, tint, selected, Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun HostNavCaption(label: String, selected: Boolean, tint: Color) {
+    OpalText(label, fontSize = 11.5.sp, lineHeight = 14.sp, color = tint,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        maxLines = 2, textAlign = TextAlign.Center)
 }
 
 @Composable
@@ -351,27 +326,14 @@ private fun ConsoleHeaderSearchButton(
     modifier: Modifier = Modifier,
 ) {
     val isDark = OpalPalette.isDark
-    val fill = if (isDark) {
-        Brush.verticalGradient(listOf(Color(0xD8242C3F), Color(0xCC161B28)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0xF0FFFFFF), Color(0xD8EDF3FC)))
-    }
-    val rim = if (isDark) {
-        Brush.verticalGradient(listOf(Color(0x48FFFFFF), Color(0x16FFFFFF)))
-    } else {
-        Brush.verticalGradient(listOf(Color(0xF5FFFFFF), Color(0x300F172A)))
-    }
     val tint = OpalPalette.TextPrimary
+    val searchLabel = stringResource(R.string.console_search_label)
     Box(
         modifier = modifier
-            .size(32.dp)
-            .liquidGlassSurface(
-                shape = CircleShape,
-                fill = fill,
-                rim = rim,
-                elevation = if (isDark) 8.dp else 6.dp,
-            )
-            .clickable(onClick = onClick),
+            .semantics { contentDescription = searchLabel }
+            .size(48.dp)
+            .hostSurface(CircleShape, HostSurface.GROUP)
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.size(15.dp)) {
@@ -415,7 +377,7 @@ private fun ConsoleNavIcon(
         val w = size.width
         val h = size.height
         val stroke = Stroke(
-            width = if (selected) w * 0.095f else w * 0.082f,
+            width = w * 0.085f,
             cap = StrokeCap.Round,
             join = StrokeJoin.Round,
         )
@@ -460,6 +422,15 @@ private fun ConsoleNavIcon(
                     }
                     drawCircle(tint, r, Offset(tx, y), style = stroke)
                 }
+            }
+            4 -> {
+                val cell = w * 0.32f
+                val r = CornerRadius(w * 0.08f)
+                listOf(Offset(w*.12f,h*.12f), Offset(w*.56f,h*.12f), Offset(w*.12f,h*.56f)).forEach { at ->
+                    drawRoundRect(tint, at, Size(cell, cell), r, style = stroke)
+                }
+                drawLine(tint, Offset(w*.56f,h*.72f), Offset(w*.88f,h*.72f), stroke.width)
+                drawLine(tint, Offset(w*.72f,h*.56f), Offset(w*.72f,h*.88f), stroke.width)
             }
             else -> {
                 // Diagnostic log / terminal document icon

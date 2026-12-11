@@ -1,5 +1,12 @@
 import Foundation
+import CryptoKit
 import os
+
+public enum FileUploadPreparation: Sendable {
+    case legacy
+    case resume(offset: Int64)
+    case completed(path: String)
+}
 
 public enum FileTransferStatus: Sendable, Equatable {
     case sending
@@ -89,7 +96,10 @@ public final class FileSender: Sendable {
     public func sendFile(
         at url: URL,
         remoteFileNameOverride: String? = nil,
-        sendFrame: @escaping @Sendable (OpalCastFrame) async -> Void,
+        bulkGate: BulkTransferGate? = nil,
+        deviceFingerprint: String = "",
+        prepare: (@Sendable (UInt32, Int64, String) async throws -> FileUploadPreparation)? = nil,
+        sendFrame: @escaping @Sendable (OpalCastFrame) async throws -> Void,
         onProgress: @escaping @Sendable (FileTransferProgress) -> Void
     ) throws -> UInt32 {
         let resourceValues = try url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
@@ -125,12 +135,27 @@ public final class FileSender: Sendable {
         let chunkSize = self.chunkSize
         let task = Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
+            var lease: UUID?
+            if let bulkGate {
+                do { lease = try await bulkGate.acquire(device: deviceFingerprint) }
+                catch { return }
+            }
+            defer {
+                if let bulkGate, let lease {
+                    Task { await bulkGate.release(device: deviceFingerprint, token: lease) }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if bulkGate != nil, let progress = self.state.withLock({ $0.activeTransfers[transferId] }) {
+                onProgress(progress)
+            }
             await self.streamFile(
                 transferId: transferId,
                 url: url,
                 fileName: wireFileName,
                 totalSize: totalSize,
                 chunkSize: chunkSize,
+                prepare: prepare,
                 sendFrame: sendFrame,
                 onProgress: onProgress
             )
@@ -230,24 +255,46 @@ public final class FileSender: Sendable {
         fileName: String,
         totalSize: Int64,
         chunkSize: Int,
-        sendFrame: @escaping @Sendable (OpalCastFrame) async -> Void,
+        prepare: (@Sendable (UInt32, Int64, String) async throws -> FileUploadPreparation)?,
+        sendFrame: @escaping @Sendable (OpalCastFrame) async throws -> Void,
         onProgress: @escaping @Sendable (FileTransferProgress) -> Void
     ) async {
-        let startFrame: OpalCastFrame
+        var offset: Int64 = 0
+        var needsStart = true
         do {
-            let startPayload = FileTransferChunkPayload(
-                transferId: transferId,
-                chunkFlags: .start,
-                fileName: fileName,
-                totalSize: totalSize
-            )
-            startFrame = try OpalCastFrame.fileTransferChunk(startPayload)
+            if let prepare {
+                let hash = try Self.hashFile(url, expectedSize: totalSize)
+                try Task.checkCancellation()
+                let result = try await prepare(transferId, totalSize, hash)
+                switch result {
+                case .legacy: break
+                case .resume(let confirmed):
+                    guard confirmed >= 0, confirmed <= totalSize else {
+                        throw RemoteFileBrowserError.invalidResponse("Invalid upload offset")
+                    }
+                    offset = confirmed
+                    needsStart = false
+                case .completed(let path):
+                    let snapshot = state.withLock { s -> FileTransferProgress? in
+                        s.activeTasks.removeValue(forKey: transferId)
+                        guard var progress = s.activeTransfers.removeValue(forKey: transferId) else { return nil }
+                        progress.sentBytes = totalSize
+                        progress.status = .completed(remotePath: path)
+                        return progress
+                    }
+                    if let snapshot { onProgress(snapshot) }
+                    return
+                }
+            }
+            try Task.checkCancellation()
+            if needsStart {
+                try await sendFrame(OpalCastFrame.fileTransferChunk(FileTransferChunkPayload(
+                    transferId: transferId, chunkFlags: .start, fileName: fileName, totalSize: totalSize)))
+            }
         } catch {
-            OpalDeskLog.file.error("Failed to encode START chunk for transfer \(transferId): \(error.localizedDescription, privacy: .public)")
             await markFailed(transferId: transferId, reason: error.localizedDescription, sendFrame: sendFrame, onProgress: onProgress)
             return
         }
-        await sendFrame(startFrame)
 
         let handle: FileHandle
         do {
@@ -265,18 +312,22 @@ public final class FileSender: Sendable {
             }
         }
 
-        var sentBytes: Int64 = 0
+        var sentBytes = offset
         do {
+            try handle.seek(toOffset: UInt64(offset))
             while !Task.isCancelled {
                 guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else {
                     break
+                }
+                guard sentBytes + Int64(chunk.count) <= totalSize else {
+                    throw RemoteFileBrowserError.localFileError("Source file changed during upload")
                 }
                 let dataFrame = try OpalCastFrame.fileTransferChunk(FileTransferChunkPayload(
                     transferId: transferId,
                     chunkFlags: .data,
                     data: chunk
                 ))
-                await sendFrame(dataFrame)
+                try await sendFrame(dataFrame)
                 sentBytes += Int64(chunk.count)
                 let currentSentBytes = sentBytes
 
@@ -304,10 +355,11 @@ public final class FileSender: Sendable {
         }
 
         do {
+            guard sentBytes == totalSize else { throw RemoteFileBrowserError.localFileError("Source file size changed") }
             let endFrame = try OpalCastFrame.fileTransferChunk(
                 FileTransferChunkPayload(transferId: transferId, chunkFlags: .end)
             )
-            await sendFrame(endFrame)
+            try await sendFrame(endFrame)
         } catch {
             OpalDeskLog.file.error("Failed to encode END chunk for transfer \(transferId): \(error.localizedDescription, privacy: .public)")
             await markFailed(transferId: transferId, reason: error.localizedDescription, sendFrame: sendFrame, onProgress: onProgress)
@@ -327,17 +379,32 @@ public final class FileSender: Sendable {
         }
     }
 
+    private static func hashFile(_ url: URL, expectedSize: Int64) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hash = SHA256()
+        var count: Int64 = 0
+        while let data = try handle.read(upToCount: 256 * 1024), !data.isEmpty {
+            try Task.checkCancellation()
+            count += Int64(data.count)
+            guard count <= expectedSize else { throw RemoteFileBrowserError.localFileError("Source file changed") }
+            hash.update(data: data)
+        }
+        guard count == expectedSize else { throw RemoteFileBrowserError.localFileError("Source file changed") }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
     private func markFailed(
         transferId: UInt32,
         reason: String,
-        sendFrame: @escaping @Sendable (OpalCastFrame) async -> Void,
+        sendFrame: @escaping @Sendable (OpalCastFrame) async throws -> Void,
         onProgress: @escaping @Sendable (FileTransferProgress) -> Void
     ) async {
         do {
             let abortFrame = try OpalCastFrame.fileTransferChunk(
                 FileTransferChunkPayload(transferId: transferId, chunkFlags: .abort)
             )
-            await sendFrame(abortFrame)
+            try await sendFrame(abortFrame)
         } catch {
             OpalDeskLog.file.error("Failed to encode ABORT chunk for transfer \(transferId): \(error.localizedDescription, privacy: .public)")
         }

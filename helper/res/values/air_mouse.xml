@@ -1,0 +1,16 @@
+<resources>
+    <string name="air_mouse_title">Air mouse</string>
+    <string name="air_mouse_back_trackpad">Trackpad</string>
+    <string name="air_mouse_start">Start</string>
+    <string name="air_mouse_pause">Pause</string>
+    <string name="air_mouse_recenter">Recenter</string>
+    <string name="air_mouse_active">Motion control active</string>
+    <string name="air_mouse_paused">Motion control paused</string>
+    <string name="air_mouse_unavailable">Motion sensor unavailable</string>
+    <string name="air_mouse_disconnected">Desktop disconnected</string>
+    <string name="air_mouse_left">Left</string>
+    <string name="air_mouse_right">Right</string>
+    <string name="air_mouse_wheel">Wheel</string>
+    <string name="air_mouse_speed">Sensitivity</string>
+    <string name="air_mouse_hint">Rotate your phone to aim. Hold left to drag.</string>
+</resources>

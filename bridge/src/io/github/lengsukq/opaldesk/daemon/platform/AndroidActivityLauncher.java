@@ -120,7 +120,7 @@ final class AndroidActivityLauncher {
         }
         String[] cmd = TaskLaunchPolicy.buildAmStartArgs(
                 cn.flattenToShortString(), displayId, BridgeProtocol.WINDOWING_MODE_FULLSCREEN,
-                flags, extraMap, safeUserId);
+                flags, extraMap, safeUserId, intent.getAction(), intent.getDataString());
         ShellCommand.Result res = ShellCommand.runWithTimeout(cmd, ShellCommand.DEFAULT_TIMEOUT_MS);
         if (!TaskLaunchPolicy.isAmStartResultSuccessful(res.exitCode, res.timedOut, res.output)) {
             System.err.println("OPALDESK_AM_START_FALLBACK_ERR user=" + safeUserId
@@ -134,6 +134,10 @@ final class AndroidActivityLauncher {
     }
 
     boolean launchExternalDesktopHost(int displayId, boolean includeExternalExtras, boolean isWireless) {
+        return launchExternalDesktopHost(displayId, includeExternalExtras, isWireless, 0, 0);
+    }
+
+    private boolean launchExternalDesktopHost(int displayId, boolean includeExternalExtras, boolean isWireless, long reservation, long launchToken) {
         if (displayId <= Display.DEFAULT_DISPLAY || services.displayManager == null) return false;
         Display disp = null;
         try { disp = services.displayManager.getDisplay(displayId); } catch (RuntimeException ignored) {}
@@ -161,6 +165,9 @@ final class AndroidActivityLauncher {
             intent.putExtra("preferPresentation", false);
             intent.putExtra("isWirelessDisplay", isWireless);
             intent.putExtra("shellLaunched", true);
+            // String extras survive the existing am-start fallback.
+            intent.putExtra("physicalReservation", Long.toString(reservation));
+            intent.putExtra("physicalLaunchToken", Long.toString(launchToken));
         }
         Bundle opts = TaskApiAdapter.makeFullscreenLaunchOptions(displayId).toBundle();
         boolean ok = startActivityAsShellWithAmFallback(
@@ -178,7 +185,7 @@ final class AndroidActivityLauncher {
         return ok;
     }
 
-    boolean launchExternalDesktopOnDisplay(int displayId, boolean isWireless) {
+    boolean launchExternalDesktopOnDisplay(int displayId, boolean isWireless, long reservation, long launchToken) {
         if (displayId <= Display.DEFAULT_DISPLAY || services.displayManager == null) return false;
         Display disp = null;
         try { disp = services.displayManager.getDisplay(displayId); } catch (RuntimeException ignored) {}
@@ -190,7 +197,7 @@ final class AndroidActivityLauncher {
         String modeDesc = (mode != null)
                 ? (mode.getPhysicalWidth() + "x" + mode.getPhysicalHeight() + "@" + Math.round(mode.getRefreshRate()) + "Hz")
                 : "unknown";
-        boolean ok = launchExternalDesktopHost(displayId, true, isWireless);
+        boolean ok = launchExternalDesktopHost(displayId, true, isWireless, reservation, launchToken);
         System.out.println("OPALDESK_EXT_DESKTOP_LAUNCH displayId=" + displayId
                 + " name=" + disp.getName()
                 + " flags=0x" + Integer.toHexString(disp.getFlags())

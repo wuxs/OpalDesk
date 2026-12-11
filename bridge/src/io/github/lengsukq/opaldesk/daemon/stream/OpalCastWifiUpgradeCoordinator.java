@@ -81,7 +81,7 @@ final class OpalCastWifiUpgradeCoordinator {
             boolean wasEnabled = server.isWifiEnabled();
             int oldPort = server.getWifiPort() > 0 ? server.getWifiPort() : RemoteStreamServer.DEFAULT_WIFI_PORT;
             int oldScope = server.getWifiBindScope();
-            if (!wasEnabled || oldScope != BridgeProtocol.TLS_BIND_SCOPE_ALL) {
+            if (!wasEnabled || oldScope == BridgeProtocol.TLS_BIND_SCOPE_USB_TETHER_ONLY) {
                 if (!bleTemporaryUpgradeActive) {
                     prevWifiEnabled = wasEnabled;
                     prevWifiPort = oldPort;

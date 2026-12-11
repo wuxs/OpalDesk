@@ -92,6 +92,36 @@ public final class OpalCastSession: @unchecked Sendable {
         state.withLock { $0.inFlightBytes }
     }
 
+    /// A lease identifies one physical connection, not the current endpoint.
+    /// It is invalidated even when reconnecting to the same trusted device.
+    public var connectedGeneration: UInt64? {
+        state.withLock { s in
+            s.sessionState == .connected && s.connection != nil ? s.connectionGeneration : nil
+        }
+    }
+
+    @discardableResult
+    public func sendDeviceFrame(_ frame: OpalCastFrame, generation: UInt64) -> Bool {
+        guard let encoded = try? frame.encode() else { return false }
+        let connection: NWConnection? = state.withLock { s in
+            guard s.connectionGeneration == generation, s.sessionState == .connected,
+                  let conn = s.connection,
+                  s.inFlightBytes + encoded.count <= Self.maxHardInFlightBytes else { return nil }
+            s.inFlightBytes += encoded.count
+            return conn
+        }
+        guard let connection else { return false }
+        dispatchSend(encoded, over: connection)
+        return true
+    }
+
+    public func sendPacedDeviceFrame(_ frame: OpalCastFrame, generation: UInt64) async -> Bool {
+        guard connectedGeneration == generation else { return false }
+        await waitForSendCapacity(limit: Self.pacedInFlightLimitBytes)
+        guard !Task.isCancelled else { return false }
+        return sendDeviceFrame(frame, generation: generation)
+    }
+
     public func connect(
         to endpoint: OpalCastEndpoint,
         onEvent: @escaping @Sendable (OpalCastSessionEvent) -> Void

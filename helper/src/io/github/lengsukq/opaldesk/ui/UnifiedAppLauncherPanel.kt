@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -52,9 +53,9 @@ import java.text.Collator
 import java.util.Locale
 import kotlin.math.abs
 
-private val APP_TILE_SHAPE = RoundedCornerShape(16.dp)
+private val APP_TILE_SHAPE = OpalShapes.card
 private val APP_ICON_SHAPE = RoundedCornerShape(14.dp)
-private val LAUNCHER_PANEL_SHAPE = RoundedCornerShape(24.dp)
+private val LAUNCHER_PANEL_SHAPE = OpalShapes.panel
 
 /**
  * Unified app entry shared identically by both Local/External DeX App Drawer
@@ -69,8 +70,9 @@ data class UnifiedAppItem(
     val isPinnedDock: Boolean = false,
     val userId: Int = 0,
     val profileType: String = AppProfileKey.PROFILE_PRIMARY,
+    val instanceKey: String = "",
 ) {
-    val appKey: String get() = AppProfileKey.format(pkg, userId)
+    val appKey: String get() = AppProfileKey.format(pkg, userId, instanceKey)
     val isSecondaryProfile: Boolean get() = userId > 0
 }
 
@@ -312,21 +314,26 @@ fun UnifiedAppLauncherPanel(
                 }
             }
             else -> {
+                val gridState = rememberLazyGridState()
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(minSize = 84.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false),
+                        .weight(1f, fill = false)
+                        .desktopMouseWheel(gridState),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     items(sortedItems, key = { it.appKey }, contentType = { "app_tile" }) { app ->
                         var icon by remember(app.appKey) {
-                            mutableStateOf(AppCatalogRepository.getCachedIcon(app.pkg, app.userId))
+                            mutableStateOf(AppCatalogRepository.getCachedIconByKey(app.appKey))
                         }
                         LaunchedEffect(app.appKey) {
                             if (icon == null) {
-                                icon = AppCatalogRepository.loadAppIconAsync(ctx, app.pkg, app.userId, app.profileType)
+                                icon = AppCatalogRepository.loadAppIconByKeyAsync(
+                                    ctx, app.appKey, app.pkg, app.userId, app.profileType,
+                                )
                             }
                         }
                         val highlighted = app.isPinnedDesktop || app.isPinnedDock
@@ -361,8 +368,9 @@ fun UnifiedAppLauncherPanel(
                             Box(contentAlignment = Alignment.Center) {
                                 val resolvedIcon = icon
                                 if (resolvedIcon != null) {
-                                    Image(
+                                    io.github.lengsukq.opaldesk.ui.DesktopStyledAppIcon(
                                         bitmap = resolvedIcon,
+                                        preserveProfileBadge = app.userId > 0,
                                         contentDescription = app.label,
                                         filterQuality = FilterQuality.Medium,
                                         modifier = Modifier

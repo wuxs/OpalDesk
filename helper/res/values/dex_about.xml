@@ -1,0 +1,20 @@
+<resources>
+    <string name="dex_about_tagline">Your Android desktop</string>
+    <string name="dex_about_software">Software</string>
+    <string name="dex_about_version">Version</string>
+    <string name="dex_about_build">Build number</string>
+    <string name="dex_about_repo">GitHub repository</string>
+    <string name="dex_about_open">Open GitHub</string>
+    <string name="dex_about_copy">Copy link</string>
+    <string name="dex_about_copied">Link copied</string>
+    <string name="dex_about_copy_failed">Could not copy the link</string>
+    <string name="dex_about_device">This device</string>
+    <string name="dex_about_device_hint">The Android host running OpalDesk.</string>
+    <string name="dex_about_brand">Brand / manufacturer</string>
+    <string name="dex_about_model">Model</string>
+    <string name="dex_about_android">Android version</string>
+    <string name="dex_about_android_with_api">%1$s (API %2$d)</string>
+    <string name="dex_about_api">API %1$d</string>
+    <string name="dex_about_display">Desktop resolution</string>
+    <string name="dex_about_pixels">%1$d × %2$d px</string>
+</resources>

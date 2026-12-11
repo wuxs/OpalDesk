@@ -1,72 +1,87 @@
-# OpalDesk Android 窗口引擎重构方案
+# Android 窗口引擎实现说明
 
-设计草案 · 2026-11-22
+本文档描述仓库当前实现，而不是早期重构草案。对应源码版本为 **1.0.31**（2026-12-03）；已发布二进制版本以 GitHub Releases 为准。
 
-## 目标
+## 1. 目标与边界
 
-把 LocalDeX 的工作台窗口做成由 OpalDesk 统一合成的画面。应用卡片拖向中间时替换主工作区，拖向左右时并排显示两个应用。应用画面、标题栏和触摸区域使用同一份几何数据。用户可以在切换途中反向拖动，应用内容和输入焦点能从当前状态继续。
+OpalDesk 在普通 Android 应用进程之外运行 shell 守护进程。守护进程为每个受管窗口创建标准全屏模式的任务显示环境；Android 负责应用任务生命周期和应用内容绘制，OpalDesk 主机客户端负责窗口布局、装饰、输入命中和桌面交互。
 
-第一阶段使用现有的免 Root Shell 激活方式，在小米 HyperOS 平板上验证两个应用。任务栏、小部件、应用抽屉继续由现有桌面界面承载。macOS 串流和 Type-C 输出在原型阶段继续使用各自的现有输出链路。
+架构不依赖 OEM Freeform 模式或悬浮标题栏来拼出本机多窗口。它仍然使用 Android 平台能力和部分反射适配，因此跨显示器任务启动、显示器资源、输入注入和外接屏行为无法在所有 ROM 上保证一致。
 
-## 现有实现与问题
+## 2. 模块边界
 
-| 环节 | 当前实现 | 对切换的影响 |
+| 模块 | 责任 | 主要入口 |
 | --- | --- | --- |
-| 工作台卡片落位 | `DesktopShellCoordinator` 先放置拖入的应用，等待窗口状态，再调整配对窗口、最小化旧窗口和切换焦点 | 一个操作可能出现多个中间画面 |
-| 标题栏与触摸区域 | 交互期间可以先用预期窗口位置绘制，随后由守护进程快照对齐 | 系统画面尚未移动时，边框可能先到新位置 |
-| HyperOS 多窗适配 | `TaskApiAdapter` 结合窗口事务、`resizeTask` 和重查。已有代码针对任务实际图层未跟上边界的情况再次调整 | 切换耗时取决于系统任务和图层各自的更新时间 |
+| bridge/ | Java shell 守护进程、虚拟显示屏、窗口会话、任务状态、输入、远程流 | OpalDeskDaemon, CompositorEngine, VirtualDisplayPool |
+| helper/ | Android 主机 APK、控制台、Compose 工作区、窗口 Surface、激活和外屏 UI | BridgeService, BridgeClient, OpalCompositorWorkspace, WindowSurfaceHost |
+| receiver/ | 独立 Android OpalCast 接收应用 | CastHomeActivity, OpalCastClient |
+| macos/OpalDeskMac/ | 原生 Swift 6 接收端与 USB ADB 桥接 | OpalDeskMac, OpalDeskCore |
+| windows/ | Tauri v2 桌面接收端与 WebView2 前端 | src-tauri/, 同步后的 site/cast/ |
+| site/ | 产品展示、Web 接收端、局域网激活页面 | index.html, overview.html, cast/ |
 
-现状入口见 [工作台排窗与状态同步](../helper/src/io/github/lengsukq/opaldesk/desktop/state/DesktopShellCoordinator.kt)、[系统窗口适配](../bridge/src/io/github/lengsukq/opaldesk/daemon/platform/TaskApiAdapter.java)。
+## 3. 主机工作流
 
-## 架构选择
+1. helper 通过 Wireless Debugging 中的内置 ADB、Shizuku/Sui、电脑 ADB 或可选 Root 引导 daemon。
+2. daemon 校验主机 APK 的签名证书，并通过 shell 身份运行。若 Root 启动，则在注册 Binder/控制 Socket 前尝试 fail-closed 降权至 UID 2000；失败时不以 UID 0 继续服务。
+3. BridgeService 与 BridgeClient 建立控制通道，传送场景状态、窗口操作、显示策略和输入请求。
+4. CompositorEngine 管理窗口会话、Z 顺序、任务对账、位置和显示配置；Android 平台操作由 platform/ 适配层隔离。
+5. VirtualDisplayPool 依据设备实际创建结果与配置上限租用显示屏。需要时捕获后台 TaskSnapshot、释放槽位，并在窗口再次活动时尝试恢复。
+6. 主机客户端将活动显示画面显示在 TextureView/SurfaceTexture 上，与 Compose 窗口边框、阴影和控制元素一起绘制。
 
-Linux 内核提供设备驱动、进程隔离和缓冲区基础能力。Android 的 WindowManager 决定 Activity 的显示位置、任务生命周期和输入焦点，SurfaceFlinger 负责图层合成。NDK 的 `ASurfaceControl` 可以操作本进程创建或已经取得句柄的图层。跨应用 Activity 嵌入也需要目标应用选择允许。跨品牌的一致动画应建立在 OpalDesk 可控的输出画面上，应用启动和输入仍受 Android 的显示策略约束。 [SurfaceFlinger 与 WindowManager](https://source.android.com/docs/core/graphics/surfaceflinger-windowmanager) · [NDK 图层 API](https://developer.android.com/ndk/reference/group/native-activity) · [跨应用 Activity 嵌入](https://developer.android.com/develop/ui/views/layout/activity-embedding#cross-app)
+工作区中的拖动主要改变客户端窗口位置，不会在每个拖动帧都调用 VirtualDisplay.resize()。用户提交新窗口尺寸后再更新对应缓冲区/显示尺寸。系统刷新率、客户端帧预算和渲染负载决定最终表现，代码路径本身不等于设备能够持续达到某个固定帧率。
 
-| 路线 | 用途与取舍 |
-| --- | --- |
-| 共享虚拟屏上的系统多窗 | 复用当前实现，设备兼容时可批量提交窗口事务。系统仍负责实际应用图层的排布和部分动画 |
-| 独立虚拟屏与本地合成 | 作为 LocalDeX 原型。每个可见应用占用一个虚拟屏，由 OpalDesk 负责图层排列。需要验证多显示屏输入、输入法和内存成本 |
-| 系统级 WM Shell 集成 | 适用于可定制系统镜像或 OEM 合作的设备。系统可以提供任务和动画句柄，交付与维护按 ROM 进行 |
+## 4. 显示屏与任务生命周期
 
-## 独立虚拟屏方案
+VirtualDisplayFactory 根据 Android API 版本选择可用创建方式；AndroidDisplayDriver 管理显示屏与任务操作；TaskApiAdapter 和 TaskLaunchPolicy 负责平台任务启动与状态检查。各 Android 版本和 ROM 的 API 能力并不完全相同。
 
-```mermaid
-flowchart LR
-    A[Android 应用任务] --> B[独立虚拟显示屏]
-    B --> C[OpalDesk 合成场景]
-    C --> D[LocalDeX 本机画面]
-```
+VirtualDisplayPool 将活动窗口的显示屏作为租约管理。设备或 ROM 拒绝新建显示屏时，池使用实际失败状态调整可用槽位；非活动窗口可显示快照并释放显示屏资源。快照恢复会重新启动或恢复任务，再连接显示 Surface；耗时取决于任务、设备负载和系统调度。
 
-| 组件 | 职责与复用点 |
-| --- | --- |
-| 守护进程 | 按窗口会话维护 `displayId`、任务 ID、实际分辨率和生命周期。复用 [虚拟显示屏创建](../bridge/src/io/github/lengsukq/opaldesk/daemon/platform/VirtualDisplayFactory.java) 和 [macOS 单应用会话](../bridge/src/io/github/lengsukq/opaldesk/daemon/stream/RemoteDisplaySession.java) 的启动与回收逻辑。LocalDeX 的应用画面使用本地 Surface 通路 |
-| 合成场景 | 以工作区像素坐标保存应用内容矩形、标题栏、裁剪、层级和分隔条。原型可用 `SurfaceTexture` 输入加 GPU 合成，避免将帧读回 CPU 或经视频编码再解码。以真机数据评估合成开销和实际缓冲区数量 |
-| 布局与动画 | 整区、左半屏、右半屏共享一个布局状态。一次动作产生一个新布局版本，合成按同一渲染时钟更新两个应用画面和边框。新的拖动从当前画面几何接管，旧版本的异步回调只能清理自己的资源 |
-| 输入与焦点 | 在当前已呈现的布局上做命中测试和逆坐标变换。按下时绑定手势到目标 `displayId`，持续转发到抬起或取消。标题栏、分隔条和小部件由桌面本地消费。键盘转发前确认焦点所在显示屏，并复用 [现有输入注入](../bridge/src/io/github/lengsukq/opaldesk/daemon/input/InputInjector.java) |
+显示器拔插、Activity 生命周期、旋转、窗口分辨率提交和进程恢复都可能令状态发生变化。CompositorTaskReconciler 及显示器策略代码负责将系统观察到的任务/屏幕状态重新映射到应用场景。外屏的有线稳定兼容模式为可选设置，默认关闭。
 
-### 一次拖放如何结束
+## 5. 窗口合成与输入
 
-1. 拖动时仅更新合成画面的变换和落点预览，应用维持当前逻辑尺寸。取消拖动时恢复上一个已确认布局。
-2. 松手时计算整区或双窗布局。已有应用直接使用当前画面，新启动应用先等待可呈现的首帧。启动失败或首帧超时就保持上一个可用布局。
-3. 合成器在同一帧推进窗口位置、裁剪和标题栏，窗口尺寸确有变化时，动画落位后对各虚拟屏合并提交一次最终尺寸。新尺寸的画面到达前保留上一张有效帧，输入仍以实际显示的尺寸映射。
-4. 在应用进入后台或最小化时暂停不可见画面的合成。关闭会话、Surface 丢失、屏幕旋转和 LocalDeX 退出时，取消相关手势和待提交操作。迁移或结束目标任务后释放虚拟屏，避免遗留显示屏和焦点。 [VirtualDisplay 的尺寸更新与释放行为](https://developer.android.com/reference/android/hardware/display/VirtualDisplay)
+- WindowSession 保存纯状态字段，CompositorSceneSerializer 生成客户端场景快照。
+- OpalCompositorWorkspace 将应用 Surface、窗口 chrome、Dock、菜单栏、任务视图和桌面覆盖层放在同一个 Compose 工作区。
+- WindowSurfaceHost 维护 TextureView/SurfaceTexture 生命周期，并在快照和活动画面之间切换。
+- WindowSurfaceInputMapper 把工作区坐标转换为目标 VirtualDisplay 坐标。
+- daemon 的 PerDisplayInputRouter 首选按 displayId 注入系统输入。设备允许且初始化成功时，回退路径可使用 Linux /dev/uhid 虚拟输入设备。
+- ImeDisplayPolicyResolver、DexImeManager 与 helper 端 IME 通道协调软键盘和外接键盘焦点；具体行为取决于系统 IME 和 Android 实现。
+- 手写笔、悬停、滚轮、取消事件和触控接触区域会经过策略或事件清理代码。跨屏输入受 ROM 和访问权限限制，UHID 并非所有设备都可用。
 
-## 兼容性与降级
+## 6. Binder 安全边界
 
-| 能力 | 首轮验证与降级 |
-| --- | --- |
-| 启动或迁移原生应用 | 运行时检查副屏能力与目标 App 的启动结果。失败时保留当前工作台，受影响应用可走现有系统窗口路径。 [ActivityOptions 的副屏启动规则](https://developer.android.com/reference/android/app/ActivityOptions#setLaunchDisplayId(int)) |
-| 键盘与输入法 | 分别验证外接键盘、中文输入法候选词、两个应用往返切换。对不能稳定切换的机型保留现有窗口引擎。 [Android 多屏输入法](https://source.android.com/docs/core/display/multi_display/ime-support) |
-| 固定方向与受保护窗口 | 验证竖屏 App 的裁剪、留白和触摸变换。对系统限制显示的内容提供明确提示，保留系统原有的保护策略。 [Android 窗口内容保护](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#FLAG_SECURE) |
-| 资源开销 | 原型最多同时保留两个可见应用的虚拟屏，记录闲置、单窗和双窗的内存与 GPU 开销。若退出后无法稳定回收资源，保持实验入口默认关闭 |
+- BridgeBinderService 检查调用进程 UID，并要求主机签名证书 SHA-256 与 daemon 构建时预期值匹配。
+- daemon 控制通道使用单实例控制 Socket，避免重复实例各自创建显示屏。
+- 主机进程验证 daemon 响应，并将用户操作限制在协议声明的事务范围。
+- Root 增强仅在明确请求时设置兼容项；常规服务仍以 shell 身份工作。系统设置写入失败不应被解释成激活成功。
+- App 内更新对下载产物做摘要与包名检查；签名身份用于安装更新时的 Android 包校验。
 
-## 实施与验收
+## 7. 跨设备输出
 
-| 阶段 | 交付及通过标准 |
-| --- | --- |
-| 双应用原型 | 在当前小米平板上先用两个可重复测试的应用验证整区、左分屏、右分屏及双窗换位。连续做 50 次切换，允许中途反向拖动。每次落位时画面、标题栏和点击热区对齐，应用无黑帧、残影、意外重启或错焦点 |
-| 输入与生命周期 | 加测支持文本编辑和多指触控的应用。验证中文输入、物理键盘、滚轮、旋转、息屏唤醒、应用退出及连续重入。手势取消后无残留指针，退出后虚拟屏数量回到本轮测试前的基线 |
-| 设备验证 | 覆盖当前 HyperOS 平板、接近 AOSP 的设备与另一主流定制系统。记录 Android API、ROM 版本、实际支持的能力与降级结果，再决定默认启用范围 |
-| 逐步迁移 | 双窗验收后再迁移启动、最小化、恢复、自由缩放及更多分屏布局。接入其他屏幕出口前，单独验证原有 macOS 串流和 Type-C 输出 |
+daemon 中的远程会话层负责授权、编码、输入和媒体/剪贴板消息。局域网会话使用 TLS 与配对信任流程；Web 页面通过 WebSocket 接入。USB 桌面连接可经 ADB forwarding 建立本地回环通道。
 
-同机型、同分辨率、同刷新率采集旧引擎和原型数据。记录切换首帧延迟、落位到新尺寸首帧耗时、平均与 P95 帧间隔、内存和退出后的显示屏数量。优先用 Perfetto 查看支持的 FrameTimeline 轨道，SurfaceView 或自有合成层缺少轨道时用合成时间戳和屏幕录制核对。性能结论以真机对照数据为准。 [Perfetto FrameTimeline](https://perfetto.dev/docs/data-sources/frametimeline)
+接收客户端包括 Android receiver/、原生 macOS、Windows WebView2 客户端和 site/cast/ 浏览器应用。各端复用消息协议，但功能能力并非完全相同：硬件解码、剪贴板、文件传输、通知、音频、摄像头和麦克风支持需要结合接收端实现与操作系统权限判断。WebCodecs 对某一浏览器/设备可用的编码格式也可能不同。
+
+## 8. 兼容状态与维护
+
+v1.0.31 加强了任务启动失败处理、显示器热插拔和状态恢复、键鼠焦点/坐标/滚轮处理、音频恢复记录，并增加默认关闭的手写笔/手指与有线显示兼容模式。
+
+当前已知事项：
+
+- OEM 设备验证仍在进行；部分 ROM 可能拒绝副屏 Activity 启动、输入注入或特定显示器控制调用。
+- 有线显示稳定兼容模式需要重新连接显示器后生效。
+- Windows 客户端全屏冻结仍在排查。
+- 受保护的应用画面可能由 Android 系统阻止捕获或显示。
+
+纯状态策略和几何逻辑尽量留在可 JVM 测试的类中。主要测试位于 bridge/test/、helper/test/、receiver/test/、site/cast/test/ 和 macOS/Windows 各自测试目录。设备兼容性结论应同时记录机型、Android/API、ROM、显示器/连接方式及启用的兼容模式，不能从浏览器模拟器或某一台设备外推。
+
+## 9. 相关实现
+
+- daemon 入口与配置：bridge/src/io/github/lengsukq/opaldesk/daemon/OpalDeskDaemon.java
+- 显示与窗口几何：bridge/src/io/github/lengsukq/opaldesk/daemon/DisplayGeometryUtil.java
+- compositor / 池：bridge/src/io/github/lengsukq/opaldesk/daemon/compositor/
+- 输入：bridge/src/io/github/lengsukq/opaldesk/daemon/input/
+- 平台适配：bridge/src/io/github/lengsukq/opaldesk/daemon/platform/
+- Binder 与签名验证：bridge/src/io/github/lengsukq/opaldesk/daemon/ipc/
+- Android 工作区：helper/src/io/github/lengsukq/opaldesk/compositor/
+- 远程协议实现：bridge/src/io/github/lengsukq/opaldesk/daemon/stream/、site/cast/js/

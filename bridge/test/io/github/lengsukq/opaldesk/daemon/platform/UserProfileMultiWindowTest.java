@@ -123,8 +123,7 @@ public class UserProfileMultiWindowTest {
     @Test
     public void compositorIsolatesPrimaryAndClonedWindowsForSamePackage() throws Exception {
         DaemonConfig cfg = new DaemonConfig(
-                new File(tmp.getRoot(), "v2.conf"),
-                new File(tmp.getRoot(), "profiles.conf"));
+                new File(tmp.getRoot(), "v2.conf"));
 
         List<String> launchedCalls = new ArrayList<>();
         List<String> forceStoppedCalls = new ArrayList<>();
@@ -176,9 +175,9 @@ public class UserProfileMultiWindowTest {
         CompositorEngine engine = new CompositorEngine(cfg, pool, bridge, null);
 
         int wPrimary = engine.openOrFocusWindow("com.tencent.mm", "com.tencent.mm.ui.LauncherUI", 0,
-                BridgeProtocol.PROFILE_AUTO, 0, 0, 0, 0);
+                0, 0, 0, 0);
         int wClone = engine.openOrFocusWindow("com.tencent.mm", "com.tencent.mm.ui.LauncherUI", 999,
-                BridgeProtocol.PROFILE_AUTO, 0, 0, 0, 0);
+                0, 0, 0, 0);
 
         assertTrue(wPrimary > 0);
         assertTrue(wClone > 0);
@@ -187,7 +186,7 @@ public class UserProfileMultiWindowTest {
 
         // Re-opening user 999 focuses existing clone window instead of creating a 3rd window.
         int wCloneAgain = engine.openOrFocusWindow("com.tencent.mm", "com.tencent.mm.ui.LauncherUI", 999,
-                BridgeProtocol.PROFILE_AUTO, 0, 0, 0, 0);
+                0, 0, 0, 0);
         assertEquals(wClone, wCloneAgain);
 
         WindowSession s0 = engine.getWindowSnapshot(wPrimary);

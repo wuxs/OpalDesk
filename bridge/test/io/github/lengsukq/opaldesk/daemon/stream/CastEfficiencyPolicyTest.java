@@ -8,7 +8,6 @@ import static org.junit.Assert.assertTrue;
 
 import io.github.lengsukq.opaldesk.daemon.DaemonConfig;
 import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil;
-import io.github.lengsukq.opaldesk.daemon.compositor.WindowProfile;
 import io.github.lengsukq.opaldesk.daemon.sink.DisplaySink;
 
 import org.junit.Test;
@@ -308,11 +307,11 @@ public class CastEfficiencyPolicyTest {
         // 1280x800 desktop window on a 1920x1080 canvas hosted by a 560dpi flagship phone.
         DisplayGeometryUtil.IntRect win = new DisplayGeometryUtil.IntRect(100, 100, 1380, 900);
         int[] compat = DisplayGeometryUtil.resolveWindowBufferSpec(
-                win, 240, false, WindowProfile.DESKTOP, 100, 560, 0, DisplayGeometryUtil.WINDOW_SUPERSAMPLE_COMPAT);
+                win, 240, false, 100, 560, 0, DisplayGeometryUtil.WINDOW_SUPERSAMPLE_COMPAT);
         int[] balanced = DisplayGeometryUtil.resolveWindowBufferSpec(
-                win, 240, false, WindowProfile.DESKTOP, 100, 560, 0, DisplayGeometryUtil.WINDOW_SUPERSAMPLE_BALANCED);
+                win, 240, false, 100, 560, 0, DisplayGeometryUtil.WINDOW_SUPERSAMPLE_BALANCED);
         int[] native1x = DisplayGeometryUtil.resolveWindowBufferSpec(
-                win, 240, false, WindowProfile.DESKTOP, 100, 560, 0, DisplayGeometryUtil.WINDOW_SUPERSAMPLE_NATIVE_1X);
+                win, 240, false, 100, 560, 0, DisplayGeometryUtil.WINDOW_SUPERSAMPLE_NATIVE_1X);
 
         long compatPixels = (long) compat[0] * compat[1];
         long balancedPixels = (long) balanced[0] * balanced[1];
@@ -328,9 +327,9 @@ public class CastEfficiencyPolicyTest {
         File conf = new File(dir, "v2.conf");
         File prof = new File(dir, "prof.conf");
         try {
-            DaemonConfig cfg1 = new DaemonConfig(conf, prof);
+            DaemonConfig cfg1 = new DaemonConfig(conf);
             cfg1.updateDisplayPrefs(120, 100, DisplayGeometryUtil.WINDOW_SUPERSAMPLE_NATIVE_1X);
-            DaemonConfig cfg2 = new DaemonConfig(conf, prof);
+            DaemonConfig cfg2 = new DaemonConfig(conf);
             cfg2.loadAll();
             assertEquals(120, cfg2.getTargetFps());
             assertEquals(DisplayGeometryUtil.WINDOW_SUPERSAMPLE_NATIVE_1X, cfg2.getWindowSupersampleMode());

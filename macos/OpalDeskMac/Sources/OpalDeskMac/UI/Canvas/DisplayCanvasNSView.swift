@@ -120,6 +120,12 @@ public final class DisplayCanvasNSView: NSView {
         config.isCanvasInteractive && !hasAttachedSheet
     }
 
+    // AppKit otherwise uses the first click on an inactive window only to activate it.
+    // Respect modal sheets and disabled canvases; do not pass through to the remote app.
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        config.isCanvasInteractive && !hasAttachedSheet
+    }
+
     private var hasAttachedSheet: Bool {
         guard let window else { return false }
         return window.attachedSheet != nil || !window.sheets.isEmpty

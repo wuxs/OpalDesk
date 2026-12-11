@@ -1,7 +1,7 @@
 [package]
 name = "opaldesk-windows"
-version = "1.0.31"
-description = "OpalDesk Windows Companion Client (Tauri v2 + Edge WebView2)"
+version = "1.0.37"
+description = "OpalCast Windows Controller (Tauri v2 + Edge WebView2)"
 authors = ["Lengsu"]
 license = "MIT"
 repository = "https://github.com/lengsukq/OpalDesk"

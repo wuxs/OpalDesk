@@ -1,15 +1,29 @@
 package io.github.lengsukq.opaldesk.compositor
 
+import io.github.lengsukq.opaldesk.ui.OpalShapes
+
 import android.os.SystemClock
 import io.github.lengsukq.opaldesk.ui.desktopPanelEntrance
 import io.github.lengsukq.opaldesk.ui.desktopMotionClick
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
+import io.github.lengsukq.opaldesk.ui.desktopHorizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +38,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import io.github.lengsukq.opaldesk.ui.desktopVerticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -54,6 +68,7 @@ import io.github.lengsukq.opaldesk.protocol.CompositorWindow
 import io.github.lengsukq.opaldesk.protocol.WindowTilingLayout
 import io.github.lengsukq.opaldesk.ui.ChromeGlyph
 import io.github.lengsukq.opaldesk.ui.OpalPalette
+import io.github.lengsukq.opaldesk.ui.desktopMenuGlass
 import io.github.lengsukq.opaldesk.ui.OpalText
 import io.github.lengsukq.opaldesk.ui.OpalTopPillChip
 import io.github.lengsukq.opaldesk.ui.OpalTopPillDivider
@@ -72,8 +87,10 @@ fun WindowTilingPopover(
     windowCount: Int,
     onApplyLayout: (WindowTilingLayout) -> Unit,
     modifier: Modifier = Modifier,
+    enabledLayout: (WindowTilingLayout) -> Boolean = { true },
+    stageMode: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = OpalShapes.panel
     val layouts = listOf(
         WindowTilingLayout.SPLIT_2_COLS,
         WindowTilingLayout.SPLIT_2_MAIN_SIDE,
@@ -90,13 +107,9 @@ fun WindowTilingPopover(
         modifier = modifier
             .width(344.dp)
             .desktopPanelEntrance()
-            .liquidGlassSurface(
-                shape = shape,
-                fill = OpalPalette.LiquidPopoverFill,
-                rim = OpalPalette.LiquidGlassRim,
-                elevation = 26.dp,
-            )
+            .desktopMenuGlass(shape, elevation = 26.dp)
             .pointerInput(Unit) { detectTapGestures {} }
+            .desktopVerticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -108,7 +121,7 @@ fun WindowTilingPopover(
             OpalText(text = stringResource(R.string.taskbar_tiling_title), fontSize = 14.sp, fontWeight = FontWeight.Bold)
             OpalText(
                 text = if (windowCount > 0) {
-                    stringResource(R.string.taskbar_tiling_sub_count, windowCount)
+                    stringResource(if (stageMode) R.string.stage_tiling_count else R.string.taskbar_tiling_sub_count, windowCount)
                 } else {
                     stringResource(R.string.taskbar_tiling_sub_empty)
                 },
@@ -125,7 +138,7 @@ fun WindowTilingPopover(
                     rowItems.forEach { layout ->
                         TilingPresetTile(
                             layout = layout,
-                            enabled = windowCount > 0,
+                            enabled = windowCount > 0 && enabledLayout(layout),
                             onClick = { onApplyLayout(layout) },
                             modifier = Modifier.weight(1f),
                         )
@@ -146,7 +159,7 @@ internal fun TilingPresetTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val tileShape = RoundedCornerShape(14.dp)
+    val tileShape = OpalShapes.control
     Column(
         modifier = modifier
             .clip(tileShape)
@@ -199,18 +212,12 @@ fun TaskbarContextMenuPopover(
     val profileState by ProfileConfigStore.stateFlow.collectAsState()
     val cropDp = profileState.workingConfig.appTopCropDps[pkg] ?: 0
     val isCropTop = cropDp > 0
-    val shape = RoundedCornerShape(18.dp)
-    val dockFull = !isPinnedToDock && dockPinnedCount >= AppPrefs.MAX_DOCK_PINNED
+    val shape = OpalShapes.panel
     Column(
         modifier = modifier
             .width(244.dp)
             .desktopPanelEntrance()
-            .liquidGlassSurface(
-                shape = shape,
-                fill = OpalPalette.LiquidPopoverFill,
-                rim = OpalPalette.LiquidGlassRim,
-                elevation = 24.dp,
-            )
+            .desktopMenuGlass(shape, elevation = 24.dp, overWindow = true)
             .pointerInput(Unit) { detectTapGestures {} }
             .padding(7.dp),
     ) {
@@ -276,12 +283,7 @@ fun TaskbarContextMenuPopover(
             onDismiss()
         }
         ContextMenuRow(
-            title = when {
-                isPinnedToDock -> stringResource(R.string.taskbar_ctx_unpin_dock, dockPinnedCount, AppPrefs.MAX_DOCK_PINNED)
-                dockFull -> stringResource(R.string.taskbar_ctx_dock_full, AppPrefs.MAX_DOCK_PINNED, AppPrefs.MAX_DOCK_PINNED)
-                else -> stringResource(R.string.taskbar_ctx_pin_dock, dockPinnedCount, AppPrefs.MAX_DOCK_PINNED)
-            },
-            textColor = if (dockFull) OpalPalette.TextMuted else OpalPalette.TextPrimary,
+            title = stringResource(if (isPinnedToDock) R.string.taskbar_ctx_unpin_dock else R.string.taskbar_ctx_pin_dock, dockPinnedCount),
         ) {
             onToggleDockPin()
             onDismiss()
@@ -360,20 +362,15 @@ fun DesktopWallpaperContextMenu(
             Color(0xFFE9EEF6) to Color(0xFFCBD5E1),
         )
     }
-    val shape = RoundedCornerShape(18.dp)
+    val shape = OpalShapes.panel
     Column(
         modifier = modifier
             .width(248.dp)
             .desktopPanelEntrance()
             .heightIn(max = 560.dp)
-            .liquidGlassSurface(
-                shape = shape,
-                fill = OpalPalette.LiquidPopoverFill,
-                rim = OpalPalette.LiquidGlassRim,
-                elevation = 24.dp,
-            )
+            .desktopMenuGlass(shape, elevation = 24.dp)
             .pointerInput(Unit) { detectTapGestures {} }
-            .verticalScroll(rememberScrollState())
+            .desktopVerticalScroll(rememberScrollState())
             .padding(8.dp),
     ) {
         OpalText(
@@ -545,7 +542,8 @@ private const val FULLSCREEN_COLLAPSE_HOVER_GUARD_MS = 650L
  * Unified Top-Center Pull-Down / Tap / Mouse-Hover Control Pill shown during True App Fullscreen mode
  * (local DeX, USB-C/HDMI external monitor, Miracast, and USB/Wireless cast desktops).
  *
- * Collapses into a minimal top-center grab handle so it never overlaps an app's top-right action bar.
+ * Starts at top center; the dedicated grip moves the pill anywhere within the desktop.
+ * Collapse retains its relative position, and the top-edge reveal strip remains available.
  */
 @Composable
 fun FullscreenExitOverlay(
@@ -555,6 +553,7 @@ fun FullscreenExitOverlay(
     onCloseWindow: () -> Unit,
     onMinimizeWindow: () -> Unit,
     onExitFullscreen: () -> Unit,
+    onBack: () -> Unit,
     onToggleOrientation: (() -> Unit)? = null,
     onReturnToDesktop: () -> Unit,
     onOpenControlCenter: () -> Unit,
@@ -567,26 +566,34 @@ fun FullscreenExitOverlay(
     var initialReveal by remember { mutableStateOf(true) }
     var isPointerHovering by remember { mutableStateOf(false) }
     var manualCollapseAtMs by remember { mutableLongStateOf(0L) }
+    var positionX by remember { mutableFloatStateOf(.5f) }
+    var positionY by remember { mutableFloatStateOf(0f) }
+    var expandedSize by remember { mutableStateOf(IntSize.Zero) }
+    var collapsedSize by remember { mutableStateOf(IntSize.Zero) }
+    var dragging by remember { mutableStateOf(false) }
     val swapHeaderButtons by AppPrefs.swapWindowHeaderButtonsFlow.collectAsState()
 
-    LaunchedEffect(expanded, isPointerHovering, initialReveal, moreMenuOpen) {
-        if (!expanded || isPointerHovering || moreMenuOpen) return@LaunchedEffect
+    LaunchedEffect(expanded, isPointerHovering, initialReveal, moreMenuOpen, dragging) {
+        if (!expanded || isPointerHovering || moreMenuOpen || dragging) return@LaunchedEffect
         delay(if (initialReveal) FULLSCREEN_INITIAL_REVEAL_MS else FULLSCREEN_AUTO_HIDE_MS)
         initialReveal = false
         expanded = false
     }
 
-    Box(
-        modifier = modifier,
-        contentAlignment = Alignment.TopCenter,
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopStart,
     ) {
+        val viewportWidth = constraints.maxWidth
+        val viewportHeight = constraints.maxHeight
+        fun location(child: IntSize) = IntOffset(
+            FullscreenPillPosition.offset(positionX, viewportWidth, child.width),
+            FullscreenPillPosition.offset(positionY, viewportHeight, child.height),
+        )
         if (!expanded) {
             // Full-width top-edge mouse hover strip so moving cursor to top-left or any top edge
             // always reveals the fullscreen control bar even with TOP_BAR_DP == 0 (never traps user).
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.TopCenter,
-            ) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -610,6 +617,8 @@ fun FullscreenExitOverlay(
                 )
                 Box(
                     modifier = Modifier
+                        .offset { location(collapsedSize) }
+                        .onSizeChanged { collapsedSize = it }
                         .width(104.dp)
                         .height(22.dp)
                         .pointerInput(Unit) {
@@ -667,6 +676,8 @@ fun FullscreenExitOverlay(
         } else {
             Row(
                 modifier = Modifier
+                    .offset { location(expandedSize) }
+                    .onSizeChanged { expandedSize = it }
                     .padding(top = 8.dp, start = 12.dp, end = 12.dp)
                     .pointerInput(Unit) {
                         awaitPointerEventScope {
@@ -687,11 +698,32 @@ fun FullscreenExitOverlay(
                         rim = OpalPalette.LiquidGlassRim,
                         elevation = 20.dp,
                     )
-                    .horizontalScroll(rememberScrollState())
+                    .desktopHorizontalScroll(rememberScrollState())
                     .padding(horizontal = 11.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val gripLabel = stringResource(R.string.taskbar_fs_drag)
+                val gripColor = OpalPalette.TextSecondary
+                Canvas(Modifier.size(28.dp, 30.dp)
+                    .semantics { contentDescription = gripLabel }
+                    .pointerInput(viewportWidth, viewportHeight, expandedSize) {
+                        detectDragGestures(
+                            onDragStart = { dragging = true; initialReveal = false },
+                            onDragEnd = { dragging = false },
+                            onDragCancel = { dragging = false },
+                        ) { change, amount ->
+                            change.consume()
+                            positionX = FullscreenPillPosition.move(positionX, amount.x, viewportWidth, expandedSize.width)
+                            positionY = FullscreenPillPosition.move(positionY, amount.y, viewportHeight, expandedSize.height)
+                        }
+                    }) {
+                    for (column in 0..1) for (row in 0..2) {
+                        drawCircle(gripColor, radius = 1.5.dp.toPx(),
+                            center = Offset(size.width / 2 + (column - .5f) * 5.dp.toPx(),
+                                size.height / 2 + (row - 1) * 5.dp.toPx()))
+                    }
+                }
                 val renderFsTrafficLights: @Composable () -> Unit = {
                     WindowTrafficLightCluster(
                         focused = true,
@@ -728,6 +760,11 @@ fun FullscreenExitOverlay(
                     modifier = Modifier.widthIn(max = 128.dp),
                 )
                 OpalTopPillDivider()
+                OpalTopPillIconButton(
+                    glyph = ChromeGlyph.BACK,
+                    contentDescription = stringResource(R.string.taskbar_fs_back),
+                    onClick = onBack,
+                )
                 OpalTopPillChip(
                     label = stringResource(R.string.taskbar_fs_desktop),
                     glyph = ChromeGlyph.HOME_HOUSE,

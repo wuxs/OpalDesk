@@ -154,6 +154,8 @@ public final class OpalCastProtocol {
 
     // System actions
     public static final int SYS_HOME = 1;
+    /** Optional SYS_HOME argument: exit an app fullscreen without minimizing other windows. */
+    public static final int SYS_HOME_EXIT_FULLSCREEN_ONLY = 1;
     public static final int SYS_BACK = 2;
     public static final int SYS_RECENTS = 3;
     public static final int SYS_TOGGLE_DISPLAY_MODE = 4;

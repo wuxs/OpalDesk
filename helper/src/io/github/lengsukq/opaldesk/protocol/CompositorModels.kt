@@ -37,7 +37,16 @@ data class DaemonStatus(
     val audioRouteMode: Int = BridgeProtocol.AudioRoute.SPLIT_BY_APP,
     val windowSupersampleMode: Int = BridgeProtocol.WindowSupersample.COMPAT,
     val forcePhoneSpeaker: Boolean = false,
+    val daemonJarSha256: String? = null,
+    val versionState: DaemonVersionState = DaemonVersionState.UNKNOWN,
+    val defaultWindowPreset: Int = BridgeProtocol.WindowPreset.PORTRAIT,
+    val followAppOrientation: Boolean = true,
+    val mouseTouchCompatibility: Boolean = false,
+    val nativeMotionPassthrough: Boolean = false,
+    val nativeKeyPassthrough: Boolean = false,
+    val excludeExternalAppsFromRecents: Boolean = false,
 ) {
+    val restartRequired: Boolean get() = connected && versionState == DaemonVersionState.RESTART_REQUIRED
     val injectBackendLabel: String
         get() = when {
             !connected -> "未连接"
@@ -73,13 +82,22 @@ data class RemoteStreamStatus(
     val usbTetherInterface: String = "",
     val tlsBindScope: Int = BridgeProtocol.TlsBindScope.ALL,
     val activeStandalonePackages: Set<String> = emptySet(),
+    val publicIpv6Address: String = "",
+    val publicIpv6Invite: String = "",
+    val moonlightEnabled: Boolean = false,
+    val moonlightActive: Boolean = false,
+    val publicIpv6PluginAvailable: Boolean = true,
 ) {
+    val blocksPeerReceiving: Boolean
+        get() = connected || moonlightEnabled || moonlightActive
     val hasActiveDesktopCast: Boolean
         get() = connected && desktopDisplayId > 0
     val isUsbTetherOnlyMode: Boolean
         get() = wifiEnabled && tlsBindScope == BridgeProtocol.TlsBindScope.USB_TETHER_ONLY
     val isLanShareActive: Boolean
-        get() = wifiEnabled && tlsBindScope == BridgeProtocol.TlsBindScope.ALL
+        get() = wifiEnabled && (tlsBindScope == BridgeProtocol.TlsBindScope.ALL || isPublicIpv6Enabled)
+    val isPublicIpv6Enabled: Boolean
+        get() = wifiEnabled && tlsBindScope == BridgeProtocol.TlsBindScope.PUBLIC_IPV6
     val hasUsbTetherInterface: Boolean
         get() = usbTetherIp.isNotBlank()
     val shortCertFingerprint: String
@@ -106,6 +124,7 @@ data class PendingPairingRequest(
     val peerIp: String,
     val createdAtMs: Long,
     val expiresAtMs: Long,
+    val requiresQrProof: Boolean = false,
 )
 
 data class TrustedPeerEntry(
@@ -316,6 +335,7 @@ object PairingJsonParser {
             peerIp = strs["peerIp"].orEmpty(),
             createdAtMs = nums["createdAtMs"] ?: 0L,
             expiresAtMs = nums["expiresAtMs"] ?: 0L,
+            requiresQrProof = nums["qrProofRequired"] == 1L,
         )
     }
 
@@ -355,8 +375,6 @@ data class CompositorWindow(
     val pkg: String,
     val activityClass: String,
     val title: String,
-    val profileName: String,
-    val profileCode: Int,
     val state: String,
     val presentation: String,
     val frame: WindowRect,
@@ -371,15 +389,23 @@ data class CompositorWindow(
     val hasSnapshot: Boolean,
     val userId: Int = 0,
     val profileType: String = "",
+    val taskVerified: Boolean = taskId > 0 && displayId > 0,
+    val displayUniqueId: String = "",
+    val widgetActionPending: Boolean = false,
+    val orientationBaseFrame: WindowRect? = null,
+    val appOrientationDirection: Int = 0,
+    val stageParked: Boolean = false,
+    val instanceKey: String = "",
+    val intentAction: String = "",
+    val intentDataUri: String = "",
 ) {
     val isLive: Boolean get() = state == BridgeProtocol.WinState.LIVE && displayId > 0
     val isHibernated: Boolean get() = state == BridgeProtocol.WinState.HIBERNATED
-    val isMinimized: Boolean get() = state == BridgeProtocol.WinState.MINIMIZED
+    val isMinimized: Boolean get() = stageParked || state == BridgeProtocol.WinState.MINIMIZED
     val isMaximized: Boolean get() = presentation == BridgeProtocol.Presentation.MAXIMIZED
     val isFullscreen: Boolean get() = presentation == BridgeProtocol.Presentation.FULLSCREEN
-    val isPortraitProfile: Boolean get() = profileCode == BridgeProtocol.Profile.PORTRAIT
     val isSecondaryProfile: Boolean get() = userId > 0
-    val appKey: String get() = AppProfileKey.format(pkg, userId)
+    val appKey: String get() = AppProfileKey.format(pkg, userId, instanceKey)
 }
 
 data class CompositorScene(
@@ -391,6 +417,12 @@ data class CompositorScene(
     val maxVdCount: Int = 6,
     val comboKeyboardOnOuterDisplay: Boolean = false,
     val windows: List<CompositorWindow> = emptyList(),
+    val softVdBudget: Int = maxVdCount,
+    val resourceMode: Int = 0,
+    val memoryPressure: Int = 0,
+    val resourceProtected: Boolean = false,
+    val reclaimedCount: Long = 0,
+    val quotaRecoveryCount: Long = 0,
 ) {
     val visibleWindows: List<CompositorWindow>
         get() = windows.filter { !it.isMinimized }.sortedBy { it.zOrder }
@@ -441,8 +473,6 @@ object CompositorSceneParser {
                             pkg = o.optString("pkg", ""),
                             activityClass = o.optString("cls", ""),
                             title = o.optString("title", ""),
-                            profileName = o.optString("profile", "DESKTOP"),
-                            profileCode = o.optInt("profileCode", BridgeProtocol.Profile.DESKTOP),
                             state = o.optString("state", BridgeProtocol.WinState.HIBERNATED),
                             presentation = o.optString("presentation", BridgeProtocol.Presentation.FLOATING),
                             frame = WindowRect(
@@ -456,6 +486,16 @@ object CompositorSceneParser {
                             contentDpi = o.optInt("contentDpi", 200),
                             displayId = o.optInt("displayId", -1),
                             taskId = o.optInt("taskId", -1),
+                            taskVerified = o.optBoolean("taskVerified", o.optInt("taskId", -1) > 0 && o.optInt("displayId", -1) > 0),
+                            displayUniqueId = o.optString("displayUniqueId", ""),
+                            widgetActionPending = o.optBoolean("widgetActionPending", false),
+                            orientationBaseFrame = if (o.has("orientationBaseLeft") && o.has("orientationBaseTop") &&
+                                o.has("orientationBaseRight") && o.has("orientationBaseBottom")) {
+                                WindowRect(o.optInt("orientationBaseLeft"), o.optInt("orientationBaseTop"),
+                                    o.optInt("orientationBaseRight"), o.optInt("orientationBaseBottom"))
+                            } else null,
+                            appOrientationDirection = o.optInt("appOrientationDirection", 0),
+                            stageParked = o.optBoolean("stageParked", false),
                             zOrder = o.optInt("zOrder", 0),
                             focused = o.optBoolean("focused", false),
                             snapshotVersion = o.optLong("snapshotVer", 0L),
@@ -465,6 +505,9 @@ object CompositorSceneParser {
                                 o.optString("profileType", ""),
                                 o.optInt("userId", 0).coerceAtLeast(0),
                             ),
+                            instanceKey = AppProfileKey.sanitizeInstanceKey(o.optString("instanceKey", "")),
+                            intentAction = o.optString("intentAction", ""),
+                            intentDataUri = o.optString("intentDataUri", ""),
                         ),
                     )
                 }
@@ -479,6 +522,12 @@ object CompositorSceneParser {
                 maxVdCount = root.optInt("maxVdCount", 6),
                 comboKeyboardOnOuterDisplay = root.optBoolean("comboKbdOuter", false),
                 windows = list,
+                softVdBudget = root.optInt("softVdBudget", root.optInt("maxVdCount", 6)),
+                resourceMode = root.optInt("resourceMode", 0).coerceIn(0, 2),
+                memoryPressure = root.optInt("memoryPressure", 0).coerceIn(0, 2),
+                resourceProtected = root.optBoolean("resourceProtected", false),
+                reclaimedCount = root.optLong("reclaimedCount", 0),
+                quotaRecoveryCount = root.optLong("quotaRecoveryCount", 0),
             )
         } catch (_: Throwable) {
             CompositorScene()

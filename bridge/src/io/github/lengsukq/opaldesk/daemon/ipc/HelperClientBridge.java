@@ -52,6 +52,7 @@ public final class HelperClientBridge {
     private final Object uidResolveLock = new Object();
     private volatile IBinder ctlBinder;
     private volatile IBinder helperProcToken;
+    private IBinder privilegesProcToken;
     private volatile Runnable onHelperDeath;
     private volatile Runnable onHelperBound;
     private volatile int verifiedHelperUid = -1;
@@ -68,6 +69,17 @@ public final class HelperClientBridge {
     public HelperClientBridge(AndroidServices services, DaemonConfig config) {
         this.services = services;
         this.config = config;
+    }
+
+    public synchronized long acquireDesktopOwnership(IBinder process, IBinder owner, int displayId, long reservation, int physicalDisplay) {
+        if (!linkHelperProcessToken(process) || !process.isBinderAlive() || owner == null || !owner.isBinderAlive()) return 0;
+        var gate = io.github.lengsukq.opaldesk.daemon.compositor.DesktopOwnership.INSTANCE;
+        return displayId > 0 ? gate.acquireRemoteRenderer(owner, displayId) : gate.acquireHelper(owner, reservation, physicalDisplay);
+    }
+
+    public synchronized long reservePhysicalLaunch(IBinder process, int displayId) {
+        if (!linkHelperProcessToken(process) || !process.isBinderAlive()) return 0;
+        return io.github.lengsukq.opaldesk.daemon.compositor.DesktopOwnership.INSTANCE.reservePhysicalLaunch(displayId);
     }
 
     public static boolean isTrustedDaemonServerUid(int uid) {
@@ -278,6 +290,21 @@ public final class HelperClientBridge {
         });
     }
 
+    public void pushTrackpadGesture(int displayId, int windowId, float x, float y, String action, long uptimeMs) {
+        if (config.shuttingDown || !isHelperAlive()) return;
+        scenePushExec.execute(() -> {
+            if (config.shuttingDown || !isHelperAlive() || android.os.SystemClock.uptimeMillis() - uptimeMs > 500) return;
+            Bundle extras = new Bundle();
+            extras.putInt("displayId", displayId);
+            extras.putInt("windowId", windowId);
+            extras.putFloat("x", x);
+            extras.putFloat("y", y);
+            extras.putString("action", action);
+            extras.putLong("uptimeMs", uptimeMs);
+            callHelperProvider(BridgeProtocol.PROVIDER_METHOD_TRACKPAD_GESTURE, extras);
+        });
+    }
+
     public void pushImeRequest(int windowId, boolean show, int inputType) {
         if (config.shuttingDown || !isHelperAlive()) return;
         scenePushExec.execute(() -> {
@@ -429,10 +456,11 @@ public final class HelperClientBridge {
             b.putBinder("cb", binder);
             Bundle res = callHelperProvider(BridgeProtocol.PROVIDER_METHOD_SET_BINDER, b);
             if (res != null && res.getBoolean("ok", false)) {
-                boolean newProc = (res.getBinder("proc") != null && res.getBinder("proc") != helperProcToken);
-                linkHelperProcessToken(res.getBinder("proc"));
-                if (newProc) {
+                IBinder proc = res.getBinder("proc");
+                if (!linkHelperProcessToken(proc)) return;
+                if (proc != privilegesProcToken) {
                     grantHelperPrivileges();
+                    privilegesProcToken = proc;
                 }
                 Runnable boundCb = onHelperBound;
                 if (boundCb != null) boundCb.run();
@@ -445,19 +473,40 @@ public final class HelperClientBridge {
         }
     }
 
-    private void linkHelperProcessToken(IBinder tok) {
-        if (tok == null || tok == helperProcToken) return;
+    public synchronized boolean linkHelperProcessToken(IBinder tok) {
+        if (tok == null || !tok.isBinderAlive()) return false;
+        if (tok == helperProcToken) return true;
+        if (helperProcToken != null) {
+            if (helperProcToken.isBinderAlive()) return false;
+            if (!cleanupDeadProcess(helperProcToken)) return false;
+        }
         helperProcToken = tok;
         try {
             tok.linkToDeath(() -> {
-                if (helperProcToken == tok) {
-                    helperProcToken = null;
-                    Runnable cb = onHelperDeath;
-                    if (cb != null) cb.run();
+                synchronized (HelperClientBridge.this) {
+                    cleanupDeadProcess(tok);
                 }
             }, 0);
+            return true;
         } catch (RemoteException e) {
-            if (helperProcToken == tok) helperProcToken = null;
+            cleanupDeadProcess(tok);
+            return false;
+        }
+    }
+
+    private boolean cleanupDeadProcess(IBinder tok) {
+        if (helperProcToken != tok) return true;
+        try {
+            boolean ok = io.github.lengsukq.opaldesk.daemon.compositor.DesktopOwnership.INSTANCE.cleanupDeadHelper(() -> {
+                Runnable cb = onHelperDeath;
+                if (cb != null) cb.run();
+            });
+            if (ok) helperProcToken = null;
+            else System.err.println("OPALDESK_HELPER_CLEANUP_PENDING");
+            return ok;
+        } catch (RuntimeException e) {
+            System.err.println("OPALDESK_HELPER_CLEANUP_FAILED " + e);
+            return false;
         }
     }
 }

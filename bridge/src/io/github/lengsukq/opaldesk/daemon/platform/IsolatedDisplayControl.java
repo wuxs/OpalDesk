@@ -22,16 +22,27 @@ public final class IsolatedDisplayControl {
                 "/data/local/tmp", IsolatedDisplayControl.class.getName(),
                 Long.toString(physicalId), operation, value);
         boolean ok = result.isSuccess() && result.output.contains(OK);
-        if (!ok) System.err.println("OPALDESK_ISOLATED_DISPLAY_FAILED op=" + operation
-                + " exit=" + result.exitCode + " timeout=" + result.timedOut);
+        if (!ok) {
+            String detail = "no_worker_marker";
+            for (String line : result.output.split("\\r?\\n")) {
+                if (line.matches("OPALDESK_ISOLATED_DISPLAY_ERROR stage=[a-z_]+ type=[A-Za-z0-9_$]+")) {
+                    detail = line;
+                    break;
+                }
+            }
+            System.err.println("OPALDESK_ISOLATED_DISPLAY_FAILED op=" + operation
+                    + " exit=" + result.exitCode + " timeout=" + result.timedOut + " detail=" + detail);
+        }
         return ok;
     }
 
     public static void main(String[] args) {
         boolean ok = false;
+        String stage = "validate_args";
         try {
             if (args.length != 3 || Build.VERSION.SDK_INT < 34) throw new IllegalArgumentException();
             long physicalId = Long.parseLong(args[0]);
+            stage = "class_loader";
             Class<?> factory = Class.forName("com.android.internal.os.ClassLoaderFactory");
             Method create = factory.getDeclaredMethod("createClassLoader", String.class,
                     String.class, String.class, ClassLoader.class, int.class, boolean.class, String.class);
@@ -39,7 +50,9 @@ public final class IsolatedDisplayControl {
             ClassLoader cl = (ClassLoader) create.invoke(null, "/system/framework/services.jar",
                     null, null, ClassLoader.getSystemClassLoader(), Build.VERSION.SDK_INT, true, null);
             Class<?> dc = cl.loadClass("com.android.server.display.DisplayControl");
+            stage = "native_load";
             loadNative(dc);
+            stage = "display_token";
             Method tokenMethod = dc.getDeclaredMethod("getPhysicalDisplayToken", long.class);
             tokenMethod.setAccessible(true);
             if (physicalId == 0L) {
@@ -53,6 +66,7 @@ public final class IsolatedDisplayControl {
             IBinder token = (IBinder) tokenMethod.invoke(null, physicalId);
             if (token == null) throw new IllegalStateException("missing display token");
             if ("power".equals(args[1])) {
+                stage = "set_power";
                 int mode = Integer.parseInt(args[2]);
                 if (mode != 0 && mode != 2) throw new IllegalArgumentException();
                 Method set = Class.forName("android.view.SurfaceControl")
@@ -61,10 +75,13 @@ public final class IsolatedDisplayControl {
                 set.invoke(null, token, mode);
                 ok = true;
             } else if ("brightness".equals(args[1])) {
+                stage = "set_brightness";
                 ok = DisplayBrightnessRestorer.restoreSurfaceControlBrightness(token, Float.parseFloat(args[2]));
             }
         } catch (Throwable t) {
-            System.err.println("OPALDESK_ISOLATED_DISPLAY_ERROR " + t.getClass().getSimpleName());
+            Throwable cause = t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null
+                    ? t.getCause() : t;
+            System.err.println("OPALDESK_ISOLATED_DISPLAY_ERROR stage=" + stage + " type=" + cause.getClass().getSimpleName());
         }
         if (ok) System.out.println(OK);
         System.exit(ok ? 0 : 1);

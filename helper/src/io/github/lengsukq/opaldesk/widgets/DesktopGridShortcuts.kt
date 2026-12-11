@@ -317,7 +317,7 @@ internal fun DesktopGridShortcutTile(
                 is DesktopGridShortcutItem.App -> {
                     val app = item.entry
                     val icon = remember(app.appKey) {
-                        AppCatalogRepository.getAppIcon(ctx, app.pkg, app.userId, app.profileType)
+                        AppCatalogRepository.getAppIconByKey(ctx, app.appKey, app.pkg, app.userId, app.profileType)
                     }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -359,8 +359,9 @@ internal fun DesktopGridShortcutTile(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (icon != null) {
-                                Image(
+                                io.github.lengsukq.opaldesk.ui.DesktopStyledAppIcon(
                                     bitmap = icon,
+                                    preserveProfileBadge = app.userId > 0,
                                     contentDescription = app.label,
                                     modifier = Modifier.fillMaxSize(),
                                 )

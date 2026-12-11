@@ -1,4 +1,4 @@
-use crate::file_io::{self, BeginDownloadResult, FinishDownloadResult, SaveBinaryFileResult};
+use crate::file_io::{self, BeginDownloadResult, DownloadCheckpoint, FinishDownloadResult, SaveBinaryFileResult};
 use crate::shortcuts::{self, AppShortcutRecord, CreateAppShortcutRequest};
 use crate::DesktopState;
 use std::path::PathBuf;
@@ -104,9 +104,21 @@ pub fn begin_file_download(
     state: tauri::State<'_, DesktopState>,
     file_name: String,
     subdir: Option<String>,
+    checkpoint_key: Option<String>,
+    expected_total: Option<u64>,
 ) -> Result<BeginDownloadResult, String> {
     let dir = resolve_user_target_dir(&app, subdir.as_deref().unwrap_or("downloads"));
-    state.file_downloads.begin_download(&dir, &file_name)
+    match (checkpoint_key, expected_total) {
+        (Some(key), Some(total)) if subdir.as_deref().unwrap_or("downloads") == "downloads" =>
+            state.file_downloads.begin_resumable_download(&dir, &file_name, &key, total),
+        (None, None) => state.file_downloads.begin_download(&dir, &file_name),
+        _ => Err("Invalid download checkpoint arguments".into()),
+    }
+}
+
+#[tauri::command(async)]
+pub fn suspend_file_download(state: tauri::State<'_, DesktopState>, session_id: String) -> Result<(), String> {
+    state.file_downloads.suspend_download(&session_id)
 }
 
 #[tauri::command(async)]
@@ -125,6 +137,11 @@ pub fn write_file_download_chunk(
         .ok_or_else(|| "缺少下载会话 ID".to_string())?;
     let data = extract_ipc_bytes(&request)?;
     state.file_downloads.write_chunk(&session_id, &data)
+}
+
+#[tauri::command(async)]
+pub fn file_download_checkpoint(state: tauri::State<'_, DesktopState>, session_id: String) -> Result<DownloadCheckpoint, String> {
+    state.file_downloads.checkpoint(&session_id)
 }
 
 #[tauri::command(async)]

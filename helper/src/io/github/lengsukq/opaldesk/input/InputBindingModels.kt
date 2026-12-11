@@ -84,6 +84,16 @@ data class InputBindingRule(
 
         const val MAX_RULES = 128
 
+        /**
+         * Legacy built-in rule that intercepted a physical mouse right-click as Back. It broke
+         * right-click in web remote desktops and was removed from the defaults; persisted copies
+         * are filtered out during load/save so existing devices migrate automatically.
+         */
+        const val LEGACY_MOUSE_RIGHT_BACK_ID = "default_mouse_right_back"
+
+        fun stripLegacyDefaults(rules: List<InputBindingRule>): List<InputBindingRule> =
+            rules.filterNot { it.id == LEGACY_MOUSE_RIGHT_BACK_ID }
+
         fun normalizeTriggerType(raw: String?): String {
             val lower = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
             return if (lower == TRIGGER_KEY || lower == TRIGGER_MOUSE) lower else ""
@@ -100,15 +110,6 @@ data class InputBindingRule(
                 metaMask = META_NONE,
                 actionId = InputBindingAction.BACK.actionId,
                 label = "Mouse Back -> Back",
-            ),
-            InputBindingRule(
-                id = "default_mouse_right_back",
-                enabled = true,
-                triggerType = TRIGGER_MOUSE,
-                code = MOUSE_BUTTON_SECONDARY,
-                metaMask = META_NONE,
-                actionId = InputBindingAction.BACK.actionId,
-                label = "Mouse Right -> Back",
             ),
         )
     }
@@ -421,7 +422,7 @@ object InputBindingCodec {
                     out.add(rule)
                 }
             }
-            out
+            InputBindingRule.stripLegacyDefaults(out)
         } catch (_: Throwable) {
             emptyList()
         }

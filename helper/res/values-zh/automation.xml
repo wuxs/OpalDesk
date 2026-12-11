@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="automation_mcp_title">AI 与自动化（预览）</string>
+    <string name="automation_mcp_summary">本机 AI 诊断与可选桌面控制，默认关闭；关闭服务或结束会话后授权失效。</string>
+    <string name="automation_mcp_start_error">无法启动本机 MCP 服务。</string>
+    <string name="automation_mcp_copy">复制敏感连接配置</string>
+    <string name="automation_mcp_local_ready">本机 MCP 已运行</string>
+    <string name="automation_mcp_address">服务地址</string>
+    <string name="automation_mcp_token">访问令牌</string>
+    <string name="automation_mcp_adb_hint">从电脑连接时，请先在电脑上执行 ADB 端口转发命令。</string>
+    <string name="automation_mcp_adb">ADB 端口转发</string>
+    <string name="automation_mcp_client">客户端配置</string>
+    <string name="automation_mcp_json">JSON 配置</string>
+    <string name="automation_mcp_codex">Codex 配置</string>
+    <string name="automation_mcp_codex_hint">Codex 需在电脑端设置 OPALDESK_MCP_TOKEN 为复制的访问令牌，并将 TOML 片段加入现有配置。</string>
+    <string name="automation_mcp_copied">已复制</string>
+    <string name="automation_mcp_copy_action">复制</string>
+    <string name="automation_mcp_copy_error">复制失败，请重试。</string>
+    <string name="automation_mcp_rotate">重置访问令牌</string>
+    <string name="automation_mcp_rotate_warning">旧令牌将立即失效，已连接客户端需要使用新令牌重新连接。</string>
+    <string name="automation_mcp_cancel">取消</string>
+    <string name="automation_mcp_confirm_rotate">确认重置</string>
+    <string name="automation_mcp_window_grant">允许控制窗口</string>
+    <string name="automation_mcp_window_grant_hint">启动应用、移动、缩放和关闭窗口。仅本次服务会话有效。</string>
+    <string name="automation_mcp_capture_grant">允许窗口截图</string>
+    <string name="automation_mcp_capture_grant_hint">读取实时非安全窗口画面，拒绝安全或不可用显示器。</string>
+    <string name="automation_mcp_input_grant">允许窗口输入</string>
+    <string name="automation_mcp_input_grant_hint">向当前聚焦且已就绪的窗口发送单击和导航按键。</string>
+    <string name="automation_mcp_scope_read">诊断</string>
+    <string name="automation_mcp_scope_window">窗口控制</string>
+    <string name="automation_mcp_scope_capture">截图</string>
+    <string name="automation_mcp_scope_input">输入</string>
+</resources>

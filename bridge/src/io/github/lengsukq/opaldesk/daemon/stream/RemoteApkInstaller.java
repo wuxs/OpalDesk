@@ -32,7 +32,7 @@ import java.util.zip.ZipInputStream;
  * cleans up temporary work directories in {@code finally}.
  */
 public final class RemoteApkInstaller {
-    public static final String DEFAULT_WORK_ROOT = "/data/local/tmp/opaldesk_apk_work";
+    public static final String DEFAULT_WORK_ROOT = io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.CACHE + "/opaldesk_apk_work";
     public static final String DEFAULT_STAGING_ROOT = FileTransferReceiver.DEFAULT_APK_STAGING_DIR;
     public static final long MAX_TOTAL_EXTRACTED_BYTES = 2L * 1024L * 1024L * 1024L; // 2 GiB
     public static final int MAX_ZIP_ENTRIES = 2048;
@@ -46,6 +46,18 @@ public final class RemoteApkInstaller {
 
     public interface CommandRunner {
         ShellCommand.Result run(String[] cmd, long timeoutMs);
+
+        default ShellCommand.Result runWithStdin(String[] cmd, long timeoutMs, File file) {
+            return ShellCommand.runWithTimeout(cmd, timeoutMs, file);
+        }
+    }
+
+    static boolean isFileAccessDenied(ShellCommand.Result result) {
+        if (result.isSuccess() || result.timedOut) return false;
+        String output = result.output.toLowerCase(Locale.ROOT);
+        return output.contains("system server has no access to read file")
+                || (output.contains("avc: denied") && output.contains("{ read }")
+                    && output.contains("system_server"));
     }
 
     public interface StatusListener {
@@ -393,6 +405,12 @@ public final class RemoteApkInstaller {
                 ShellCommand.Result writeRes = commandRunner.run(
                         buildInstallWriteCommand(sessionId, apk.length(), safeSplitName, apk.getCanonicalPath()),
                         PM_WRITE_TIMEOUT_MS);
+                if (isFileAccessDenied(writeRes)) {
+                    System.out.println("OPALDESK_APK_INSTALL_STDIN_FALLBACK split=" + safeSplitName);
+                    writeRes = commandRunner.runWithStdin(
+                            buildInstallWriteCommand(sessionId, apk.length(), safeSplitName, "-"),
+                            PM_WRITE_TIMEOUT_MS, apk);
+                }
                 if (!writeRes.isSuccess()) {
                     throw new IOException("pm install-write failed (" + apk.getName() + "): " + summarizeOutput(writeRes));
                 }

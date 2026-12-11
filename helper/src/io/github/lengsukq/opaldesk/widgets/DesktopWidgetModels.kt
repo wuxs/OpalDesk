@@ -25,6 +25,8 @@ enum class DesktopWidgetType {
     SYSTEM_MONITOR,
     CALENDAR_MONTH,
     QUICK_ACTION_TILES,
+    SYSTEM_APP_WIDGET,
+    DISPLAY_CARD,
 }
 
 enum class WidgetSizeClass {
@@ -264,12 +266,24 @@ object DesktopWidgetCatalog {
             allowMultiple = true,
         ),
         DesktopWidgetSpec(
+            type = DesktopWidgetType.DISPLAY_CARD,
+            category = DesktopWidgetCategory.SYSTEM,
+            titleZh = "显示器名片",
+            titleEn = "Display Card",
+            subtitleZh = "查看此桌面的分辨率、刷新率与逻辑密度，一键复制用于排障",
+            subtitleEn = "See and copy this desktop display’s resolution, refresh rate and logical density",
+            defaultColSpan = 4, defaultRowSpan = 2,
+            minColSpan = 2, minRowSpan = 2, maxColSpan = 6, maxRowSpan = 4,
+            accentColorHex = 0xFF5B8DEFL,
+            allowMultiple = false,
+        ),
+        DesktopWidgetSpec(
             type = DesktopWidgetType.SYSTEM_MONITOR,
             category = DesktopWidgetCategory.SYSTEM,
             titleZh = "性能仪表盘",
             titleEn = "System Monitor",
-            subtitleZh = "液态玻璃圆弧仪表盘，实时监测内存、存储、网速与电池温度",
-            subtitleEn = "Liquid glass arc gauges for live RAM, storage, network & battery temp",
+            subtitleZh = "液态玻璃圆弧仪表盘，实时监测内存、存储、网速、电池功耗与温度",
+            subtitleEn = "Liquid glass arc gauges for live RAM, storage, network, battery power & temperature",
             defaultColSpan = 4,
             defaultRowSpan = 2,
             minColSpan = 2,
@@ -313,10 +327,36 @@ object DesktopWidgetCatalog {
         ),
     )
 
-    private val specMap: Map<DesktopWidgetType, DesktopWidgetSpec> = specs.associateBy { it.type }
+    private val systemSpec = DesktopWidgetSpec(
+        type = DesktopWidgetType.SYSTEM_APP_WIDGET, category = DesktopWidgetCategory.SYSTEM,
+        titleZh = "系统小组件", titleEn = "System widget", subtitleZh = "来自已安装的 Android 应用",
+        subtitleEn = "From installed Android apps", defaultColSpan = 4, defaultRowSpan = 3,
+        minColSpan = 2, minRowSpan = 2, maxColSpan = 12, maxRowSpan = 7,
+        accentColorHex = 0xFF32ADE6L,
+    )
+    private val specMap: Map<DesktopWidgetType, DesktopWidgetSpec> = (specs + systemSpec).associateBy { it.type }
 
     fun specOf(type: DesktopWidgetType): DesktopWidgetSpec =
         specMap[type] ?: specs.first()
+
+    fun specOf(instance: DesktopWidgetInstance): DesktopWidgetSpec = specOf(instance.type, instance.configJson)
+
+    fun specOf(type: DesktopWidgetType, configJson: String): DesktopWidgetSpec {
+        val base = specOf(type)
+        if (type != DesktopWidgetType.SYSTEM_APP_WIDGET) return base
+        return runCatching {
+            val json = org.json.JSONObject(configJson)
+            val minC = json.optInt("nativeMinCols", base.minColSpan).coerceIn(1, 12)
+            // Older instances may have stored a fixed max equal to the default.
+            // The host may allocate more space even if the provider does not reflow.
+            val maxC = DesktopWidgetGridMath.DEFAULT_GRID_COLS
+            val minR = json.optInt("nativeMinRows", base.minRowSpan).coerceIn(1, 7)
+            val maxR = DesktopWidgetGridMath.DEFAULT_GRID_ROWS
+            base.copy(minColSpan = minC, maxColSpan = maxC, minRowSpan = minR, maxRowSpan = maxR,
+                defaultColSpan = json.optInt("nativeDefaultCols", base.defaultColSpan).coerceIn(minC, maxC),
+                defaultRowSpan = json.optInt("nativeDefaultRows", base.defaultRowSpan).coerceIn(minR, maxR))
+        }.getOrDefault(base)
+    }
 
     fun byCategory(category: DesktopWidgetCategory?): List<DesktopWidgetSpec> =
         if (category == null) specs else specs.filter { it.category == category }
@@ -329,6 +369,12 @@ object DesktopWidgetGridMath {
     const val PORTRAIT_MIN_GRID_ROWS = 7
     const val PORTRAIT_DEFAULT_GRID_ROWS = 8
 
+    /** Maintain space for shortcut icon, caption and padding after a short viewport resize. */
+    fun landscapeCellHeight(availableHeight: Float, minimumShortcutHeight: Float, hasShortcuts: Boolean): Float {
+        val naturalHeight = availableHeight.coerceAtLeast(1f) / DEFAULT_GRID_ROWS
+        return if (hasShortcuts) maxOf(naturalHeight, minimumShortcutHeight) else naturalHeight
+    }
+
     fun clampInstance(
         instance: DesktopWidgetInstance,
         gridCols: Int = DEFAULT_GRID_COLS,
@@ -336,7 +382,7 @@ object DesktopWidgetGridMath {
     ): DesktopWidgetInstance {
         val safeCols = gridCols.coerceAtLeast(1)
         val safeRows = gridRows.coerceAtLeast(1)
-        val spec = DesktopWidgetCatalog.specOf(instance.type)
+        val spec = DesktopWidgetCatalog.specOf(instance)
         val minC = spec.minColSpan.coerceIn(1, safeCols)
         val maxC = spec.maxColSpan.coerceIn(minC, safeCols)
         val minR = spec.minRowSpan.coerceIn(1, safeRows)
@@ -390,6 +436,30 @@ object DesktopWidgetGridMath {
 
     fun canPlace(candidate: DesktopWidgetInstance, existing: List<DesktopWidgetInstance>): Boolean =
         existing.none { overlaps(candidate, it) }
+
+    /** Give the moved/resized widget priority. Reserve all unaffected widgets first,
+     * then relocate only the overlapping widgets to their nearest available cells. */
+    fun avoidWidgetCollisions(candidate: DesktopWidgetInstance, existing: List<DesktopWidgetInstance>,
+                              gridCols: Int = DEFAULT_GRID_COLS, gridRows: Int = DEFAULT_GRID_ROWS): List<DesktopWidgetInstance> {
+        val others = existing.filterNot { it.id == candidate.id }
+        val reserved = mutableListOf(candidate)
+        val displaced = mutableListOf<DesktopWidgetInstance>()
+        for (item in others) {
+            if (canPlace(item, reserved)) reserved.add(item) else displaced.add(item)
+        }
+        for (item in displaced) {
+            val maxRow = maxOf(gridRows, reserved.maxOf { it.row + it.rowSpan }, item.row + item.rowSpan)
+            val target = (0..maxRow).asSequence().flatMap { r ->
+                (0..(gridCols - item.colSpan).coerceAtLeast(0)).asSequence().map { c -> item.copy(col = c, row = r) }
+            }.filter { canPlace(it, reserved) }.minWithOrNull(compareBy<DesktopWidgetInstance>(
+                { kotlin.math.abs(it.col - item.col) + kotlin.math.abs(it.row - item.row) },
+                { if (it.row < item.row) 1 else 0 }, { kotlin.math.abs(it.row - item.row) }, { it.row }, { it.col }))
+                ?: item.copy(col = 0, row = maxRow)
+            reserved.add(target)
+        }
+        val byId = reserved.associateBy { it.id }
+        return existing.map { byId.getValue(it.id) }
+    }
 
     fun computeSizeClass(colSpan: Int, rowSpan: Int): WidgetSizeClass {
         val area = colSpan.coerceAtLeast(1) * rowSpan.coerceAtLeast(1)
@@ -467,12 +537,26 @@ object DesktopWidgetGridMath {
     /** Store adaptive width as a fraction of a 12-unit grid, independent of the desktop layout. */
     fun withAdaptiveSize(instance: DesktopWidgetInstance, cols: Int, rows: Int, gridCols: Int): DesktopWidgetInstance {
         val safeCols = gridCols.coerceAtLeast(1)
-        val minCols = minOf(2, safeCols)
-        val spec = DesktopWidgetCatalog.specOf(instance.type)
+        val spec = DesktopWidgetCatalog.specOf(instance)
+        val minCols = if (instance.type == DesktopWidgetType.SYSTEM_APP_WIDGET) ceilNativeSpan(spec.minColSpan, safeCols) else minOf(2, safeCols)
+        val maxCols = if (instance.type == DesktopWidgetType.SYSTEM_APP_WIDGET) ceilNativeSpan(spec.maxColSpan, safeCols).coerceAtLeast(minCols) else safeCols
         return instance.copy(
-            adaptiveWidthUnits = (cols.coerceIn(minCols, safeCols) * 12f / safeCols).roundToInt().coerceIn(1, 12),
+            adaptiveWidthUnits = (cols.coerceIn(minCols, maxCols) * 12f / safeCols).roundToInt().coerceIn(1, 12),
             adaptiveRowSpan = rows.coerceIn(spec.minRowSpan, spec.maxRowSpan),
         )
+    }
+
+    private fun ceilNativeSpan(span: Int, safeCols: Int) = kotlin.math.ceil(span * safeCols / 12.0).toInt().coerceIn(1, safeCols)
+
+    fun resizeCandidate(instance: DesktopWidgetInstance, cols: Int, rows: Int, gridCols: Int, adaptive: Boolean): DesktopWidgetInstance {
+        val safeCols = gridCols.coerceAtLeast(1)
+        val spec = DesktopWidgetCatalog.specOf(instance)
+        val native = instance.type == DesktopWidgetType.SYSTEM_APP_WIDGET
+        val minCols = if (adaptive && native) ceilNativeSpan(spec.minColSpan, safeCols) else if (adaptive) minOf(2, safeCols) else spec.minColSpan.coerceIn(1, safeCols)
+        val maxCols = if (adaptive && native) ceilNativeSpan(spec.maxColSpan, safeCols).coerceAtLeast(minCols) else if (adaptive) safeCols else spec.maxColSpan.coerceIn(minCols, safeCols)
+        val c = cols.coerceIn(minCols, maxCols)
+        val r = rows.coerceIn(spec.minRowSpan, spec.maxRowSpan)
+        return instance.copy(col = instance.col.coerceIn(0, safeCols - c), colSpan = c, rowSpan = r)
     }
 
     fun computePortraitLayout(
@@ -483,46 +567,41 @@ object DesktopWidgetGridMath {
     ): List<DesktopWidgetInstance> {
         if (instances.isEmpty()) return emptyList()
         val safeCols = portraitCols.coerceAtLeast(1)
-        val occupied = ArrayList<BooleanArray>(portraitRows.coerceAtLeast(1))
-        fun ensureRows(targetRows: Int) { while (occupied.size < targetRows) occupied.add(BooleanArray(safeCols)) }
-        ensureRows(portraitRows.coerceAtLeast(1))
-
         val priorities = preferred.keys.withIndex().associate { it.value to it.index }
         val ordered = instances.sortedWith(compareBy<DesktopWidgetInstance>({ priorities["widget_${it.id}"] ?: Int.MAX_VALUE }, { it.row }, { it.col }))
-        val result = ArrayList<DesktopWidgetInstance>(ordered.size)
-        for (item in ordered) {
+        val sized = ordered.map { item ->
             val (defaultC, defaultR) = portraitSpanFor(item.type, safeCols)
-            val spec = DesktopWidgetCatalog.specOf(item.type)
-            val spanC = if (item.adaptiveWidthUnits > 0) {
+            val spec = DesktopWidgetCatalog.specOf(item)
+            val native = item.type == DesktopWidgetType.SYSTEM_APP_WIDGET
+            val spanC = if (native) {
+                val minimum = ceilNativeSpan(spec.minColSpan, safeCols)
+                val maximum = ceilNativeSpan(spec.maxColSpan, safeCols).coerceAtLeast(minimum)
+                val desired = if (item.adaptiveWidthUnits > 0) item.adaptiveWidthUnits else spec.defaultColSpan
+                ceilNativeSpan(desired, safeCols).coerceIn(minimum, maximum)
+            } else if (item.adaptiveWidthUnits > 0) {
                 (item.adaptiveWidthUnits * safeCols / 12f).roundToInt().coerceIn(minOf(2, safeCols), safeCols)
             } else defaultC.coerceIn(1, safeCols)
-            val spanR = if (item.adaptiveRowSpan > 0) item.adaptiveRowSpan.coerceIn(spec.minRowSpan, spec.maxRowSpan) else defaultR
-            var placedCol = 0
-            var placedRow = 0
-            var found = false
-            preferred["widget_${item.id}"]?.let { (c, r) ->
-                val safeC = c.coerceIn(0, safeCols - spanC)
-                val safeR = r.coerceIn(0,500)
-                ensureRows(safeR + spanR)
-                if ((0 until spanR).all { dr -> (0 until spanC).all { dc -> !occupied[safeR + dr][safeC + dc] } }) {
-                    placedCol = safeC; placedRow = safeR; found = true
-                }
-            }
-            var r = 0
-            while (!found) {
-                ensureRows(r + spanR)
-                for (c in 0..(safeCols - spanC)) {
-                    val fits = (0 until spanR).all { dr -> (0 until spanC).all { dc -> !occupied[r + dr][c + dc] } }
-                    if (fits) {
-                        placedCol = c; placedRow = r; found = true; break
-                    }
-                }
-                if (!found) r++
-            }
-            for (dr in 0 until spanR) {
-                for (dc in 0 until spanC) occupied[placedRow + dr][placedCol + dc] = true
-            }
-            result.add(item.copy(col = placedCol, row = placedRow, colSpan = spanC, rowSpan = spanR))
+            val spanR = if (item.adaptiveRowSpan > 0) item.adaptiveRowSpan.coerceIn(spec.minRowSpan, spec.maxRowSpan) else if (native) spec.defaultRowSpan else defaultR
+            item.copy(colSpan = spanC, rowSpan = spanR)
+        }
+        val result = mutableListOf<DesktopWidgetInstance>()
+        val displaced = mutableListOf<Pair<DesktopWidgetInstance, Pair<Int, Int>?>>()
+        // All noncolliding explicitly positioned widgets keep their exact cells.
+        for (item in sized) {
+            val preferredCell = preferred["widget_${item.id}"]
+            val candidate = preferredCell?.let { (c, r) -> item.copy(col = c.coerceIn(0, safeCols - item.colSpan), row = r.coerceIn(0, 500)) }
+            if (candidate != null && canPlace(candidate, result)) result.add(candidate)
+            else displaced.add(item to preferredCell)
+        }
+        for ((item, position) in displaced) {
+            val maxRow = maxOf(portraitRows, result.maxOfOrNull { it.row + it.rowSpan } ?: 0, (position?.second ?: 0) + item.rowSpan)
+            val candidates = (0..maxRow).asSequence().flatMap { r ->
+                (0..(safeCols - item.colSpan)).asSequence().map { c -> item.copy(col = c, row = r) }
+            }.filter { canPlace(it, result) }
+            val chosen = if (position == null) candidates.firstOrNull() else candidates.minWithOrNull(compareBy<DesktopWidgetInstance>(
+                { kotlin.math.abs(it.col - position.first) + kotlin.math.abs(it.row - position.second) },
+                { if (it.row < position.second) 1 else 0 }, { it.row }, { it.col }))
+            result.add(chosen ?: item.copy(col = 0, row = maxRow))
         }
         return result
     }

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cast_all_devices">All devices</string>
+    <string name="cast_all_devices_hint">Activity across your connected devices.</string>
+    <string name="cast_device_tools">Device tools</string>
+    <string name="cast_device_tools_hint">Background connection lets you manage files without starting a cast.</string>
+</resources>

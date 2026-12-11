@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cast_quality_title">Cast audio quality</string>
+    <string name="cast_quality_smooth">Smooth · 128k</string>
+    <string name="cast_quality_standard">Standard · 256k</string>
+    <string name="cast_quality_high">High · 320k</string>
+    <string name="cast_quality_hint">AAC-LC · 48 kHz stereo · Applies when audio starts again.</string>
+    <string name="cast_blackout_mode_title">Screen-off mode</string>
+    <string name="cast_blackout_physical">Screen off first</string>
+    <string name="cast_blackout_pseudo">Black screen</string>
+    <string name="cast_blackout_mode_hint">Applies next time. If screen off fails, black screen starts automatically when an independent remote desktop is active. The panel stays on; double-tap to restore. Not available in mirroring.</string>
+</resources>

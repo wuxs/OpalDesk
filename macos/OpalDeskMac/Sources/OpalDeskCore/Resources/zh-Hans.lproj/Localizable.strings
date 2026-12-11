@@ -1,3 +1,5 @@
+"settings.cat.updates" = "软件更新";
+"hub.adb.background_connect" = "仅后台连接";
 /* Language & Locale */
 "lang.title" = "语言";
 "lang.section" = "语言与地区";
@@ -61,12 +63,12 @@
 "menu.rotate_cw" = "顺时针旋转 90°";
 "menu.request_idr" = "强制刷新关键帧 (IDR)";
 "menu.disconnect_home" = "断开并返回列表";
-"menu.quit_opaldesk" = "退出 OpalDesk";
+"menu.quit_opaldesk" = "退出 OpalCast";
 
 /* Device Hub & Sections */
 "hub.tab.devices" = "设备连接";
 "hub.tab.logs" = "诊断日志";
-"hub.title" = "OpalDesk 控制台";
+"hub.title" = "OpalCast 控制台";
 "hub.subtitle" = "连接 Android 设备，体验 DeX 多窗口、独立小窗与后台随行联动";
 "hub.picker.view" = "视图";
 "hub.default_mode" = "默认模式";
@@ -174,7 +176,7 @@
 "menubar.stop_rec_fmt" = "停录 %@";
 "menubar.rec_mp4" = "录制 MP4";
 "menubar.companion_ready" = "后台随行已连接 · 通知/剪贴板/文件就绪";
-"menubar.ready_title" = "OpalDesk 就绪";
+"menubar.ready_title" = "OpalCast 就绪";
 "menubar.ready_subtitle" = "选择下方设备或打开控制台开始连接";
 "menubar.section.adb" = "ADB 设备（USB / 无线调试）";
 "menubar.section.lan" = "无线局域网设备";
@@ -248,7 +250,7 @@
 "settings.ble.toggle" = "启用蓝牙靠近发现与一键拉起手机热点";
 "settings.ble.ready" = "蓝牙权限已就绪，正在低功耗扫描附近已信任的 Android 手机。";
 "settings.ble.off" = "当前 Mac 蓝牙处于关闭状态，开启蓝牙后即可使用蓝牙靠近发现与一键开热点。";
-"settings.ble.unauthorized" = "尚未获得蓝牙权限，请前往「系统设置 → 隐私与安全性 → 蓝牙」允许 OpalDesk。";
+"settings.ble.unauthorized" = "尚未获得蓝牙权限，请前往「系统设置 → 隐私与安全性 → 蓝牙」允许 OpalCast。";
 "settings.ble.unsupported" = "当前 Mac 硬件不支持低功耗蓝牙 (BLE)。";
 "settings.ble.unknown" = "正在检测蓝牙权限与硬件状态…";
 "settings.section.gestures" = "触控板边缘导航手势与双指旋转";
@@ -279,6 +281,9 @@
 "pairing.cancel_request" = "取消请求";
 "pairing.waiting" = "等待手机确认…";
 "pairing.trust_and_pair" = "信任指纹并请求配对";
+"pairing.reverse_action" = "手机扫描电脑二维码授权";
+"pairing.reverse_hint" = "在手机进入互联 → 分享 → 扫描电脑二维码授权，再选择仅本次允许或永久允许。";
+"pairing.reverse_error" = "无法确认手机的完整 TLS 证书指纹，请重新连接。";
 "pairing.resend" = "重新发送配对请求";
 
 /* Display Window & Banners */
@@ -294,7 +299,9 @@
 "display.rec.stop_a11y" = "停止录屏";
 "display.rec.start_a11y" = "开始录屏";
 "display.rec.pill_help" = "点击停止录制并保存 MP4";
-"display.exit_fullscreen" = "退出全屏";
+"display.exit_fullscreen" = "退出应用全屏";
+"display.toolbar_drag" = "拖动工具栏";
+"display.app_back" = "应用返回";
 "display.exit_fullscreen_help_fmt" = "退出远程应用全屏（%@）";
 "display.popout_count_fmt" = "小窗 %d/%d";
 "display.popout_help" = "打开手机应用或弹出独立小窗（最多 3 个）";
@@ -314,10 +321,10 @@
 "display.disconnect" = "断开";
 "display.disconnect_help" = "断开连接并返回控制台 (⌘⇧W)";
 "display.quit" = "退出";
-"display.quit_help" = "退出 OpalDesk (⌘⌥Q)";
+"display.quit_help" = "退出 OpalCast (⌘⌥Q)";
 "display.reason_fmt" = "原因：%@";
 "display.disconnect_return" = "断开并返回";
-"display.force_quit" = "退出 OpalDesk";
+"display.force_quit" = "退出 OpalCast";
 "display.status.connecting" = "正在建立低延迟连接…";
 "display.status.reconnecting_fmt" = "投屏连接已中断，正在尝试第 %d/5 次重连…";
 "display.status.waiting_frame" = "正在等待 Android 首个关键帧…";
@@ -594,7 +601,7 @@
 "shortcut.badge_count_fmt" = "%d 个已创建";
 "shortcut.clear_alert.title" = "移除当前目录全部快捷方式？";
 "shortcut.clear_alert.confirm" = "全部移除";
-"shortcut.clear_alert.msg_fmt" = "仅移除由 OpalDesk 生成的 .app 快捷方式（共 %d 项），不会影响目录内的其他文件。";
+"shortcut.clear_alert.msg_fmt" = "仅移除由 OpalCast 生成的 .app 快捷方式（共 %d 项），不会影响目录内的其他文件。";
 "shortcut.picker.dir" = "目标目录";
 "shortcut.dir.spotlight_short" = "Spotlight 目录";
 "shortcut.dir.desktop_short" = "桌面";
@@ -617,7 +624,7 @@
 "shortcut.footer.clear_dir" = "清空当前目录";
 "shortcut.footer.create_fmt" = "批量创建 (%d)";
 "shortcut.status.deleted_fmt" = "已删除快捷方式「%@」";
-"shortcut.status.removed_all_fmt" = "已移除 %d 个 OpalDesk 快捷方式";
+"shortcut.status.removed_all_fmt" = "已移除 %d 个 OpalCast 快捷方式";
 "shortcut.status.created_fmt" = "已在 %@ 创建 %d 个快捷方式";
 "shortcut.panel.prompt" = "选择目录";
 
@@ -788,7 +795,7 @@
 "app.ble.enabled_fmt" = "已为「%@」开启个人热点";
 "app.ble.ssid_fmt" = "热点名称：%@";
 "app.ble.addr_fmt" = "服务地址：%@:%d";
-"app.ble.join_hint" = "请在 Mac 顶部 Wi-Fi 菜单连入该热点，OpalDesk 正在 20 秒内自动探测并连接。";
+"app.ble.join_hint" = "请在 Mac 顶部 Wi-Fi 菜单连入该热点，OpalCast 正在 20 秒内自动探测并连接。";
 "app.ble.confirm_default" = "手机 ROM 限制后台自动开热点，已尝试在手机端唤起热点开关，请在手机确认开启后连入热点。";
 "app.ble.confirm_title" = "需要在手机端确认开启热点";
 "app.ble.confirm_toast" = "请在手机端确认开启个人热点";
@@ -816,16 +823,16 @@
 "app.controls.reloading_dpi_fmt" = "正在重载「%@」的显示 DPI…";
 "app.controls.input_switched_fmt" = "输入引擎已切换为：%@";
 "app.controls.mic_wait_connect" = "请等待投屏连接完成后再开启麦克风";
-"app.controls.mic_perm" = "请在系统设置 → 隐私与安全性 → 麦克风 中允许 OpalDesk";
+"app.controls.mic_perm" = "请在系统设置 → 隐私与安全性 → 麦克风 中允许 OpalCast";
 "app.controls.mic_err_fmt" = "无法开启麦克风：%@";
 "app.controls.cam_wait_connect" = "请等待投屏连接完成后再开启摄像头映射";
-"app.controls.cam_perm" = "请在系统设置 → 隐私与安全性 → 摄像头 中允许 OpalDesk";
+"app.controls.cam_perm" = "请在系统设置 → 隐私与安全性 → 摄像头 中允许 OpalCast";
 "app.controls.cam_err_fmt" = "无法开启摄像头：%@";
 "app.controls.file_disconnected" = "未连接到 Android 设备，无法发送文件";
 "app.feedback.connected_fmt" = "已连接 (%@)";
 "app.feedback.connecting_fmt" = "连接中 (%@)";
 "app.feedback.copied_report" = "已复制完整诊断日志报告";
-"app.feedback.export_title" = "导出 OpalDesk macOS 诊断日志";
+"app.feedback.export_title" = "导出 OpalCast macOS 诊断日志";
 "app.feedback.exported_fmt" = "已导出诊断日志：%@";
 "app.feedback.export_failed_fmt" = "导出诊断日志失败：%@";
 "app.feedback.cleared_logs" = "已清空本地客户端日志";
@@ -906,7 +913,28 @@
 "app.tools.apk_panel_prompt" = "预览并安装";
 "app.tools.apk_unsupported_fmt" = "不支持的安装包格式：%@";
 "app.tools.apk_remote_warning_fmt" = "此安装包已位于手机存储（%@），点击安装将直接调用手机端安装器，无需重复上传。";
-"app.tools.apk_disconnected" = "未连接到 Android 设备，请先连接投屏或等待后台随行上线";
+"app.tools.apk_disconnected" = "请选择设备并建立认证连接后安装，无需开启投屏。";
+"files.device.target" = "目标设备";
+"files.device.choose" = "选择设备";
+"files.device.online" = "在线";
+"files.device.offline" = "离线";
+"files.device.reconnect" = "重新连接";
+"files.device.cast_conflict" = "已有其他设备正在投屏，请先停止该设备投屏再打开此应用窗口。";
+"files.device.online_count" = "%d 台设备在线";
+"hub.device.notifications" = "多设备通知";
+"hub.device.notification_hint" = "通知操作仅发送至发布通知的设备。";
+"hub.device.notification_disabled" = "通知同步已关闭。";
+"hub.device.notification_empty" = "暂无通知";
+"hub.device.clipboard_receive" = "复制远程文本";
+"hub.device.clipboard_send" = "发送本机文本";
+"hub.device.clipboard_image" = "图片";
+"hub.device.clipboard_receive_image" = "复制远程图片";
+"hub.device.clipboard_send_image" = "发送本机图片";
+"hub.device.clipboard_unavailable" = "暂无可用文本，或原设备已断开";
+"files.device.casting" = "正在投屏";
+"files.transfer.retry" = "从头重试";
+"files.transfer.retry_same_device" = "请重新连接原目标设备后重试传输。";
+"files.transfer.destination_busy" = "目标路径已存在文件或被其他下载任务占用。";
 "app.tools.apk_uploading_fmt" = "正在上传 %@…";
 "app.tools.apk_uploading_pct_fmt" = "正在上传 %@（%d%%）";
 "app.tools.apk_verifying" = "上传完毕，等待手机端校验落盘…";
@@ -1006,3 +1034,11 @@
 "profile.badge.work" = "工作";
 "profile.badge.private" = "隐私";
 "profile.badge.secondary_fmt" = "用户 %d";
+"workspace.device_search" = "搜索设备";
+"workspace.settings_search" = "搜索设置";
+"workspace.back_devices" = "返回设备";
+"workspace.layout" = "布局";
+"workspace.list" = "列表";
+"workspace.grid" = "网格";
+"workspace.large" = "大图卡片";
+"workspace.no_matches" = "未找到匹配设置";

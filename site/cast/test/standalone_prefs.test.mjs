@@ -41,6 +41,19 @@ test('favorites toggle preserves insertion order and sorts favorite apps first',
   assert.deepEqual(store.listFavorites(dev).map((x) => x.pkg), ['com.a']);
 });
 
+test('compact custom popout keeps the saved window size and encoder-safe stream dimensions', () => {
+  const store = createStandalonePrefsStore({ storage: createMemoryStorage() });
+  store.updatePref('dev', 'com.compact', {
+    preferredPreset: 'custom',
+    customWidth: 360,
+    customHeight: 280,
+  });
+  const geo = resolvePopoutLaunchGeometry(store.getPref('dev', 'com.compact'));
+  assert.equal(geo.winWidth, 360);
+  assert.equal(geo.winHeight, 280);
+  assert.ok(geo.streamWidth >= 480 && geo.streamHeight >= 480);
+});
+
 test('resolvePopoutLaunchGeometry respects preset, custom DPI, custom window size, and compatibility mode', () => {
   const tabletGeo = resolvePopoutLaunchGeometry({ preferredPreset: 'tablet', customDpi: 240, pinnedOnTop: true });
   assert.equal(tabletGeo.winWidth, POPOUT_ASPECT_PRESETS.tablet.winWidth);

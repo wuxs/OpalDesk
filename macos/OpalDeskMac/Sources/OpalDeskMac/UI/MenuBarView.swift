@@ -536,7 +536,7 @@ public struct MenuBarView: View {
                 spacing: OpalSpacing.xs
             ) {
                 ForEach(favorites.prefix(6)) { fav in
-                    let isOpen = model.isPopoutActive(pkg: fav.pkg, userId: fav.userId)
+                    let isOpen = model.isPopoutActive(pkg: fav.pkg, userId: fav.userId, deviceKey: fav.deviceKey)
                     Button {
                         model.openAppPopoutForRemotePackage(
                             packageName: fav.pkg,

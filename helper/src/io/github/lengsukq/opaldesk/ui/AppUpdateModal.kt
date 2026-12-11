@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,11 +19,15 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +44,61 @@ import io.github.lengsukq.opaldesk.update.AppUpdateLogic
 import io.github.lengsukq.opaldesk.update.AppUpdateManager
 import kotlin.math.roundToInt
 
+@Composable
+private fun UpdateReminderActions(
+    secondaryLabel: String,
+    primaryLabel: String,
+    primaryAccent: Color,
+    onSecondary: () -> Unit,
+    onPrimary: () -> Unit,
+) {
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        if (maxWidth < 300.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OpalButton(primaryLabel, onPrimary, Modifier.fillMaxWidth(), accent = primaryAccent)
+                OpalButton(secondaryLabel, onSecondary, Modifier.fillMaxWidth(), accent = OpalPalette.TextSecondary, filled = false)
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OpalButton(secondaryLabel, onSecondary, Modifier.weight(1f), accent = OpalPalette.TextSecondary, filled = false)
+                OpalButton(primaryLabel, onPrimary, Modifier.weight(1.2f), accent = primaryAccent)
+            }
+        }
+    }
+}
+
+/** Single foreground host wins the startup reminder, without interrupting pairing or auto-entry. */
+@Composable
+fun StartupUpdatePrompt(canShow: Boolean, manualUpdateVisible: Boolean = false) {
+    val ctx = LocalContext.current
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsState()
+    val pending by AppUpdateManager.startupReminder.collectAsState()
+    val state by AppUpdateManager.stateFlow.collectAsState()
+    val autoCheck by AppPrefs.autoCheckUpdateFlow.collectAsState()
+    val portal = LocalOpalModalPortal.current
+    var visible by remember { mutableStateOf(false) }
+    val releaseTag = when (val s = state) {
+        is AppUpdateManager.UpdateState.UpdateAvailable -> s.release.tagName
+        is AppUpdateManager.UpdateState.ReadyToInstall -> s.release.tagName
+        else -> null
+    }
+    LaunchedEffect(Unit) { AppUpdateManager.maybeSilentCheckOnStartup(ctx) }
+    LaunchedEffect(pending, releaseTag, canShow, manualUpdateVisible, autoCheck, lifecycleState, portal?.hasOpenModal) {
+        val tag = pending ?: return@LaunchedEffect
+        if (!autoCheck || manualUpdateVisible) {
+            AppUpdateManager.consumeStartupReminder(tag)
+        } else if (canShow && lifecycleState == Lifecycle.State.RESUMED && portal?.hasOpenModal != true && tag == releaseTag) {
+            visible = AppUpdateManager.consumeStartupReminder(tag)
+        }
+    }
+    if (visible) {
+        OpalPortalDialog(modalKey = "startup-update", dismissible = state !is AppUpdateManager.UpdateState.Downloading,
+            onDismissRequest = { visible = false }) {
+            AppUpdateModal(onDismiss = { visible = false }, startupPrompt = true)
+        }
+    }
+}
+
 /**
  * Apple Liquid Glass in-app update dialog supporting changelog preview, live streaming APK
  * download progress with cancellation, download route switching (Direct / China mirrors),
@@ -47,6 +107,7 @@ import kotlin.math.roundToInt
 @Composable
 fun AppUpdateModal(
     onDismiss: () -> Unit,
+    startupPrompt: Boolean = false,
 ) {
     val ctx = LocalContext.current
     val currentVersion = remember(ctx) { AppUpdateManager.getCurrentVersionName(ctx) }
@@ -90,6 +151,7 @@ fun AppUpdateModal(
                     indication = null,
                     interactionSource = remember { MutableInteractionSource() },
                 ) {}
+                .desktopVerticalScroll(rememberScrollState())
                 .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
@@ -145,7 +207,7 @@ fun AppUpdateModal(
                         .clip(RoundedCornerShape(14.dp))
                         .background(OpalPalette.ChipFill)
                         .border(0.75.dp, OpalPalette.BorderHairline, RoundedCornerShape(14.dp))
-                        .verticalScroll(rememberScrollState())
+                        .desktopVerticalScroll(rememberScrollState())
                         .padding(12.dp),
                 ) {
                     OpalText(
@@ -182,28 +244,13 @@ fun AppUpdateModal(
                 }
 
                 is AppUpdateManager.UpdateState.UpdateAvailable -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OpalButton(
-                            label = stringResource(R.string.update_ignore_btn),
-                            filled = false,
-                            accent = OpalPalette.TextSecondary,
-                            onClick = {
-                                AppUpdateManager.ignoreRelease(ctx, s.release.tagName)
-                                onDismiss()
-                            },
-                            modifier = Modifier.weight(1f),
-                        )
-                        OpalButton(
-                            label = stringResource(R.string.update_download_install_btn),
-                            filled = true,
-                            accent = OpalPalette.AccentBlue,
-                            onClick = { AppUpdateManager.startDownload(ctx, s.release) },
-                            modifier = Modifier.weight(1.4f),
-                        )
-                    }
+                    UpdateReminderActions(
+                        secondaryLabel = stringResource(R.string.update_snooze_7_days),
+                        primaryLabel = stringResource(if (startupPrompt) R.string.update_go_update else R.string.update_download_install_btn),
+                        primaryAccent = OpalPalette.AccentBlue,
+                        onSecondary = { AppUpdateManager.snoozeReminder(ctx); onDismiss() },
+                        onPrimary = { AppUpdateManager.startDownload(ctx, s.release) },
+                    )
                 }
 
                 is AppUpdateManager.UpdateState.Downloading -> {
@@ -274,27 +321,16 @@ fun AppUpdateModal(
                             lineHeight = 17.sp,
                             color = OpalPalette.TextSecondary,
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OpalButton(
-                                label = stringResource(R.string.update_later),
-                                filled = false,
-                                accent = OpalPalette.TextSecondary,
-                                onClick = onDismiss,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OpalButton(
-                                label = stringResource(R.string.update_install_now),
-                                filled = true,
-                                accent = OpalPalette.AccentEmerald,
-                                onClick = {
-                                    AppUpdateManager.installDownloadedApk(ctx, s.apkFilePath)
-                                },
-                                modifier = Modifier.weight(1.4f),
-                            )
-                        }
+                        UpdateReminderActions(
+                            secondaryLabel = stringResource(if (startupPrompt) R.string.update_snooze_7_days else R.string.update_later),
+                            primaryLabel = stringResource(if (startupPrompt) R.string.update_go_update else R.string.update_install_now),
+                            primaryAccent = OpalPalette.AccentEmerald,
+                            onSecondary = {
+                                if (startupPrompt) AppUpdateManager.snoozeReminder(ctx)
+                                onDismiss()
+                            },
+                            onPrimary = { AppUpdateManager.installDownloadedApk(ctx, s.apkFilePath) },
+                        )
                     }
                 }
 

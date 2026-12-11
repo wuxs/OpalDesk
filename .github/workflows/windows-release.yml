@@ -21,7 +21,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Build, Test & Package OpalDesk Windows Installers
+      - name: Build, Test & Package OpalCast Windows Installers
         id: package_windows
         shell: bash
         env:
@@ -64,8 +64,8 @@ jobs:
           fi
 
           mkdir -p build/out
-          SETUP_NAME="OpalDesk_${TAG}-windows-x64-setup.exe"
-          MSI_NAME="OpalDesk_${TAG}-windows-x64.msi"
+          SETUP_NAME="OpalCast_${TAG}-windows-x64-setup.exe"
+          MSI_NAME="OpalCast_${TAG}-windows-x64.msi"
           cp -f "$NSIS_EXE" "build/out/$SETUP_NAME"
           cp -f "$MSI_PKG" "build/out/$MSI_NAME"
 
@@ -85,6 +85,6 @@ jobs:
           else
             gh release create "$TARGET_TAG" "$WIN_SETUP_PATH" "$WIN_MSI_PATH" \
               --repo "$REPO" \
-              --title "OpalDesk ${TARGET_TAG}" \
+              --title "OpalCast Windows ${TARGET_TAG}" \
               --generate-notes
           fi

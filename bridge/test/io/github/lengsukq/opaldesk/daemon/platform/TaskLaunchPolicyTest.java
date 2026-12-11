@@ -291,4 +291,84 @@ public class TaskLaunchPolicyTest {
         assertFalse(TaskLaunchPolicy.shouldMoveExternalDesktopDisplayToTopOnLaunch(false));
         assertTrue(TaskLaunchPolicy.shouldMoveExternalDesktopDisplayToTopOnLaunch(true));
     }
+
+    @Test
+    public void recentsExclusionFlagAndCleanLaunchPolicyWorkDeterministically() {
+        int base = 0x10010000;
+        assertEquals(base, TaskLaunchPolicy.applyRecentsExclusionFlag(base, false));
+        assertEquals(base | TaskLaunchPolicy.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS,
+                TaskLaunchPolicy.applyRecentsExclusionFlag(base, true));
+
+        // Pre-existing Display-0 task lacking EXCLUDE_FROM_RECENTS requires clean cold launch when enabled
+        assertTrue(TaskLaunchPolicy.shouldCleanLaunchForRecentsExclusion(true, -1, false, 100, -1, 0, false));
+        // Already excluded task or disabled toggle must NOT force clean launch
+        assertFalse(TaskLaunchPolicy.shouldCleanLaunchForRecentsExclusion(true, -1, false, 100, -1, 0, true));
+        assertFalse(TaskLaunchPolicy.shouldCleanLaunchForRecentsExclusion(false, -1, false, 100, -1, 0, false));
+        // Hibernated OpalDesk task (existingTaskId > 0) must NOT be killed
+        assertFalse(TaskLaunchPolicy.shouldCleanLaunchForRecentsExclusion(true, 100, false, 100, -1, 0, false));
+
+        // Task moved back to host Display 0 is distinguished from VirtualDisplay tasks
+        assertTrue(TaskLaunchPolicy.isTaskMovedToHostDisplay(0, 18));
+        assertFalse(TaskLaunchPolicy.isTaskMovedToHostDisplay(18, 18));
+        assertFalse(TaskLaunchPolicy.isTaskMovedToHostDisplay(-1, 18));
+
+        assertEquals(
+                "io.github.lengsukq.opaldesk.EXTRA_EXCLUDE_FROM_RECENTS",
+                TaskLaunchPolicy.EXTRA_EXCLUDE_FROM_RECENTS);
+        Map<String, Object> excludeExtras = new LinkedHashMap<>();
+        excludeExtras.put(TaskLaunchPolicy.EXTRA_EXCLUDE_FROM_RECENTS, true);
+        String[] excludeCmd = TaskLaunchPolicy.buildAmStartArgs(
+                "com.kasm.shell/.WebEntryActivity",
+                18,
+                TaskLaunchPolicy.WINDOWING_MODE_FULLSCREEN,
+                TaskLaunchPolicy.applyRecentsExclusionFlag(0x10010000, true),
+                excludeExtras,
+                0,
+                "com.kasm.shell.OPEN_APP",
+                "kasmweb://app/app-c439e8907c17");
+        assertEquals(
+                Arrays.asList(
+                        "am", "start",
+                        "--display", "18",
+                        "--windowingMode", "1",
+                        "-f", "0x10810000",
+                        "-a", "com.kasm.shell.OPEN_APP",
+                        "-d", "kasmweb://app/app-c439e8907c17",
+                        "-n", "com.kasm.shell/.WebEntryActivity",
+                        "--ez", TaskLaunchPolicy.EXTRA_EXCLUDE_FROM_RECENTS, "true"),
+                Arrays.asList(excludeCmd));
+    }
+
+    @Test
+    public void shortcutActionAndDataUriValidationAndAmStartArgs() {
+        assertTrue(TaskLaunchPolicy.isSafeProviderAuthority("com.kasm.shell.opaldesk.shortcuts"));
+        assertFalse(TaskLaunchPolicy.isSafeProviderAuthority("nodot"));
+        assertFalse(TaskLaunchPolicy.isSafeProviderAuthority("com.bad/path"));
+        assertFalse(TaskLaunchPolicy.isSafeProviderAuthority(".leading.dot"));
+        assertTrue(TaskLaunchPolicy.isSafeLaunchAction("com.kasm.shell.OPEN_APP"));
+        assertFalse(TaskLaunchPolicy.isSafeLaunchAction("bad; rm -rf /"));
+        assertTrue(TaskLaunchPolicy.isSafeLaunchDataUri("kasmweb://app/app-c439e8907c17"));
+        assertFalse(TaskLaunchPolicy.isSafeLaunchDataUri("kasmweb://app/bad uri"));
+        assertFalse(TaskLaunchPolicy.isSafeLaunchDataUri("no-scheme"));
+
+        String[] cmd = TaskLaunchPolicy.buildAmStartArgs(
+                "com.kasm.shell/.WebEntryActivity",
+                18,
+                TaskLaunchPolicy.WINDOWING_MODE_FULLSCREEN,
+                0x10810000,
+                null,
+                0,
+                "com.kasm.shell.OPEN_APP",
+                "kasmweb://app/app-c439e8907c17");
+        assertEquals(
+                Arrays.asList(
+                        "am", "start",
+                        "--display", "18",
+                        "--windowingMode", "1",
+                        "-f", "0x10810000",
+                        "-a", "com.kasm.shell.OPEN_APP",
+                        "-d", "kasmweb://app/app-c439e8907c17",
+                        "-n", "com.kasm.shell/.WebEntryActivity"),
+                Arrays.asList(cmd));
+    }
 }

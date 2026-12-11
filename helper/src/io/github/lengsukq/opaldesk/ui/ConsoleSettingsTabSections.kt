@@ -2,25 +2,34 @@ package io.github.lengsukq.opaldesk.ui
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.BridgeClient
+import io.github.lengsukq.opaldesk.BridgeService
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.cast.BleNearbyRuntimeState
 import io.github.lengsukq.opaldesk.cast.BleNearbyService
@@ -44,9 +53,11 @@ internal fun ConsoleNotificationAndCompanionCard(
     onBumpPermTick: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    MacGlassSectionCard(
-        modifier = Modifier.consoleSearchAnchor(navController, ConsoleSectionKeys.NOTIFICATIONS_COMPANION),
-        contentPadding = PaddingValues(15.dp),
+    OpalCollapsibleSectionCard(
+        title = stringResource(R.string.console_companion_title),
+        subtitle = stringResource(R.string.console_companion_summary),
+        sectionKey = ConsoleSectionKeys.NOTIFICATIONS_COMPANION,
+        controller = navController,
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -349,7 +360,6 @@ internal fun ConsoleEngineLowLevelCard(
     effectiveQuota: Int,
     inputBlocked: Boolean,
     navController: ConsoleNavigationController?,
-    onStopEngine: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val backendShort = when (status.inputBackendMode) {
@@ -396,7 +406,6 @@ internal fun ConsoleEngineLowLevelCard(
                 BridgeClient.updateCompositorConfigAsync(inputBackendMode = mode)
             },
         )
-        StylusCompatibilitySetting()
 
         Spacer(Modifier.height(14.dp))
         OpalText(
@@ -423,9 +432,22 @@ internal fun ConsoleEngineLowLevelCard(
                 inputBlocked = false,
             )
         }
+    }
+}
 
+@Composable
+internal fun ConsoleSessionMaintenanceCard(
+    status: DaemonStatus,
+    navController: ConsoleNavigationController?,
+    onStopEngine: () -> Unit,
+) {
+    OpalCollapsibleSectionCard(
+        title = stringResource(R.string.console_maintenance_title),
+        subtitle = stringResource(R.string.console_maintenance_summary),
+        sectionKey = ConsoleSectionKeys.MAINTENANCE,
+        controller = navController,
+    ) {
         if (status.connected) {
-            Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 OpalButton(
                     label = stringResource(R.string.dash_hero_close_all_windows),
@@ -443,6 +465,90 @@ internal fun ConsoleEngineLowLevelCard(
                     onClick = onStopEngine,
                     modifier = Modifier.weight(1f),
                 )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        PrepareUninstallControl(engineConnected = status.connected)
+    }
+}
+
+@Composable
+private fun PrepareUninstallControl(engineConnected: Boolean) {
+    val ctx = LocalContext.current
+    var showConfirm by remember { mutableStateOf(false) }
+    var keepConfig by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    OpalButton(
+        label = stringResource(R.string.settings_clean_uninstall),
+        filled = false,
+        accent = OpalPalette.AccentDanger,
+        compact = true,
+        enabled = engineConnected && !busy,
+        modifier = Modifier.fillMaxWidth(),
+        onClick = { keepConfig = true; showConfirm = true },
+    )
+    if (!engineConnected && !busy) {
+        OpalText(text = stringResource(R.string.settings_uninstall_requires_engine), fontSize = 11.sp, color = OpalPalette.TextSecondary)
+    }
+    if (showConfirm) {
+        OpalPortalDialog(
+            modalKey = "clean_uninstall",
+            dismissible = !busy,
+            onDismissRequest = { if (!busy) showConfirm = false },
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {
+                        if (!busy) showConfirm = false
+                    }
+                    .padding(20.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+            MacGlassSectionCard(
+                modifier = Modifier.widthIn(max = 380.dp)
+                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {},
+            ) {
+                OpalText(text = stringResource(R.string.settings_clean_uninstall), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(10.dp))
+                OpalText(text = stringResource(R.string.settings_clean_uninstall_desc), fontSize = 12.sp, color = OpalPalette.TextSecondary)
+                Spacer(Modifier.height(10.dp))
+                OpalSwitchRow(
+                    title = stringResource(R.string.settings_uninstall_keep_config),
+                    subtitle = stringResource(R.string.settings_uninstall_keep_config_desc),
+                    checked = keepConfig,
+                    enabled = !busy,
+                    onCheckedChange = { keepConfig = it },
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OpalButton(label = stringResource(android.R.string.cancel), filled = false, enabled = !busy, modifier = Modifier.weight(1f), onClick = { showConfirm = false })
+                    OpalButton(
+                        label = stringResource(R.string.settings_clean_uninstall),
+                        accent = OpalPalette.AccentDanger,
+                        enabled = !busy,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            busy = true
+                            BridgeService.prepareUninstall(ctx, keepConfig) { cleaned ->
+                                busy = false
+                                showConfirm = false
+                                if (cleaned) {
+                                    val intent = android.content.Intent(
+                                        android.content.Intent.ACTION_DELETE,
+                                        android.net.Uri.parse("package:${ctx.packageName}"),
+                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    runCatching { ctx.startActivity(intent) }.onFailure {
+                                        Toast.makeText(ctx, R.string.settings_uninstall_open_failed, Toast.LENGTH_LONG).show()
+                                    }
+                                } else {
+                                    Toast.makeText(ctx, R.string.settings_uninstall_cleanup_failed, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                    )
+                }
+            }
             }
         }
     }

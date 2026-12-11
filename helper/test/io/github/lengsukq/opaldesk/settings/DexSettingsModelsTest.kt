@@ -54,6 +54,18 @@ class DexSettingsModelsTest {
     }
 
     @Test
+    fun aboutCanBeFoundByNameVersionBuildAndRepositoryWithoutOpeningDiagnostics() {
+        listOf("关于", "ABOUT", "软件信息", "源码", "Build number", "github", "OpalDesk").forEach { query ->
+            assertEquals(query, listOf(DexSettingsCategory.ABOUT), filterDexSettingsCategories(query))
+        }
+        listOf("应用版本", "构建号", "Build number", "github").forEach { query ->
+            assertEquals(query, listOf(DexSettingsCategory.ABOUT), DexSettingsSearchIndex.search(query).map { it.category })
+        }
+        assertEquals(DexSettingsCategory.ABOUT, DexSettingsSearchIndex.search("Version").first().category)
+        assertEquals(DexSettingsCategory.SYSTEM_DIAG, DexSettingsSearchIndex.search("协议版本").single().category)
+    }
+
+    @Test
     fun catalogProvidesMetadataForEveryCategory() {
         assertEquals(DexSettingsCategory.entries.toSet(), DexSettingsCatalog.allMeta.map { it.category }.toSet())
         for (category in DexSettingsCategory.entries) {
@@ -70,8 +82,6 @@ class DexSettingsModelsTest {
         assertEquals(DockSizePreset.STANDARD, defaults.sizePreset)
         assertTrue(defaults.floatingStyle)
         assertFalse(defaults.autoHide)
-        assertTrue(defaults.showSearchButton)
-        assertTrue(defaults.showSettingsButton)
         assertTrue(defaults.showRunningApps)
         assertTrue(defaults.showRunningDots)
         assertEquals(DockGlassStyle.BALANCED, defaults.glassStyle)
@@ -106,12 +116,12 @@ class DexSettingsModelsTest {
             listOf(DockSizePreset.COMPACT, DockSizePreset.STANDARD, DockSizePreset.LARGE),
             DockSizePreset.entries,
         )
-        val compactScale = DockCustomizationConfig(sizePreset = DockSizePreset.COMPACT).toDockScale()
-        val standardScale = DockCustomizationConfig(sizePreset = DockSizePreset.STANDARD).toDockScale()
-        val largeScale = DockCustomizationConfig(sizePreset = DockSizePreset.LARGE).toDockScale()
-        assertEquals(0.84f, compactScale, 0.0001f)
+        val compactScale = io.github.lengsukq.opaldesk.compositor.DockAppearancePolicy.sizePresetScale(DockSizePreset.COMPACT)
+        val standardScale = io.github.lengsukq.opaldesk.compositor.DockAppearancePolicy.sizePresetScale(DockSizePreset.STANDARD)
+        val largeScale = io.github.lengsukq.opaldesk.compositor.DockAppearancePolicy.sizePresetScale(DockSizePreset.LARGE)
+        assertEquals(0.85f, compactScale, 0.0001f)
         assertEquals(1.00f, standardScale, 0.0001f)
-        assertEquals(1.20f, largeScale, 0.0001f)
+        assertEquals(1.18f, largeScale, 0.0001f)
         assertTrue(compactScale < standardScale && standardScale < largeScale)
 
         assertEquals(
