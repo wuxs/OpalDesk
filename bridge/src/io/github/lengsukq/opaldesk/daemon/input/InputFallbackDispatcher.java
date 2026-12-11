@@ -20,16 +20,6 @@ public final class InputFallbackDispatcher {
         boolean isSystemInjectorAvailable();
         boolean injectViaSystem(Object ev, int displayId) throws Exception;
         boolean injectViaUhid(Object ev, int displayId, String vdUniqueId, int dispW, int dispH);
-
-        /**
-         * Origin-aware UHID injection. Defaults to the legacy 5-arg path so existing adapters and
-         * tests keep compiling; the production adapter overrides this to pass the classified
-         * pointer origin (external mouse vs hardware touchpad) into {@code UhidInputDevice}.
-         */
-        default boolean injectViaUhid(
-                Object ev, int displayId, String vdUniqueId, int dispW, int dispH, int pointerOrigin) {
-            return injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH);
-        }
     }
 
     public interface StatusListener {
@@ -79,6 +69,27 @@ public final class InputFallbackDispatcher {
         return lastInjectStatus;
     }
 
+    /** 原生鼠标只能使用系统注入；cursorless UHID 会丢失按钮和 hover 语义。 */
+    public boolean dispatchNativeMouse(Object ev, int displayId) {
+        String reason = "system injector unavailable";
+        if (config.getInputBackendMode() == BridgeProtocol.INPUT_BACKEND_UHID) {
+            reason = "UHID explicitly selected";
+        } else if (adapter.isSystemInjectorAvailable()) {
+            try {
+                if (adapter.injectViaSystem(ev, displayId)) return true;
+                reason = "system injection returned false";
+            } catch (Exception e) {
+                reason = UhidProtocol.unwrapThrowableMessage(e);
+            }
+        }
+        long nowMs = System.nanoTime() / 1_000_000L;
+        if (lastInjectWarnMs == 0L || nowMs - lastInjectWarnMs >= INJECT_WARN_COOLDOWN_MS) {
+            lastInjectWarnMs = nowMs;
+            System.err.println("OPALDESK_NATIVE_MOUSE_INJECT_WARN displayId=" + displayId + ": " + reason);
+        }
+        return false;
+    }
+
     public boolean dispatch(Object ev, int displayId, String vdUniqueId, int dispW, int dispH) {
         return dispatch(ev, displayId, vdUniqueId, dispW, dispH, true);
     }
@@ -90,18 +101,6 @@ public final class InputFallbackDispatcher {
             int dispW,
             int dispH,
             boolean allowAutoUhidFallback) {
-        return dispatch(ev, displayId, vdUniqueId, dispW, dispH, allowAutoUhidFallback,
-                BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
-    }
-
-    public boolean dispatch(
-            Object ev,
-            int displayId,
-            String vdUniqueId,
-            int dispW,
-            int dispH,
-            boolean allowAutoUhidFallback,
-            int pointerOrigin) {
         int backend = config.getInputBackendMode();
         boolean uhidTried = false;
         if (backend == BridgeProtocol.INPUT_BACKEND_UHID
@@ -112,7 +111,7 @@ public final class InputFallbackDispatcher {
                 return true;
             }
             uhidTried = true;
-            if (adapter.injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH, pointerOrigin)) {
+            if (adapter.injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH)) {
                 updateInjectStatus(BridgeProtocol.INJECT_STATUS_UHID);
                 return true;
             }
@@ -150,7 +149,7 @@ public final class InputFallbackDispatcher {
         // silent boolean false return on HyperOS / Android 17 InputDispatcher, or missing AIDL method).
         if (backend == BridgeProtocol.INPUT_BACKEND_AUTO && !uhidTried) {
             uhidTried = true;
-            if (adapter.injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH, pointerOrigin)) {
+            if (adapter.injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH)) {
                 boolean firstFallback = false;
                 synchronized (stateLock) {
                     if (!uhidAutoActivated) {

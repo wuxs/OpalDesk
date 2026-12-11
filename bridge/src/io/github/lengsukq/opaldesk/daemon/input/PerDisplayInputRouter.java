@@ -100,17 +100,7 @@ public final class PerDisplayInputRouter {
             @Override
             public boolean injectViaUhid(Object ev, int displayId, String vdUniqueId, int dispW, int dispH) {
                 if (!(ev instanceof InputEvent)) return false;
-                return PerDisplayInputRouter.this.injectViaUhid(
-                        (InputEvent) ev, displayId, vdUniqueId, dispW, dispH,
-                        io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
-            }
-
-            @Override
-            public boolean injectViaUhid(
-                    Object ev, int displayId, String vdUniqueId, int dispW, int dispH, int pointerOrigin) {
-                if (!(ev instanceof InputEvent)) return false;
-                return PerDisplayInputRouter.this.injectViaUhid(
-                        (InputEvent) ev, displayId, vdUniqueId, dispW, dispH, pointerOrigin);
+                return PerDisplayInputRouter.this.injectViaUhid((InputEvent) ev, displayId, vdUniqueId, dispW, dispH);
             }
         });
     }
@@ -189,8 +179,7 @@ public final class PerDisplayInputRouter {
             float[] pressures) {
         return injectWindowMotion(
                 ws, action, downTime, eventTime, source, buttonState, actionButton,
-                hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures, 0, null, null,
-                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
+                hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures, 0, null, null);
     }
 
     public boolean injectWindowMotion(
@@ -211,49 +200,35 @@ public final class PerDisplayInputRouter {
             int motionFlags,
             float[] touchMajors,
             float[] touchMinors) {
-        return injectWindowMotion(
-                ws, action, downTime, eventTime, source, buttonState, actionButton,
+        return injectWindowMotion(ws, action, downTime, eventTime, source, buttonState, actionButton,
                 hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures,
-                motionFlags, touchMajors, touchMinors,
-                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
+                motionFlags, touchMajors, touchMinors, false, 0);
     }
 
     public boolean injectWindowMotion(
-            WindowSession ws,
-            int action,
-            long downTime,
-            long eventTime,
-            int source,
-            int buttonState,
-            int actionButton,
-            float hScroll,
-            float vScroll,
-            int[] pointerIds,
-            int[] toolTypes,
-            float[] xs,
-            float[] ys,
-            float[] pressures,
-            int motionFlags,
-            float[] touchMajors,
-            float[] touchMinors,
-            int pointerOrigin) {
+            WindowSession ws, int action, long downTime, long eventTime, int source,
+            int buttonState, int actionButton, float hScroll, float vScroll,
+            int[] pointerIds, int[] toolTypes, float[] xs, float[] ys, float[] pressures,
+            int motionFlags, float[] touchMajors, float[] touchMinors,
+            boolean nativeMouse, int metaState) {
         if (ws == null || !ws.isLive() || ws.displayId <= 0 || pointerIds == null || pointerIds.length == 0) {
             return false;
         }
         int masked = action & MotionEvent.ACTION_MASK;
+        boolean isMouse = (source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+                || (toolTypes.length > 0 && toolTypes[0] == MotionEvent.TOOL_TYPE_MOUSE);
+        nativeMouse = nativeMouse && isMouse;
         if (masked == MotionEvent.ACTION_BUTTON_PRESS || masked == MotionEvent.ACTION_BUTTON_RELEASE) {
             if (masked == MotionEvent.ACTION_BUTTON_PRESS && actionButton == MotionEvent.BUTTON_BACK) {
                 return sendBackToWindow(ws);
             }
-            return true;
+            if (!MouseRoutingPolicy.isInjectableGenericMotionAction(masked, nativeMouse)
+                    || !MouseRoutingPolicy.shouldDeliverNativeButton(actionButton)) return true;
         }
         boolean isPassiveHover = MouseRoutingPolicy.isPassiveHoverAction(masked);
-        if (isPassiveHover && dispatcher.isUsingUhid()) {
+        if (!nativeMouse && isPassiveHover && dispatcher.isUsingUhid()) {
             return true;
         }
-
-        boolean isMouse = (source & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
-                || (toolTypes.length > 0 && toolTypes[0] == MotionEvent.TOOL_TYPE_MOUSE);
         if (MouseRoutingPolicy.shouldSuppressSideNavigationMouseTouch(
                 masked, isMouse, buttonState, activeSideNavMouseSuppression)) {
             if (masked == MotionEvent.ACTION_DOWN) {
@@ -344,7 +319,7 @@ public final class PerDisplayInputRouter {
         }
         boolean isScroll = (masked == MotionEvent.ACTION_SCROLL);
         boolean mapMouseClickToTouch = !isScroll && MouseRoutingPolicy.shouldMapPrimaryMouseClickToTouch(
-                masked, isMouse, buttonState, activeMouseTouchEmulation);
+                masked, isMouse, buttonState, activeMouseTouchEmulation, nativeMouse);
         if (mapMouseClickToTouch) {
             if (masked == MotionEvent.ACTION_DOWN) {
                 activeMouseTouchEmulation = true;
@@ -369,7 +344,7 @@ public final class PerDisplayInputRouter {
                         : (isMouse ? InputDevice.SOURCE_MOUSE : ((source != 0) ? source : InputDevice.SOURCE_TOUCHSCREEN)));
         int normButtonState = (isScroll || mapMouseClickToTouch)
                 ? 0
-                : MouseRoutingPolicy.normalizeMouseButtonState(masked, isMouse, buttonState);
+                : (nativeMouse ? buttonState : MouseRoutingPolicy.normalizeMouseButtonState(masked, isMouse, buttonState));
         long effEventTime = (eventTime > 0L) ? eventTime : SystemClock.uptimeMillis();
         long effDownTime = isScroll
                 ? effEventTime
@@ -390,7 +365,7 @@ public final class PerDisplayInputRouter {
                         || Math.abs(coords[0].x - lastHoverPrimeX) > 1.5f
                         || Math.abs(coords[0].y - lastHoverPrimeY) > 1.5f
                         || (effEventTime - lastHoverPrimeUptimeMs) > 250L);
-        if (!dispatcher.isUsingUhid()
+        if ((nativeMouse || !dispatcher.isUsingUhid())
                 && (needScrollHoverPrime || (isMouse && !mapMouseClickToTouch && masked == MotionEvent.ACTION_DOWN))) {
             lastHoverPrimeDisplayId = ws.displayId;
             lastHoverPrimeX = coords[0].x;
@@ -410,7 +385,8 @@ public final class PerDisplayInputRouter {
                     new MotionEvent.PointerCoords[]{hoverCoord},
                     0, 0, 1.0f, 1.0f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
             try {
-                dispatchToDisplay(hoverPrime, ws.displayId, ws.vdUniqueId, ws.contentWidth, ws.contentHeight, false);
+                if (nativeMouse) dispatcher.dispatchNativeMouse(hoverPrime, ws.displayId);
+                else dispatchToDisplay(hoverPrime, ws.displayId, ws.vdUniqueId, ws.contentWidth, ws.contentHeight, false);
             } finally {
                 hoverPrime.recycle();
             }
@@ -424,7 +400,7 @@ public final class PerDisplayInputRouter {
                 count,
                 props,
                 coords,
-                0,
+                nativeMouse ? metaState : 0,
                 normButtonState,
                 1.0f,
                 1.0f,
@@ -436,9 +412,9 @@ public final class PerDisplayInputRouter {
             AndroidServices.setActionButton(ev, actionButton);
         }
         try {
-            boolean ok = dispatchToDisplay(
-                    ev, ws.displayId, ws.vdUniqueId, ws.contentWidth, ws.contentHeight,
-                    !isPassiveHover, pointerOrigin);
+            boolean ok = nativeMouse
+                    ? dispatcher.dispatchNativeMouse(ev, ws.displayId)
+                    : dispatchToDisplay(ev, ws.displayId, ws.vdUniqueId, ws.contentWidth, ws.contentHeight, !isPassiveHover);
             if (ok && triggerTapUpCheck) {
                 TapUpListener listener = tapUpListener;
                 if (listener != null) {
@@ -671,33 +647,12 @@ public final class PerDisplayInputRouter {
             int dispW,
             int dispH,
             boolean allowAutoUhidFallback) {
-        return dispatchToDisplay(
-                ev, displayId, vdUniqueId, dispW, dispH, allowAutoUhidFallback,
-                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
-    }
-
-    private boolean dispatchToDisplay(
-            InputEvent ev,
-            int displayId,
-            String vdUniqueId,
-            int dispW,
-            int dispH,
-            boolean allowAutoUhidFallback,
-            int pointerOrigin) {
-        return dispatcher.dispatch(ev, displayId, vdUniqueId, dispW, dispH, allowAutoUhidFallback, pointerOrigin);
+        return dispatcher.dispatch(ev, displayId, vdUniqueId, dispW, dispH, allowAutoUhidFallback);
     }
 
     private boolean injectViaUhid(InputEvent ev, int displayId, String vdUniqueId, int dispW, int dispH) {
-        return injectViaUhid(
-                ev, displayId, vdUniqueId, dispW, dispH,
-                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
-    }
-
-    private boolean injectViaUhid(
-            InputEvent ev, int displayId, String vdUniqueId, int dispW, int dispH, int pointerOrigin) {
         UhidInputDevice dev = ensureUhidDevice(displayId, vdUniqueId);
-        return dev != null && dev.injectInputEvent(
-                ev, Math.max(2, dispW), Math.max(2, dispH), pointerOrigin);
+        return dev != null && dev.injectInputEvent(ev, Math.max(2, dispW), Math.max(2, dispH));
     }
 
     private boolean injectKeyViaUhid(KeyEvent ev, int displayId, String vdUniqueId) {

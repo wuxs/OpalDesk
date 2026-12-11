@@ -243,7 +243,8 @@ internal fun BridgeClient.injectWindowMotionOnewayImpl(
     motionFlags: Int = 0,
     touchMajors: FloatArray? = null,
     touchMinors: FloatArray? = null,
-    pointerOrigin: Int = BridgeProtocol.InputOrigin.UNKNOWN,
+    nativeMouse: Boolean = false,
+    metaState: Int = 0,
 ) {
     inputExec.execute {
         val svc = getService() ?: return@execute
@@ -278,7 +279,8 @@ internal fun BridgeClient.injectWindowMotionOnewayImpl(
                     d.writeFloat(major)
                     d.writeFloat(minor)
                 }
-                d.writeInt(pointerOrigin)
+                d.writeInt(if (nativeMouse) 1 else 0)
+                d.writeInt(metaState)
             },
             readReply = { Unit },
         )
@@ -311,6 +313,34 @@ internal fun BridgeClient.injectWindowKeyAsyncImpl(
             },
             readReply = { Unit },
         )
+    }
+}
+
+internal fun BridgeClient.injectRemoteTrackpadChord(
+    windowId: Int, expectedDisplayId: Int,
+    gesture: io.github.lengsukq.opaldesk.input.RemoteTrackpadGesture, uptimeMs: Long,
+) {
+    inputExec.execute {
+        if (android.os.SystemClock.uptimeMillis() - uptimeMs !in 0L..500L) return@execute
+        val win = sceneFlow.value.windows.firstOrNull { it.windowId == windowId && it.displayId == expectedDisplayId && it.focused && it.isLive }
+            ?: return@execute
+        val profile = io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.workingConfig
+        if (!profile.remoteTrackpadGesturesFor(win.pkg)) return@execute
+        val shortcut = profile.remoteTrackpadShortcutFor(win.pkg, gesture)
+        if (shortcut.isDisabled) return@execute
+        val svc = getService() ?: return@execute
+        // 整个按下/释放序列进入同一个输入任务，避免与点击和其他快捷键交错。
+        for (event in shortcut.keySequence()) {
+            transact(svc, BridgeProtocol.Tx.INJECT_WINDOW_KEY, oneway = true, writeArgs = { d ->
+                d.writeInt(windowId)
+                d.writeInt(event.action)
+                d.writeInt(event.keyCode)
+                d.writeInt(event.metaState)
+                d.writeInt(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD)
+                d.writeInt(0)
+                d.writeInt(0)
+            }, readReply = { Unit })
+        }
     }
 }
 

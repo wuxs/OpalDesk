@@ -422,10 +422,22 @@ internal fun BoxScope.WorkspaceOverlayHost(
         )
     }
 
-    // Crisp macOS Arrow Cursor Overlay (for External Monitor Presentation Trackpad / Mouse mode)
+    // 应用自行绘制光标时，仅在其可见内容区隐藏虚拟指针；菜单和标题栏仍保留指针。
+    val mouseProfile by io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.stateFlow.collectAsState()
     virtualCursorPx?.let { pos ->
-        Box(modifier = Modifier.fillMaxSize().zIndex(10_070f)) {
-            MacVirtualPointerCursor(positionPx = pos)
+        val appOwnsCursor = !ui.hasAnyOpenOverlay() && scene.visibleWindows.any { win ->
+            val frame = win.frame
+            val header = if (win.isFullscreen) 0f else CompositorGeometry.HEADER_HEIGHT_DP * densityVal
+            win.isLive && mouseProfile.workingConfig.mouseModeFor(win.pkg) ==
+                io.github.lengsukq.opaldesk.prefs.AppMouseMode.NATIVE_APP_CURSOR &&
+                pos.x >= frame.left && pos.x < frame.right &&
+                pos.y >= frame.top + header && pos.y < frame.bottom &&
+                !CompositorGeometry.isPointOccludedByHigherWindow(win, pos.x, pos.y, scene.visibleWindows)
+        }
+        if (!appOwnsCursor) {
+            Box(modifier = Modifier.fillMaxSize().zIndex(10_070f)) {
+                MacVirtualPointerCursor(positionPx = pos)
+            }
         }
     }
 }

@@ -51,6 +51,8 @@ import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.compositor.AppCatalogRepository
 import io.github.lengsukq.opaldesk.compositor.InstalledAppEntry
+import io.github.lengsukq.opaldesk.input.RemoteTrackpadGesture
+import io.github.lengsukq.opaldesk.input.RemoteTrackpadShortcut
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.prefs.WorkspaceProfileConfig
 import io.github.lengsukq.opaldesk.protocol.CompositorWindow
@@ -306,6 +308,14 @@ fun PerAppDpiEditorModal(
     var custom by remember(pkg) { mutableStateOf(currentCustomDpi > 0) }
     var dpiVal by remember(pkg) { mutableIntStateOf(if (currentCustomDpi in range) currentCustomDpi else autoDpi) }
     var manualDpiText by remember(pkg) { mutableStateOf(dpiVal.toString()) }
+    var mouseMode by remember(pkg) { mutableIntStateOf(ProfileConfigStore.workingConfig.mouseModeFor(pkg)) }
+    var remoteGestures by remember(pkg) { mutableStateOf(ProfileConfigStore.workingConfig.remoteTrackpadGesturesFor(pkg)) }
+    var gestureShortcuts by remember(pkg) {
+        mutableStateOf(RemoteTrackpadGesture.entries.associate { gesture ->
+            gesture.name to ProfileConfigStore.workingConfig.remoteTrackpadShortcutFor(pkg, gesture).text
+        })
+    }
+    val gestureShortcutsValid = gestureShortcuts.values.all { RemoteTrackpadShortcut.parse(it) != null }
     var cropEnabled by remember(pkg) { mutableStateOf(currentTopCropDp > 0) }
     var cropDp by remember(pkg) {
         mutableIntStateOf(if (currentTopCropDp > 0) currentTopCropDp else ProfileConfigStore.DEFAULT_TOP_CROP_DP)
@@ -321,9 +331,13 @@ fun PerAppDpiEditorModal(
             custom = custom,
             manualDpiText = manualDpiText,
         )
-        if (resolvedDpi != null) {
+        if (resolvedDpi != null && (!remoteGestures || gestureShortcutsValid)) {
+            ProfileConfigStore.setWorkingAppMouseMode(pkg, mouseMode)
+            ProfileConfigStore.setWorkingRemoteTrackpadGestures(pkg, remoteGestures, gestureShortcuts.takeIf { gestureShortcutsValid })
             onApply(resolvedDpi, displayCrop)
             onDismiss()
+        } else if (remoteGestures && !gestureShortcutsValid) {
+            Toast.makeText(ctx, ctx.getString(R.string.app_remote_trackpad_shortcut_invalid), Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(
                 ctx,
@@ -499,6 +513,37 @@ fun PerAppDpiEditorModal(
                         }
                     }
                 }
+                Column(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(OpalPalette.ChipFill).padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    OpalText(stringResource(R.string.app_mouse_mode_title), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    OpalSegmentedRow(
+                        options = listOf(
+                            stringResource(R.string.app_mouse_mode_touch),
+                            stringResource(R.string.app_mouse_mode_native),
+                            stringResource(R.string.app_mouse_mode_app_cursor),
+                        ),
+                        selectedIndex = mouseMode,
+                        onSelect = { if (isOpen) mouseMode = it },
+                    )
+                    OpalText(stringResource(R.string.app_mouse_mode_hint), fontSize = 11.5.sp, color = OpalPalette.TextSecondary)
+                    OpalSwitchRow(
+                        title = stringResource(R.string.app_remote_trackpad_gestures),
+                        subtitle = stringResource(R.string.app_remote_trackpad_gestures_hint),
+                        checked = remoteGestures,
+                        onCheckedChange = { if (isOpen) remoteGestures = it },
+                    )
+                    if (remoteGestures) {
+                        RemoteTrackpadShortcutEditor(
+                            shortcuts = gestureShortcuts,
+                            onChange = { gesture, text -> gestureShortcuts = gestureShortcuts + (gesture.name to text) },
+                            onReset = { gestureShortcuts = RemoteTrackpadGesture.entries.associate { it.name to it.defaultShortcutText } },
+                            enabled = isOpen,
+                        )
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OpalButton(label = stringResource(R.string.app_display_editor_reset), enabled = isOpen, compact = true, filled = false,
                         onClick = {
@@ -507,6 +552,9 @@ fun PerAppDpiEditorModal(
                             manualDpiText = autoDpi.toString()
                             cropEnabled = false
                             cropDp = ProfileConfigStore.DEFAULT_TOP_CROP_DP
+                            mouseMode = io.github.lengsukq.opaldesk.prefs.AppMouseMode.defaultForPackage(pkg)
+                            remoteGestures = false
+                            gestureShortcuts = RemoteTrackpadGesture.entries.associate { it.name to it.defaultShortcutText }
                             onPreviewTopCrop(0)
                         }, modifier = Modifier.weight(1.15f))
                     OpalButton(label = stringResource(R.string.common_cancel), enabled = isOpen, compact = true, filled = false,

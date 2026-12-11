@@ -45,6 +45,7 @@ class BridgeProvider : ContentProvider() {
             BridgeProtocol.PROVIDER_METHOD_MEDIA_ACTION -> handleMediaAction(extras)
             BridgeProtocol.PROVIDER_METHOD_CALL_ACTION -> handleCallAction(extras)
             BridgeProtocol.PROVIDER_METHOD_INPUT_ACTION -> handleInputAction(extras)
+            BridgeProtocol.PROVIDER_METHOD_TRACKPAD_GESTURE -> handleTrackpadGesture(extras)
             else -> Bundle()
         }
     }
@@ -197,6 +198,22 @@ class BridgeProvider : ContentProvider() {
             putBoolean("ok", true)
             putBoolean("handled", handled)
         }
+    }
+
+    private fun handleTrackpadGesture(extras: Bundle?): Bundle {
+        if (!BridgeService.sUserStopping && extras != null) {
+            val event = Bundle(extras)
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (!BridgeService.sUserStopping) {
+                    io.github.lengsukq.opaldesk.input.RemoteTrackpadGestures.handle(
+                        event.getInt("displayId", -1), event.getInt("windowId", -1),
+                        event.getFloat("x", Float.NaN), event.getFloat("y", Float.NaN),
+                        event.getString("action"), event.getLong("uptimeMs", -1L),
+                    )
+                }
+            }
+        }
+        return Bundle().apply { putBoolean("ok", true) }
     }
 
     private fun handleInputAction(extras: Bundle?): Bundle {

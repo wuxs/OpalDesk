@@ -269,9 +269,12 @@ public final class BridgeBinderService extends Binder {
                         touchMinors[i] = data.readFloat();
                     }
                 }
-                int pointerOrigin = (data.dataAvail() >= 4)
-                        ? data.readInt()
-                        : BridgeProtocol.INPUT_ORIGIN_UNKNOWN;
+                boolean nativeMouse = false;
+                int metaState = 0;
+                if (data.dataAvail() >= 8) {
+                    nativeMouse = data.readInt() != 0;
+                    metaState = data.readInt();
+                }
                 WindowSession ws = compositor.getWindowSnapshot(winId);
                 if ((action & android.view.MotionEvent.ACTION_MASK) == android.view.MotionEvent.ACTION_DOWN
                         && ws != null && !ws.focused) {
@@ -282,7 +285,7 @@ public final class BridgeBinderService extends Binder {
                 boolean ok = inputRouter.injectWindowMotion(
                         ws, action, downTime, eventTime, source, buttonState, actionButton,
                         hScroll, vScroll, ids, toolTypes, xs, ys, pressures,
-                        motionFlags, touchMajors, touchMinors, pointerOrigin);
+                        motionFlags, touchMajors, touchMinors, nativeMouse, metaState);
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
             }

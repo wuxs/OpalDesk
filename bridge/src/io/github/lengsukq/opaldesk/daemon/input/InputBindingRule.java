@@ -17,6 +17,11 @@ import java.util.Objects;
  * {@link #triggerType} is {@link #TRIGGER_MOUSE}.
  */
 public final class InputBindingRule {
+    /**
+     * Legacy built-in "Mouse Right -> Back" rule. It intercepted right-click before the app and
+     * broke web remote desktops; it is removed from defaults and filtered from persisted JSON.
+     */
+    public static final String LEGACY_MOUSE_RIGHT_BACK_ID = "default_mouse_right_back";
     public static final String TRIGGER_KEY = "key";
     public static final String TRIGGER_MOUSE = "mouse";
 
@@ -127,6 +132,7 @@ public final class InputBindingRule {
             int metaMask = item.getInt("metaMask", META_NONE);
             String actionId = item.getString("actionId", "");
             String label = item.getString("label", "");
+            if (LEGACY_MOUSE_RIGHT_BACK_ID.equals(id)) continue;
             InputBindingRule rule = new InputBindingRule(id, enabled, triggerType, code, metaMask, actionId, label);
             if (rule.isValid()) {
                 out.add(rule);
@@ -136,11 +142,12 @@ public final class InputBindingRule {
     }
 
     /**
-     * Default compatibility rules preserving legacy right-click &amp; mouse-back behavior while
-     * allowing users to disable or remap either rule independently.
+     * Default compatibility rule preserving legacy mouse-back behavior while allowing the user to
+     * disable or remap it. Right-click is intentionally NOT intercepted: it is a real app input
+     * (web remote desktop context menus, native onLongClick fallback, etc.).
      */
     public static List<InputBindingRule> defaultRules() {
-        List<InputBindingRule> defaults = new ArrayList<>(2);
+        List<InputBindingRule> defaults = new ArrayList<>(1);
         defaults.add(new InputBindingRule(
                 "default_mouse_back",
                 true,
@@ -149,14 +156,6 @@ public final class InputBindingRule {
                 META_NONE,
                 ACTION_BACK,
                 "Mouse Back -> Back"));
-        defaults.add(new InputBindingRule(
-                "default_mouse_right_back",
-                true,
-                TRIGGER_MOUSE,
-                MOUSE_BUTTON_SECONDARY,
-                META_NONE,
-                ACTION_BACK,
-                "Mouse Right -> Back"));
         return Collections.unmodifiableList(defaults);
     }
 

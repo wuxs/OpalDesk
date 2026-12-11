@@ -1,7 +1,5 @@
 package io.github.lengsukq.opaldesk.daemon.input;
 
-import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
-
 /**
  * Pure JVM-testable policy rules for physical external mouse routing & stepless pointer speed mapping.
  *
@@ -43,20 +41,21 @@ public final class MouseRoutingPolicy {
 
     private MouseRoutingPolicy() {}
 
-    /**
-     * Returns {@code true} only for generic motion actions that are valid to inject into
-     * {@code IInputManager.injectInputEvent} ({@code HOVER_ENTER}, {@code HOVER_MOVE},
-     * {@code HOVER_EXIT}, {@code SCROLL}).
-     *
-     * <p>Explicitly rejects {@code ACTION_BUTTON_PRESS (11)} and {@code ACTION_BUTTON_RELEASE (12)},
-     * which Android's {@code InputDispatcher} synthesizes internally from {@code ACTION_DOWN}/{@code UP};
-     * injecting them directly corrupts button state tracking and causes first-click drops.
-     */
+    /** 触摸兼容模式仅转发 hover/scroll；原生鼠标模式必须保留真实按钮事件。 */
     public static boolean isInjectableGenericMotionAction(int actionMasked) {
+        return isInjectableGenericMotionAction(actionMasked, false);
+    }
+
+    public static boolean isInjectableGenericMotionAction(int actionMasked, boolean nativeMouse) {
         return actionMasked == ACTION_HOVER_MOVE
                 || actionMasked == ACTION_HOVER_ENTER
                 || actionMasked == ACTION_HOVER_EXIT
-                || actionMasked == ACTION_SCROLL;
+                || actionMasked == ACTION_SCROLL
+                || (nativeMouse && (actionMasked == ACTION_BUTTON_PRESS || actionMasked == ACTION_BUTTON_RELEASE));
+    }
+
+    public static boolean shouldDeliverNativeButton(int actionButton) {
+        return actionButton == BUTTON_PRIMARY || actionButton == BUTTON_SECONDARY || actionButton == BUTTON_TERTIARY;
     }
 
     /**
@@ -97,7 +96,13 @@ public final class MouseRoutingPolicy {
             boolean isMouseSource,
             int rawButtonState,
             boolean activePrimaryClick) {
-        if (!isMouseSource) return false;
+        return shouldMapPrimaryMouseClickToTouch(actionMasked, isMouseSource, rawButtonState, activePrimaryClick, false);
+    }
+
+    public static boolean shouldMapPrimaryMouseClickToTouch(
+            int actionMasked, boolean isMouseSource, int rawButtonState,
+            boolean activePrimaryClick, boolean nativeMouse) {
+        if (!isMouseSource || nativeMouse) return false;
         if (actionMasked == ACTION_DOWN) {
             return rawButtonState == 0 || rawButtonState == BUTTON_PRIMARY;
         }
@@ -168,19 +173,6 @@ public final class MouseRoutingPolicy {
         return lastButtons == 0
                 && nextButtons != 0
                 && (nextAbsX != lastAbsX || nextAbsY != lastAbsY);
-    }
-
-    /**
-     * Returns {@code true} when a cursorless UHID fallback should translate a
-     * {@code BUTTON_SECONDARY} press into a touch long-press (the web-remote-desktop right-click
-     * equivalent) instead of the historical {@code KEYCODE_BACK} mapping.
-     *
-     * <p>Only a real external mouse gets this treatment. Hardware touchpads keep the legacy
-     * right-button/Back behavior, and unknown/legacy callers (remote cast, older helpers) also keep
-     * the old behavior to avoid protocol-version regressions.
-     */
-    public static boolean shouldMapSecondaryClickToLongPress(int pointerOrigin) {
-        return pointerOrigin == BridgeProtocol.INPUT_ORIGIN_EXTERNAL_MOUSE;
     }
 
     /** Decides whether an InputDevice represents a routable physical external mouse. */

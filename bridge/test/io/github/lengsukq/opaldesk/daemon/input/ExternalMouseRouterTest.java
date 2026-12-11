@@ -123,10 +123,19 @@ public class ExternalMouseRouterTest {
         assertTrue(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_HOVER_EXIT));
         assertTrue(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_SCROLL));
 
-        // ACTION_BUTTON_PRESS (11) & ACTION_BUTTON_RELEASE (12) must NEVER be injected via injectInputEvent
+        // 触摸兼容模式不注入按钮事件；原生模式保留完整 WebView 鼠标序列。
         assertFalse(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_BUTTON_PRESS));
         assertFalse(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_BUTTON_RELEASE));
         assertFalse(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_DOWN));
+        assertTrue(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_BUTTON_PRESS, true));
+        assertTrue(MouseRoutingPolicy.isInjectableGenericMotionAction(MouseRoutingPolicy.ACTION_BUTTON_RELEASE, true));
+        for (int button : new int[]{MouseRoutingPolicy.BUTTON_PRIMARY, MouseRoutingPolicy.BUTTON_SECONDARY, MouseRoutingPolicy.BUTTON_TERTIARY}) {
+            assertTrue(MouseRoutingPolicy.shouldDeliverNativeButton(button));
+            assertFalse(MouseRoutingPolicy.shouldMapPrimaryMouseClickToTouch(MouseRoutingPolicy.ACTION_DOWN, true, button, false, true));
+            assertFalse(MouseRoutingPolicy.shouldMapPrimaryMouseClickToTouch(MouseRoutingPolicy.ACTION_MOVE, true, button, true, true));
+            assertFalse(MouseRoutingPolicy.shouldMapPrimaryMouseClickToTouch(MouseRoutingPolicy.ACTION_UP, true, 0, true, true));
+        }
+        assertFalse(MouseRoutingPolicy.shouldDeliverNativeButton(MouseRoutingPolicy.BUTTON_BACK));
 
         // Composite USB / OTG mice that report buttonState=0 on ACTION_DOWN/MOVE normalize to BUTTON_PRIMARY
         assertEquals(MouseRoutingPolicy.BUTTON_PRIMARY,

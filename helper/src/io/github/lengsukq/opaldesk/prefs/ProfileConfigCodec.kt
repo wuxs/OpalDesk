@@ -2,6 +2,7 @@ package io.github.lengsukq.opaldesk.prefs
 
 import io.github.lengsukq.opaldesk.external.CustomResolutionPolicy
 import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
+import io.github.lengsukq.opaldesk.input.RemoteTrackpadGesture
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.CompositorScene
 import java.util.Locale
@@ -155,6 +156,35 @@ internal object ProfileConfigCodec {
             }
             append('}')
 
+            append(",\"appMouseModes\":{")
+            p.appMouseModes.entries.filter { AppMouseMode.isValid(it.value) }.forEachIndexed { index, (pkg, mode) ->
+                if (index > 0) append(',')
+                append(MiniJson.quote(pkg)).append(':').append(mode)
+            }
+            append('}')
+
+            append(",\"remoteTrackpadGestureApps\":[")
+            p.remoteTrackpadGestureApps.filter { it.isNotBlank() }.sorted().forEachIndexed { index, pkg ->
+                if (index > 0) append(',')
+                append(MiniJson.quote(pkg))
+            }
+            append(']')
+
+            append(",\"remoteTrackpadGestureShortcuts\":{")
+            p.remoteTrackpadGestureShortcuts.mapNotNull { (pkg, raw) ->
+                val normalized = RemoteTrackpadGesture.normalizeOverrides(raw)
+                if (pkg.isNotBlank() && normalized.isNotEmpty()) pkg to normalized else null
+            }.forEachIndexed { index, (pkg, bindings) ->
+                if (index > 0) append(',')
+                append(MiniJson.quote(pkg)).append(":{")
+                bindings.entries.forEachIndexed { j, (action, shortcut) ->
+                    if (j > 0) append(',')
+                    append(MiniJson.quote(action)).append(':').append(MiniJson.quote(shortcut))
+                }
+                append('}')
+            }
+            append('}')
+
             append(",\"appWindowBounds\":{")
             var firstB = true
             p.appWindowBounds.forEach { (k, b) ->
@@ -272,6 +302,19 @@ internal object ProfileConfigCodec {
                         boundTargets = boundTargetsList,
                         appCustomDpis = dpisMap,
                         appTopCropDps = topCropMap,
+                        appMouseModes = po.obj("appMouseModes")?.mapNotNull { (k, rawMode) ->
+                            val mode = (rawMode as? Number)?.toInt() ?: return@mapNotNull null
+                            if (k.isNotBlank() && AppMouseMode.isValid(mode)) k to mode else null
+                        }?.toMap().orEmpty(),
+                        remoteTrackpadGestureApps = po.arr("remoteTrackpadGestureApps")
+                            ?.mapNotNull { (it as? String)?.takeIf(String::isNotBlank) }?.toSet().orEmpty(),
+                        remoteTrackpadGestureShortcuts = po.obj("remoteTrackpadGestureShortcuts")?.mapNotNull { (pkg, raw) ->
+                            val obj = raw as? Map<*, *> ?: return@mapNotNull null
+                            val bindings = RemoteTrackpadGesture.normalizeOverrides(obj.mapNotNull { (action, text) ->
+                                if (action is String && text is String) action to text else null
+                            }.toMap())
+                            if (pkg.isNotBlank() && bindings.isNotEmpty()) pkg to bindings else null
+                        }?.toMap().orEmpty(),
                         appWindowBounds = boundsMap,
                         savedLayout = layoutList,
                     )

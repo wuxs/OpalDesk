@@ -278,6 +278,21 @@ public final class HelperClientBridge {
         });
     }
 
+    public void pushTrackpadGesture(int displayId, int windowId, float x, float y, String action, long uptimeMs) {
+        if (config.shuttingDown || !isHelperAlive()) return;
+        scenePushExec.execute(() -> {
+            if (config.shuttingDown || !isHelperAlive() || android.os.SystemClock.uptimeMillis() - uptimeMs > 500) return;
+            Bundle extras = new Bundle();
+            extras.putInt("displayId", displayId);
+            extras.putInt("windowId", windowId);
+            extras.putFloat("x", x);
+            extras.putFloat("y", y);
+            extras.putString("action", action);
+            extras.putLong("uptimeMs", uptimeMs);
+            callHelperProvider(BridgeProtocol.PROVIDER_METHOD_TRACKPAD_GESTURE, extras);
+        });
+    }
+
     public void pushImeRequest(int windowId, boolean show, int inputType) {
         if (config.shuttingDown || !isHelperAlive()) return;
         scenePushExec.execute(() -> {

@@ -11,9 +11,10 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
+import io.github.lengsukq.opaldesk.prefs.AppMouseMode
+import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.input.InputBindingRule
 import io.github.lengsukq.opaldesk.input.LocalInputBindingExecutor
-import io.github.lengsukq.opaldesk.input.PointerOriginPolicy
 import io.github.lengsukq.opaldesk.input.extractMouseButtonCode
 import io.github.lengsukq.opaldesk.input.findMatchingMouseBinding
 import io.github.lengsukq.opaldesk.input.normalizeAndroidMetaState
@@ -153,6 +154,7 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
                                 xs = floatArrayOf(mappedX),
                                 ys = floatArrayOf(mappedY),
                                 pressures = floatArrayOf(0f),
+                                nativeMouse = change.type == PointerType.Mouse && prefersNativeMouse(win.pkg),
                             )
                         }
                     }
@@ -165,6 +167,19 @@ internal fun Modifier.windowSurfaceHoverAndScrollInput(
 internal fun isMouseMotionEvent(ev: MotionEvent): Boolean =
     (ev.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
         (ev.pointerCount > 0 && ev.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE)
+
+internal fun prefersNativeMouse(pkg: String): Boolean =
+    AppMouseMode.isNative(ProfileConfigStore.workingConfig.mouseModeFor(pkg))
+
+private fun usesNativeMouse(win: CompositorWindow, ev: MotionEvent): Boolean {
+    if (!prefersNativeMouse(win.pkg) || !isMouseMotionEvent(ev)) return false
+    // 启用远程手势的实体触控板也保留真实左右键；其他触控板和手机触控屏不变。
+    val device = ev.device ?: return true
+    if (device.supportsSource(InputDevice.SOURCE_TOUCHPAD)) {
+        return ProfileConfigStore.workingConfig.remoteTrackpadGesturesFor(win.pkg)
+    }
+    return device.isExternal || device.isVirtual
+}
 
 internal fun applyTopCropTransform(view: FixedBufferTextureView, cropTopDisplayPx: Int, contentH: Int) {
     val viewH = view.height
@@ -231,16 +246,16 @@ internal fun handleGenericMotionForWindow(
         ) {
             return false
         }
-        if (masked == MotionEvent.ACTION_BUTTON_PRESS) {
-            if (!win.focused) onFocusRequested()
-            val btnCode = extractMouseButtonCode(ev.actionButton, ev.buttonState)
-            if (btnCode > 0 && btnCode != MotionEvent.BUTTON_PRIMARY) {
-                val matched = findMatchingMouseBinding(
-                    rules = BridgeClient.inputBindingsFlow.value,
-                    buttonCode = btnCode,
-                    androidMetaState = ev.metaState,
-                )
-                if (matched != null) {
+        if (masked == MotionEvent.ACTION_BUTTON_PRESS && !win.focused) onFocusRequested()
+        val btnCode = extractMouseButtonCode(ev.actionButton, ev.buttonState)
+        if (btnCode > 0 && btnCode != MotionEvent.BUTTON_PRIMARY) {
+            val matched = findMatchingMouseBinding(
+                rules = BridgeClient.inputBindingsFlow.value,
+                buttonCode = btnCode,
+                androidMetaState = ev.metaState,
+            )
+            if (matched != null) {
+                if (masked == MotionEvent.ACTION_BUTTON_PRESS) {
                     LocalInputBindingExecutor.execute(
                         actionId = matched.actionId,
                         targetWindow = win,
@@ -248,12 +263,18 @@ internal fun handleGenericMotionForWindow(
                         code = btnCode,
                         metaMask = normalizeAndroidMetaState(ev.metaState),
                     )
-                    return true
                 }
+                return true
             }
         }
-        // Consume mouse button generic events locally without injecting invalid ACTION_BUTTON_PRESS/RELEASE
-        // into IInputManager (actual click press/release is delivered cleanly via onTouchListener ACTION_DOWN/UP).
+        // WebView requires the actual generic button events in addition to DOWN/UP.
+        if (usesNativeMouse(win, ev) && btnCode in listOf(
+                MotionEvent.BUTTON_PRIMARY, MotionEvent.BUTTON_SECONDARY, MotionEvent.BUTTON_TERTIARY,
+            )) {
+            return forwardMotionEventToWindow(
+                viewW, viewH, ev, win, headerHeightPx, cropTopDisplayPx, onFocusRequested, hoverInputState,
+            )
+        }
         return isMouseMotionEvent(ev)
     }
     if (masked == MotionEvent.ACTION_HOVER_ENTER ||
@@ -317,7 +338,6 @@ internal fun forwardMotionEventToWindow(
 ): Boolean {
     if (ev == null || viewW <= 0 || viewH <= 0) return false
     val masked = ev.actionMasked
-    val pointerOrigin = PointerOriginPolicy.resolve(ev).wireValue
     val canvasX = win.frame.left + ev.x
     val canvasY = win.frame.top + (if (win.isFullscreen) 0 else headerHeightPx) + ev.y
     // Geometric Z-order occlusion guard: never accept clicks/hovers underneath a higher-Z floating window
@@ -392,6 +412,7 @@ internal fun forwardMotionEventToWindow(
     }
 
     val isMouse = isMouseMotionEvent(ev)
+    val nativeMouse = usesNativeMouse(win, ev)
     val hasStylus = WindowStylusInputPolicy.hasStylusTool(toolTypes)
     if ((masked == MotionEvent.ACTION_HOVER_ENTER || masked == MotionEvent.ACTION_HOVER_MOVE) && hasStylus) {
         hoverInputState?.activeStylusHover?.set(
@@ -420,7 +441,7 @@ internal fun forwardMotionEventToWindow(
     } else candidateSource
     val motionFlags = WindowStylusInputPolicy.sanitizeForwardedMotionFlags(ev.flags)
     val normButtonState = if (
-        isMouse &&
+        isMouse && !nativeMouse &&
         (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_MOVE) &&
         ev.buttonState == 0
     ) {
@@ -449,7 +470,7 @@ internal fun forwardMotionEventToWindow(
         eventTime = ev.eventTime,
         source = effSource,
         buttonState = normButtonState,
-        actionButton = 0,
+        actionButton = if (nativeMouse) ev.actionButton else 0,
         hScroll = hScroll,
         vScroll = vScroll,
         pointerIds = ids,
@@ -460,7 +481,8 @@ internal fun forwardMotionEventToWindow(
         motionFlags = motionFlags,
         touchMajors = touchMajors,
         touchMinors = touchMinors,
-        pointerOrigin = pointerOrigin,
+        nativeMouse = nativeMouse,
+        metaState = if (nativeMouse) ev.metaState else 0,
     )
     return true
 }

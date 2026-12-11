@@ -142,6 +142,21 @@ public final class OpalDeskDaemon implements Runnable {
                 vdPool,
                 displayDriver,
                 this::pushSceneSnapshotAsync);
+        this.mouseRouter.setTrackpadGestureListener(new ExternalMouseRouter.TrackpadGestureListener() {
+            @Override public int captureTarget(int displayId, float x, float y) {
+                WindowSession win = compositor.getFocusedLiveWindow();
+                int[] extent = services.getDisplayLogicalExtent(displayId);
+                if (win == null || !win.focused || win.frame == null || extent == null || extent[0] <= 0 || extent[1] <= 0) return -1;
+                float cx = x * config.getCanvasWidth() / extent[0];
+                float cy = y * config.getCanvasHeight() / extent[1];
+                return cx >= win.frame.left && cx < win.frame.right && cy >= win.frame.top && cy < win.frame.bottom
+                        ? win.windowId : -1;
+            }
+            @Override public void onGesture(int displayId, int windowId, float x, float y,
+                    io.github.lengsukq.opaldesk.daemon.input.ThreeFingerSwipeRecognizer.Action action, long uptimeMs) {
+                helperBridge.pushTrackpadGesture(displayId, windowId, x, y, action.name(), uptimeMs);
+            }
+        });
         this.compositor.setComboKeyboardOuterSupplier(this.mouseRouter::hasComboKeyboardBoundToOuterDisplay);
         this.mouseRouter.setComboKeyboardStateListener(() -> bgExec.execute(
                 () -> helperBridge.pushSceneState(compositor.toSceneJson(), compositor.getStateSeq())));

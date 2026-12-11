@@ -129,6 +129,16 @@ public final class ExternalMouseRouter {
                 : null;
     }
 
+    public interface TrackpadGestureListener {
+        int captureTarget(int displayId, float x, float y);
+        void onGesture(int displayId, int windowId, float x, float y,
+                       ThreeFingerSwipeRecognizer.Action action, long uptimeMs);
+    }
+
+    public void setTrackpadGestureListener(TrackpadGestureListener listener) {
+        if (autoEdgeMonitor != null) autoEdgeMonitor.setTrackpadGestureListener(listener);
+    }
+
     public void setPhysicalKeyboardListener(PhysicalKeyboardListener listener) { this.physicalKeyboardListener = listener; }
     public void setExternalImeContextListener(Runnable listener) { this.externalImeContextListener = listener; }
     public void setExternalDisplayAddedListener(Runnable listener) { this.externalDisplayAddedListener = listener; }

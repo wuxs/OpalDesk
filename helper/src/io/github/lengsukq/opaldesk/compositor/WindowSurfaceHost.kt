@@ -5,6 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.PointerIcon
+import androidx.compose.ui.input.pointer.PointerIcon as ComposePointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import io.github.lengsukq.opaldesk.prefs.AppMouseMode
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
@@ -62,6 +66,8 @@ fun WindowSurfaceHost(
 ) {
     val hostCtx = LocalContext.current
     val profileState by ProfileConfigStore.stateFlow.collectAsState()
+    val hideHostPointer = profileState.workingConfig.mouseModeFor(window.pkg) == AppMouseMode.NATIVE_APP_CURSOR
+    val nullPointerIcon = remember(hostCtx) { PointerIcon.getSystemIcon(hostCtx, PointerIcon.TYPE_NULL) }
     val cropDp = topCropPreviewDp ?: profileState.workingConfig.appTopCropDps[window.pkg] ?: 0
     val cropTopDisplayPx = if (cropDp > 0) {
         val dpi = window.contentDpi.coerceAtLeast(120)
@@ -132,6 +138,9 @@ fun WindowSurfaceHost(
             .fillMaxSize()
             .clipToBounds()
             .background(OpalPalette.WindowCanvasBg)
+            .then(if (hideHostPointer && window.isLive && !occludedByFullscreen) {
+                Modifier.pointerHoverIcon(ComposePointerIcon(nullPointerIcon), overrideDescendants = true)
+            } else Modifier)
             .windowSurfaceHoverAndScrollInput(
                 windowId = window.windowId,
                 getCurrentWindow = { currentWin },
@@ -219,8 +228,8 @@ fun WindowSurfaceHost(
                         surfaceContainer = this
                         LiveWindowPreviewRegistry.registerContainer(window.windowId, this)
                         val tv = textureView
-                        if (io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge.sessionFlow.value.isRemoteCastDisplay) {
-                            tv.pointerIcon = android.view.PointerIcon.getSystemIcon(ctx, android.view.PointerIcon.TYPE_NULL)
+                        if (hideHostPointer || io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge.sessionFlow.value.isRemoteCastDisplay) {
+                            tv.pointerIcon = nullPointerIcon
                         }
                         // Opaque app surfaces skip per-pixel GPU alpha blending against the desktop backdrop.
                         tv.isOpaque = true
@@ -322,6 +331,8 @@ fun WindowSurfaceHost(
                 },
                 update = { container ->
                     surfaceContainer = container
+                    val desiredIcon = if (hideHostPointer || io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge.sessionFlow.value.isRemoteCastDisplay) nullPointerIcon else null
+                    if (container.textureView.pointerIcon != desiredIcon) container.textureView.pointerIcon = desiredIcon
                     val cw = window.contentWidth.coerceAtLeast(240)
                     val ch = window.contentHeight.coerceAtLeast(200)
                     container.textureView.syncBufferSize(cw, ch)

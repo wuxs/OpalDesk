@@ -794,11 +794,12 @@ object BridgeClient {
         motionFlags: Int = 0,
         touchMajors: FloatArray? = null,
         touchMinors: FloatArray? = null,
-        pointerOrigin: Int = BridgeProtocol.InputOrigin.UNKNOWN,
+        nativeMouse: Boolean = false,
+        metaState: Int = 0,
     ) = injectWindowMotionOnewayImpl(
         windowId, action, downTime, eventTime, source, buttonState, actionButton,
         hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures,
-        motionFlags, touchMajors, touchMinors, pointerOrigin,
+        motionFlags, touchMajors, touchMinors, nativeMouse, metaState,
     )
 
     fun injectWindowKeyAsync(

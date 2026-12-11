@@ -3,6 +3,7 @@ package io.github.lengsukq.opaldesk.prefs
 import android.content.Context
 import io.github.lengsukq.opaldesk.external.CustomResolutionPolicy
 import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
+import io.github.lengsukq.opaldesk.input.RemoteTrackpadGesture
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.CompositorScene
 import io.github.lengsukq.opaldesk.widgets.DesktopWidgetStore
@@ -58,6 +59,18 @@ data class DisplayTargetIdentity(
     val defaultSlotId: Int,
 )
 
+object AppMouseMode {
+    const val TOUCH_COMPAT = 0
+    const val NATIVE = 1
+    const val NATIVE_APP_CURSOR = 2
+
+    fun defaultForPackage(pkg: String): Int =
+        if (pkg == "com.kasm.shell") NATIVE_APP_CURSOR else TOUCH_COMPAT
+
+    fun isValid(mode: Int): Boolean = mode in TOUCH_COMPAT..NATIVE_APP_CURSOR
+    fun isNative(mode: Int): Boolean = mode == NATIVE || mode == NATIVE_APP_CURSOR
+}
+
 data class WorkspaceProfileConfig(
     val id: Int,
     val name: String,
@@ -78,7 +91,18 @@ data class WorkspaceProfileConfig(
     val appTopCropDps: Map<String, Int> = emptyMap(),
     val appWindowBounds: Map<String, SavedAppWindowBounds> = emptyMap(),
     val savedLayout: List<SavedLayoutWindow> = emptyList(),
+    val appMouseModes: Map<String, Int> = emptyMap(),
+    val remoteTrackpadGestureApps: Set<String> = emptySet(),
+    val remoteTrackpadGestureShortcuts: Map<String, Map<String, String>> = emptyMap(),
 ) {
+    fun remoteTrackpadGesturesFor(pkg: String): Boolean = pkg in remoteTrackpadGestureApps
+
+    internal fun remoteTrackpadShortcutFor(pkg: String, gesture: RemoteTrackpadGesture) =
+        gesture.resolveShortcut(remoteTrackpadGestureShortcuts[pkg]?.get(gesture.name))
+
+    fun mouseModeFor(pkg: String): Int = appMouseModes[pkg]?.takeIf(AppMouseMode::isValid)
+        ?: AppMouseMode.defaultForPackage(pkg)
+
     val isLocalOnlySlot: Boolean
         get() = id == 0
 
@@ -551,6 +575,30 @@ object ProfileConfigStore {
             val nextMap = LinkedHashMap(prof.appTopCropDps)
             if (cleanDp <= 0) nextMap.remove(cleanPkg) else nextMap[cleanPkg] = cleanDp
             prof.copy(appTopCropDps = nextMap)
+        }
+    }
+
+    fun setWorkingRemoteTrackpadGestures(
+        pkg: String, enabled: Boolean, shortcuts: Map<String, String>? = null,
+    ): WorkspaceProfileConfig {
+        if (pkg.isBlank()) return workingConfig
+        return updateWorkingConfig { prof ->
+            val next = if (enabled) prof.remoteTrackpadGestureApps + pkg else prof.remoteTrackpadGestureApps - pkg
+            val nextShortcuts = if (shortcuts == null) prof.remoteTrackpadGestureShortcuts else {
+                val overrides = RemoteTrackpadGesture.normalizeOverrides(shortcuts)
+                if (overrides.isEmpty()) prof.remoteTrackpadGestureShortcuts - pkg
+                else prof.remoteTrackpadGestureShortcuts + (pkg to overrides)
+            }
+            prof.copy(remoteTrackpadGestureApps = next, remoteTrackpadGestureShortcuts = nextShortcuts)
+        }
+    }
+
+    fun setWorkingAppMouseMode(pkg: String, mode: Int): WorkspaceProfileConfig {
+        if (pkg.isBlank() || !AppMouseMode.isValid(mode)) return workingConfig
+        return updateWorkingConfig { prof ->
+            val next = LinkedHashMap(prof.appMouseModes)
+            if (mode == AppMouseMode.defaultForPackage(pkg)) next.remove(pkg) else next[pkg] = mode
+            prof.copy(appMouseModes = next)
         }
     }
 

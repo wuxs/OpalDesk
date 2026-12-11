@@ -32,10 +32,10 @@ public final class InputBindingEngineTest {
     public final TemporaryFolder tmpDir = new TemporaryFolder();
 
     @Test
-    public void testDefaultRulesAndRightClickPassthroughWhenDisabled() {
+    public void testDefaultRulesAndRightClickPassthrough() {
         InputBindingEngine engine = new InputBindingEngine();
         List<InputBindingRule> defaults = engine.getRules();
-        assertEquals(2, defaults.size());
+        assertEquals(1, defaults.size());
 
         // Default MOUSE 0x08 (BUTTON_BACK) -> back
         InputBindingEngine.MatchResult backDown = engine.onMouseButtonEvent(true, 0x08, 0);
@@ -45,21 +45,21 @@ public final class InputBindingEngineTest {
         assertTrue(backUp.consumed);
         assertNull(backUp.actionId);
 
-        // Default MOUSE 0x02 (BUTTON_SECONDARY) -> back
+        // MOUSE 0x02 (BUTTON_SECONDARY) is NOT intercepted by default, so web remote desktops
+        // and native apps receive a real right-click.
         InputBindingEngine.MatchResult rightDown = engine.onMouseButtonEvent(true, 0x02, 0);
-        assertTrue(rightDown.consumed);
-        assertEquals(InputBindingRule.ACTION_BACK, rightDown.actionId);
-        assertTrue(engine.onMouseButtonEvent(false, 0x02, 0).consumed);
-
-        // Disabling right-click rule passes right-click through to apps
-        InputBindingRule disabledRight = new InputBindingRule(
-                "default_mouse_right_back", false, InputBindingRule.TRIGGER_MOUSE,
-                0x02, InputBindingRule.META_NONE, InputBindingRule.ACTION_BACK, "Mouse Right -> Back");
-        engine.setRules(Arrays.asList(defaults.get(0), disabledRight));
-        InputBindingEngine.MatchResult passthroughDown = engine.onMouseButtonEvent(true, 0x02, 0);
-        assertFalse(passthroughDown.consumed);
-        assertNull(passthroughDown.actionId);
+        assertFalse(rightDown.consumed);
+        assertNull(rightDown.actionId);
         assertFalse(engine.onMouseButtonEvent(false, 0x02, 0).consumed);
+
+        // A user-defined right-click -> Back rule is still honored when explicitly added.
+        InputBindingRule customRight = new InputBindingRule(
+                "custom_mouse_right_back", true, InputBindingRule.TRIGGER_MOUSE,
+                0x02, InputBindingRule.META_NONE, InputBindingRule.ACTION_BACK, "Mouse Right -> Back");
+        engine.setRules(Arrays.asList(defaults.get(0), customRight));
+        InputBindingEngine.MatchResult customDown = engine.onMouseButtonEvent(true, 0x02, 0);
+        assertTrue(customDown.consumed);
+        assertEquals(InputBindingRule.ACTION_BACK, customDown.actionId);
     }
 
     @Test

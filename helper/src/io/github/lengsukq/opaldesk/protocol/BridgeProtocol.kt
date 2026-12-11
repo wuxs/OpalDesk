@@ -30,6 +30,7 @@ object BridgeProtocol {
     const val PROVIDER_METHOD_MEDIA_ACTION = "mediaAction"
     const val PROVIDER_METHOD_CALL_ACTION = "callAction"
     const val PROVIDER_METHOD_INPUT_ACTION = "inputAction"
+    const val PROVIDER_METHOD_TRACKPAD_GESTURE = "trackpadGesture"
 
     const val EXTRA_CALLBACK_BINDER = "cb"
     const val EXTRA_PROC_TOKEN = "proc"
@@ -54,14 +55,6 @@ object BridgeProtocol {
     const val EXTRA_CALL_ACTION_NUMBER = "number"
     const val EXTRA_CALL_ACTION_SMS_TEXT = "smsText"
     const val EXTRA_INPUT_ACTION_ID = "actionId"
-
-    /** Helper-side MotionEvent device classification carried in TX_INJECT_WINDOW_MOTION. */
-    object InputOrigin {
-        const val UNKNOWN = 0
-        const val EXTERNAL_MOUSE = 1
-        const val HARDWARE_TOUCHPAD = 2
-        const val SYNTHETIC_TOUCH = 3
-    }
 
     object Tx {
         const val GET_DAEMON_STATUS = 10

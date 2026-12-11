@@ -38,6 +38,7 @@ public final class BridgeProtocol {
     public static final String PROVIDER_METHOD_MEDIA_ACTION = "mediaAction";
     public static final String PROVIDER_METHOD_CALL_ACTION = "callAction";
     public static final String PROVIDER_METHOD_INPUT_ACTION = "inputAction";
+    public static final String PROVIDER_METHOD_TRACKPAD_GESTURE = "trackpadGesture";
 
     public static final String EXTRA_SYNC_SCENE_JSON = "sceneJson";
     public static final String EXTRA_SYNC_STATE_SEQ = "stateSeq";
@@ -168,16 +169,6 @@ public final class BridgeProtocol {
     public static final int MOUSE_TARGET_UNPIN_LOCAL_DISPLAY0 = 3;
     /** Releases active external/remote display routing back to Display 0 without overwriting saved user prefs. */
     public static final int MOUSE_TARGET_RELEASE_EXTERNAL = 4;
-
-    // ---- Injected pointer origin (helper-side MotionEvent device classification) ----
-    /** Unknown/legacy caller: keep the historical secondary-button behavior. */
-    public static final int INPUT_ORIGIN_UNKNOWN = 0;
-    /** Real external Bluetooth/USB mouse (device.isExternal(), SOURCE_MOUSE, no SOURCE_TOUCHPAD). */
-    public static final int INPUT_ORIGIN_EXTERNAL_MOUSE = 1;
-    /** Hardware touchpad (Pogo-Pin / BT / USB trackpad, or built-in touchpad reporting SOURCE_TOUCHPAD). */
-    public static final int INPUT_ORIGIN_HARDWARE_TOUCHPAD = 2;
-    /** Synthetic touch injected by OpalDesk's own phone/tablet trackpad UI. */
-    public static final int INPUT_ORIGIN_SYNTHETIC_TOUCH = 3;
 
     // ---- Target Entry Edge Constants for Cursor Warp on Auto-Edge Crossing ----
     public static final int MOUSE_ENTRY_EDGE_NONE = 0;

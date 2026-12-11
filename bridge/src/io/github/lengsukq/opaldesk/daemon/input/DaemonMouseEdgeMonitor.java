@@ -43,6 +43,7 @@ final class DaemonMouseEdgeMonitor {
     private final AndroidServices services;
     private final SystemCursorWarper warper;
     private final SwitchCallback switchCallback;
+    private volatile ExternalMouseRouter.TrackpadGestureListener gestureListener;
     private final DaemonMouseEdgePolicy.EdgeStateMachine stateMachine =
             new DaemonMouseEdgePolicy.EdgeStateMachine();
 
@@ -92,6 +93,20 @@ final class DaemonMouseEdgeMonitor {
         this.services = services;
         this.warper = warper;
         this.switchCallback = switchCallback;
+    }
+
+    void setTrackpadGestureListener(ExternalMouseRouter.TrackpadGestureListener listener) {
+        gestureListener = listener;
+    }
+
+    private boolean systemSwipesExplicitlyDisabled() {
+        if (android.os.Build.VERSION.SDK_INT < 36 || services == null || services.context == null) return false;
+        try {
+            return android.provider.Settings.System.getInt(services.context.getContentResolver(),
+                    "touchpad_system_gestures", -1) == 0;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**
@@ -279,6 +294,10 @@ final class DaemonMouseEdgeMonitor {
     private void readLoop(int gen, DaemonMouseEdgePolicy.EvdevMouseSpec spec, FileInputStream fis) {
         DaemonMouseEdgePolicy.EvdevMousePacketParser parser = new DaemonMouseEdgePolicy.EvdevMousePacketParser(
                 spec.isTouchpad, spec.absDivX, spec.absDivY);
+        ThreeFingerSwipeRecognizer gestures = spec.isTouchpad
+                ? new ThreeFingerSwipeRecognizer(spec.absDivX, spec.absDivY) : null;
+        int gestureWindow = -1;
+        int gestureDisplay = -1;
         byte[] buf = new byte[DaemonMouseEdgePolicy.INPUT_EVENT_SIZE_64 * 16];
         try {
             while (!shutdown && enabled.get() && generation == gen) {
@@ -299,6 +318,39 @@ final class DaemonMouseEdgeMonitor {
                         batchDy += frame.dy;
                         latestButtons = frame.pressedButtonMask;
                     }
+                    ExternalMouseRouter.TrackpadGestureListener listener = gestureListener;
+                    if (gestures == null || listener == null) continue;
+                    boolean wasTracking = gestures.isTracking();
+                    long now = SystemClock.uptimeMillis();
+                    ThreeFingerSwipeRecognizer.Action action = gestures.feedRaw64(buf,
+                            i * DaemonMouseEdgePolicy.INPUT_EVENT_SIZE_64, now);
+                    try {
+                        if (!wasTracking && gestures.isTracking()) {
+                            gestureWindow = -1;
+                            gestureDisplay = stateMachine.getTrackedSideDisplayId();
+                            if (gestureDisplay == configuredExternalDisplayId && latestButtons == 0
+                                    && systemSwipesExplicitlyDisabled()) {
+                                InputDumpInspector.PointerPosition pos = services.getDirectCursorPosition(gestureDisplay);
+                                if (pos != null && Float.isFinite(pos.x) && Float.isFinite(pos.y)) {
+                                    gestureWindow = listener.captureTarget(gestureDisplay, pos.x, pos.y);
+                                }
+                            }
+                        }
+                        if (action != null && gestureWindow > 0 && enabled.get() && generation == gen
+                                && gestureDisplay == configuredExternalDisplayId && latestButtons == 0
+                                && gestureDisplay == stateMachine.getTrackedSideDisplayId()
+                                && systemSwipesExplicitlyDisabled()) {
+                            InputDumpInspector.PointerPosition pos = services.getDirectCursorPosition(gestureDisplay);
+                            if (pos != null && Float.isFinite(pos.x) && Float.isFinite(pos.y)
+                                    && listener.captureTarget(gestureDisplay, pos.x, pos.y) == gestureWindow) {
+                                listener.onGesture(gestureDisplay, gestureWindow, pos.x, pos.y, action, now);
+                            }
+                        }
+                    } catch (RuntimeException ignored) {
+                        // 手势识别失败不能中断原有的跨屏鼠标读取器。
+                        gestureWindow = -1;
+                    }
+                    if (!gestures.isTracking()) gestureWindow = -1;
                 }
                 liveButtonsHeld = (latestButtons != 0);
                 if (batchDx != 0 || batchDy != 0) {

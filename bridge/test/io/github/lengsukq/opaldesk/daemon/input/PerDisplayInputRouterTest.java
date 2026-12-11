@@ -43,6 +43,36 @@ public class PerDisplayInputRouterTest {
     }
 
     @Test
+    public void nativeMouseNeverDegradesIntoTouchUhidEvenAfterAutoFallback() {
+        DaemonConfig cfg = configWithMode(BridgeProtocol.INPUT_BACKEND_AUTO);
+        AtomicInteger systemCalls = new AtomicInteger();
+        AtomicInteger uhidCalls = new AtomicInteger();
+        AtomicBoolean systemWorks = new AtomicBoolean(false);
+        InputFallbackDispatcher dispatcher = new InputFallbackDispatcher(cfg, new InputFallbackDispatcher.BackendAdapter() {
+            @Override public boolean isSystemInjectorAvailable() { return true; }
+            @Override public boolean injectViaSystem(Object ev, int displayId) {
+                systemCalls.incrementAndGet(); return systemWorks.get();
+            }
+            @Override public boolean injectViaUhid(Object ev, int displayId, String id, int w, int h) {
+                uhidCalls.incrementAndGet(); return true;
+            }
+        });
+        assertTrue(dispatcher.dispatch(new FakeEvent(), 20, "virtual:opal:20", 800, 600));
+        assertTrue(dispatcher.isUsingUhid());
+        assertFalse(dispatcher.dispatchNativeMouse(new FakeEvent(), 21));
+        assertEquals(1, uhidCalls.get());
+        systemWorks.set(true);
+        assertTrue(dispatcher.dispatchNativeMouse(new FakeEvent(), 21));
+        assertEquals(3, systemCalls.get());
+        assertEquals(1, uhidCalls.get());
+        assertTrue(dispatcher.isUsingUhid());
+        cfg.updateRuntimeConfig(BridgeProtocol.INPUT_BACKEND_UHID, -1, -1, -1, -1);
+        assertFalse(dispatcher.dispatchNativeMouse(new FakeEvent(), 21));
+        assertEquals(3, systemCalls.get());
+        assertEquals(1, uhidCalls.get());
+    }
+
+    @Test
     public void autoModeFallsBackToUhidWhenSystemReturnsFalseSilently() {
         DaemonConfig cfg = configWithMode(BridgeProtocol.INPUT_BACKEND_AUTO);
         AtomicInteger systemCalls = new AtomicInteger(0);

@@ -1,6 +1,7 @@
 package io.github.lengsukq.opaldesk
 
 import io.github.lengsukq.opaldesk.external.CustomResolutionSpec
+import io.github.lengsukq.opaldesk.input.RemoteTrackpadGesture
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.prefs.ProfileStoreState
@@ -36,6 +37,12 @@ class ProfileConfigStoreTest {
             customResolution = CustomResolutionSpec(2880, 1800, 120, "Mac 16:10"),
             externalNative1To1 = false,
             appCustomDpis = mapOf("com.tencent.mm" to 320, "tv.danmaku.bili" to 260),
+            appMouseModes = mapOf("com.kasm.shell" to 0, "com.example.remote" to 2),
+            remoteTrackpadGestureApps = setOf("com.example.remote"),
+            remoteTrackpadGestureShortcuts = mapOf(
+                "com.example.remote" to mapOf("LEFT" to "control+alt+left", "RECENTS" to "Super", "SCREENSHOT" to "None"),
+                "com.kasm.shell" to mapOf("RIGHT" to "ctrl+alt+right", "HOME" to "bad", "UNKNOWN" to "F1"),
+            ),
             appWindowBounds = mapOf(
                 "com.tencent.mm" to SavedAppWindowBounds(0.10f, 0.12f, 0.45f, 0.88f, BridgeProtocol.Presentation.FLOATING),
             ),
@@ -76,6 +83,20 @@ class ProfileConfigStoreTest {
         assertFalse(p2.externalNative1To1)
         assertEquals(320, p2.appCustomDpis["com.tencent.mm"])
         assertEquals(260, p2.appCustomDpis["tv.danmaku.bili"])
+        assertEquals(0, p2.mouseModeFor("com.kasm.shell"))
+        assertEquals(2, p2.mouseModeFor("com.example.remote"))
+        assertEquals(0, p2.mouseModeFor("com.tencent.mm"))
+        assertEquals(2, parsed.slots[0].mouseModeFor("com.kasm.shell"))
+        assertTrue(p2.remoteTrackpadGesturesFor("com.example.remote"))
+        assertFalse(p2.remoteTrackpadGesturesFor("com.kasm.shell"))
+        assertFalse(parsed.slots[0].remoteTrackpadGesturesFor("com.example.remote"))
+        assertEquals("Ctrl+Alt+Left", p2.remoteTrackpadShortcutFor("com.example.remote", RemoteTrackpadGesture.LEFT).text)
+        assertEquals("Super", p2.remoteTrackpadShortcutFor("com.example.remote", RemoteTrackpadGesture.RECENTS).text)
+        assertTrue(p2.remoteTrackpadShortcutFor("com.example.remote", RemoteTrackpadGesture.SCREENSHOT).isDisabled)
+        assertEquals("Ctrl+Alt+Right", p2.remoteTrackpadShortcutFor("com.kasm.shell", RemoteTrackpadGesture.RIGHT).text)
+        assertEquals("Ctrl+Alt+D", p2.remoteTrackpadShortcutFor("com.kasm.shell", RemoteTrackpadGesture.HOME).text)
+        assertEquals(setOf("RIGHT"), p2.remoteTrackpadGestureShortcuts["com.kasm.shell"]?.keys)
+        assertEquals("Alt+Shift+Tab", parsed.slots[0].remoteTrackpadShortcutFor("com.example.remote", RemoteTrackpadGesture.LEFT).text)
         assertEquals(1, p2.appWindowBounds.size)
         assertEquals(1, p2.savedLayout.size)
         assertEquals("com.tencent.mm", p2.savedLayout[0].pkg)
