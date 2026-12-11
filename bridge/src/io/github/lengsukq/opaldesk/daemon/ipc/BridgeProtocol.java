@@ -169,6 +169,16 @@ public final class BridgeProtocol {
     /** Releases active external/remote display routing back to Display 0 without overwriting saved user prefs. */
     public static final int MOUSE_TARGET_RELEASE_EXTERNAL = 4;
 
+    // ---- Injected pointer origin (helper-side MotionEvent device classification) ----
+    /** Unknown/legacy caller: keep the historical secondary-button behavior. */
+    public static final int INPUT_ORIGIN_UNKNOWN = 0;
+    /** Real external Bluetooth/USB mouse (device.isExternal(), SOURCE_MOUSE, no SOURCE_TOUCHPAD). */
+    public static final int INPUT_ORIGIN_EXTERNAL_MOUSE = 1;
+    /** Hardware touchpad (Pogo-Pin / BT / USB trackpad, or built-in touchpad reporting SOURCE_TOUCHPAD). */
+    public static final int INPUT_ORIGIN_HARDWARE_TOUCHPAD = 2;
+    /** Synthetic touch injected by OpalDesk's own phone/tablet trackpad UI. */
+    public static final int INPUT_ORIGIN_SYNTHETIC_TOUCH = 3;
+
     // ---- Target Entry Edge Constants for Cursor Warp on Auto-Edge Crossing ----
     public static final int MOUSE_ENTRY_EDGE_NONE = 0;
     public static final int MOUSE_ENTRY_EDGE_LEFT = 1;

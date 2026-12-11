@@ -1,5 +1,7 @@
 package io.github.lengsukq.opaldesk.daemon.input;
 
+import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
+
 /**
  * Pure JVM-testable policy rules for physical external mouse routing & stepless pointer speed mapping.
  *
@@ -166,6 +168,19 @@ public final class MouseRoutingPolicy {
         return lastButtons == 0
                 && nextButtons != 0
                 && (nextAbsX != lastAbsX || nextAbsY != lastAbsY);
+    }
+
+    /**
+     * Returns {@code true} when a cursorless UHID fallback should translate a
+     * {@code BUTTON_SECONDARY} press into a touch long-press (the web-remote-desktop right-click
+     * equivalent) instead of the historical {@code KEYCODE_BACK} mapping.
+     *
+     * <p>Only a real external mouse gets this treatment. Hardware touchpads keep the legacy
+     * right-button/Back behavior, and unknown/legacy callers (remote cast, older helpers) also keep
+     * the old behavior to avoid protocol-version regressions.
+     */
+    public static boolean shouldMapSecondaryClickToLongPress(int pointerOrigin) {
+        return pointerOrigin == BridgeProtocol.INPUT_ORIGIN_EXTERNAL_MOUSE;
     }
 
     /** Decides whether an InputDevice represents a routable physical external mouse. */

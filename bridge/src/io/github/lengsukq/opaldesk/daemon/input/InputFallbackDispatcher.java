@@ -20,6 +20,16 @@ public final class InputFallbackDispatcher {
         boolean isSystemInjectorAvailable();
         boolean injectViaSystem(Object ev, int displayId) throws Exception;
         boolean injectViaUhid(Object ev, int displayId, String vdUniqueId, int dispW, int dispH);
+
+        /**
+         * Origin-aware UHID injection. Defaults to the legacy 5-arg path so existing adapters and
+         * tests keep compiling; the production adapter overrides this to pass the classified
+         * pointer origin (external mouse vs hardware touchpad) into {@code UhidInputDevice}.
+         */
+        default boolean injectViaUhid(
+                Object ev, int displayId, String vdUniqueId, int dispW, int dispH, int pointerOrigin) {
+            return injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH);
+        }
     }
 
     public interface StatusListener {
@@ -80,6 +90,18 @@ public final class InputFallbackDispatcher {
             int dispW,
             int dispH,
             boolean allowAutoUhidFallback) {
+        return dispatch(ev, displayId, vdUniqueId, dispW, dispH, allowAutoUhidFallback,
+                BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
+    }
+
+    public boolean dispatch(
+            Object ev,
+            int displayId,
+            String vdUniqueId,
+            int dispW,
+            int dispH,
+            boolean allowAutoUhidFallback,
+            int pointerOrigin) {
         int backend = config.getInputBackendMode();
         boolean uhidTried = false;
         if (backend == BridgeProtocol.INPUT_BACKEND_UHID
@@ -90,7 +112,7 @@ public final class InputFallbackDispatcher {
                 return true;
             }
             uhidTried = true;
-            if (adapter.injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH)) {
+            if (adapter.injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH, pointerOrigin)) {
                 updateInjectStatus(BridgeProtocol.INJECT_STATUS_UHID);
                 return true;
             }
@@ -128,7 +150,7 @@ public final class InputFallbackDispatcher {
         // silent boolean false return on HyperOS / Android 17 InputDispatcher, or missing AIDL method).
         if (backend == BridgeProtocol.INPUT_BACKEND_AUTO && !uhidTried) {
             uhidTried = true;
-            if (adapter.injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH)) {
+            if (adapter.injectViaUhid(ev, displayId, vdUniqueId, dispW, dispH, pointerOrigin)) {
                 boolean firstFallback = false;
                 synchronized (stateLock) {
                     if (!uhidAutoActivated) {

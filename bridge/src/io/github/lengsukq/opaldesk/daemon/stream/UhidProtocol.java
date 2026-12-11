@@ -80,6 +80,8 @@ public final class UhidProtocol {
     public static final int TOUCH_REPORT_SIZE = 1 + (MAX_TOUCH_CONTACTS * TOUCH_CONTACT_BYTES) + 1;
     /** Reserved HID contact identifier for cursorless touch-emulated wheel scrolling. */
     public static final int SCROLL_TOUCH_CONTACT_ID = 250;
+    /** Reserved HID contact identifier for cursorless touch-emulated right-click long-press. */
+    public static final int LONG_PRESS_TOUCH_CONTACT_ID = 249;
     public static final int ABS_MAX = 32767;
 
     public static final int VENDOR_ID = 0x18D1;

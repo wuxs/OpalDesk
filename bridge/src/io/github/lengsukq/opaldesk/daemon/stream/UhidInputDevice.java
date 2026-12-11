@@ -11,6 +11,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 import io.github.lengsukq.opaldesk.daemon.input.MouseRoutingPolicy;
+import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
 
 import java.io.Closeable;
 import java.io.FileDescriptor;
@@ -37,6 +38,7 @@ public final class UhidInputDevice implements Closeable {
     private final String kbdPhys;
     private final UhidReportHelper.PortAssociationBinder assocBinder;
     private final UhidReportHelper.TouchScrollSynthesizer scrollSynthesizer;
+    private final UhidLongPressSynthesizer secondaryClickSynthesizer;
 
     private FileDescriptor touchFd;
     private FileDescriptor kbdFd;
@@ -61,6 +63,8 @@ public final class UhidInputDevice implements Closeable {
         this.assocBinder = new UhidReportHelper.PortAssociationBinder(inputManager, iInputManager);
         this.scrollSynthesizer = new UhidReportHelper.TouchScrollSynthesizer(
                 displayId, () -> closed, () -> userTouchActive, this::emitSingleScrollContact);
+        this.secondaryClickSynthesizer = new UhidLongPressSynthesizer(
+                displayId, () -> closed, () -> userTouchActive, this::emitLongPressContact);
     }
 
     public static UhidInputDevice open(
@@ -202,13 +206,17 @@ public final class UhidInputDevice implements Closeable {
     public boolean isKeyboardOnly() { return keyboardOnly; }
 
     public boolean injectInputEvent(InputEvent ev, int displayW, int displayH) {
+        return injectInputEvent(ev, displayW, displayH, BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
+    }
+
+    public boolean injectInputEvent(InputEvent ev, int displayW, int displayH, int pointerOrigin) {
         if (ev == null || closed) return false;
-        if (ev instanceof MotionEvent) return handleMotionEvent((MotionEvent) ev, displayW, displayH);
+        if (ev instanceof MotionEvent) return handleMotionEvent((MotionEvent) ev, displayW, displayH, pointerOrigin);
         if (ev instanceof KeyEvent) return handleKeyEvent((KeyEvent) ev);
         return false;
     }
 
-    private boolean handleMotionEvent(MotionEvent me, int displayW, int displayH) {
+    private boolean handleMotionEvent(MotionEvent me, int displayW, int displayH, int pointerOrigin) {
         int safeW = Math.max(2, displayW);
         int safeH = Math.max(2, displayH);
         int action = me.getActionMasked();
@@ -216,6 +224,7 @@ public final class UhidInputDevice implements Closeable {
         if (count <= 0) return false;
         if (MouseRoutingPolicy.isPassiveHoverAction(action)) return true;
         if (action == MotionEvent.ACTION_SCROLL) {
+            secondaryClickSynthesizer.cancel();
             if (closed || keyboardOnly || touchFd == null) return false;
             return scrollSynthesizer.enqueue(
                     me.getX(0), me.getY(0),
@@ -250,6 +259,7 @@ public final class UhidInputDevice implements Closeable {
         }
 
         if (routeToTouch) {
+            secondaryClickSynthesizer.cancel();
             scrollSynthesizer.cancel(true);
             boolean allUp = (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL);
             userTouchActive = !allUp;
@@ -269,13 +279,40 @@ public final class UhidInputDevice implements Closeable {
         }
 
         int buttons = me.getButtonState();
-        if (action == MotionEvent.ACTION_DOWN
-                && (buttons & (MotionEvent.BUTTON_SECONDARY | MotionEvent.BUTTON_BACK)) != 0) {
-            boolean down = sendKey(true, KeyEvent.KEYCODE_BACK, 0);
-            boolean up = sendKey(false, KeyEvent.KEYCODE_BACK, 0);
-            return down || up;
+        if (action == MotionEvent.ACTION_DOWN && (buttons & MotionEvent.BUTTON_BACK) != 0) {
+            // Mouse side-navigation button: keep the historical Back mapping.
+            return sendBackKey();
+        }
+        if (action == MotionEvent.ACTION_DOWN && (buttons & MotionEvent.BUTTON_SECONDARY) != 0) {
+            if (MouseRoutingPolicy.shouldMapSecondaryClickToLongPress(pointerOrigin)) {
+                // Cursorless UHID cannot carry a real right button; synthesize a touch long-press,
+                // which web remote desktops map to their context menu (and native views to onLongClick).
+                scrollSynthesizer.cancel(true);
+                return secondaryClickSynthesizer.start(me.getX(0), me.getY(0), safeW, safeH);
+            }
+            // Hardware touchpad / legacy callers: preserve right button = Back.
+            return sendBackKey();
+        }
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            // A new real contact supersedes a pending synthetic right-click long-press.
+            secondaryClickSynthesizer.cancel();
         }
         return true;
+    }
+
+    private boolean sendBackKey() {
+        boolean down = sendKey(true, KeyEvent.KEYCODE_BACK, 0);
+        boolean up = sendKey(false, KeyEvent.KEYCODE_BACK, 0);
+        return down || up;
+    }
+
+    private boolean emitLongPressContact(float px, float py, int dispW, int dispH, boolean tipDown) {
+        if (closed || keyboardOnly || touchFd == null) return false;
+        int absX = UhidProtocol.toAbsoluteAxis(px, Math.max(2, dispW));
+        int absY = UhidProtocol.toAbsoluteAxis(py, Math.max(2, dispH));
+        return sendTouch(
+                1, new int[]{UhidProtocol.LONG_PRESS_TOUCH_CONTACT_ID},
+                new boolean[]{tipDown}, new int[]{absX}, new int[]{absY}, true);
     }
 
     private boolean emitSingleScrollContact(float px, float py, int dispW, int dispH, boolean tipDown) {
@@ -381,6 +418,7 @@ public final class UhidInputDevice implements Closeable {
     public void close() {
         Thread evtThread;
         ScheduledExecutorService scrollExecToStop;
+        ScheduledExecutorService longPressExecToStop;
         synchronized (ioLock) {
             if (closed) return;
             closed = true;
@@ -389,6 +427,7 @@ public final class UhidInputDevice implements Closeable {
             activeMouseToTouch = false;
             userTouchActive = false;
             scrollExecToStop = scrollSynthesizer.detachAndStopLocked();
+            longPressExecToStop = secondaryClickSynthesizer.detachAndStopLocked();
 
             synchronized (touchWriteLock) {
                 FileDescriptor tfd = touchFd;
@@ -427,6 +466,7 @@ public final class UhidInputDevice implements Closeable {
             }
         }
         if (scrollExecToStop != null) scrollExecToStop.shutdownNow();
+        if (longPressExecToStop != null) longPressExecToStop.shutdownNow();
         if (evtThread != null && evtThread != Thread.currentThread()) {
             evtThread.interrupt();
             try { evtThread.join(250L); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); }

@@ -243,6 +243,7 @@ internal fun BridgeClient.injectWindowMotionOnewayImpl(
     motionFlags: Int = 0,
     touchMajors: FloatArray? = null,
     touchMinors: FloatArray? = null,
+    pointerOrigin: Int = BridgeProtocol.InputOrigin.UNKNOWN,
 ) {
     inputExec.execute {
         val svc = getService() ?: return@execute
@@ -277,6 +278,7 @@ internal fun BridgeClient.injectWindowMotionOnewayImpl(
                     d.writeFloat(major)
                     d.writeFloat(minor)
                 }
+                d.writeInt(pointerOrigin)
             },
             readReply = { Unit },
         )

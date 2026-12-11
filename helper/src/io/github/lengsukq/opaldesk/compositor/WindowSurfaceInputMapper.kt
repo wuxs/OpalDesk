@@ -13,6 +13,7 @@ import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.input.InputBindingRule
 import io.github.lengsukq.opaldesk.input.LocalInputBindingExecutor
+import io.github.lengsukq.opaldesk.input.PointerOriginPolicy
 import io.github.lengsukq.opaldesk.input.extractMouseButtonCode
 import io.github.lengsukq.opaldesk.input.findMatchingMouseBinding
 import io.github.lengsukq.opaldesk.input.normalizeAndroidMetaState
@@ -316,6 +317,7 @@ internal fun forwardMotionEventToWindow(
 ): Boolean {
     if (ev == null || viewW <= 0 || viewH <= 0) return false
     val masked = ev.actionMasked
+    val pointerOrigin = PointerOriginPolicy.resolve(ev).wireValue
     val canvasX = win.frame.left + ev.x
     val canvasY = win.frame.top + (if (win.isFullscreen) 0 else headerHeightPx) + ev.y
     // Geometric Z-order occlusion guard: never accept clicks/hovers underneath a higher-Z floating window
@@ -458,6 +460,7 @@ internal fun forwardMotionEventToWindow(
         motionFlags = motionFlags,
         touchMajors = touchMajors,
         touchMinors = touchMinors,
+        pointerOrigin = pointerOrigin,
     )
     return true
 }

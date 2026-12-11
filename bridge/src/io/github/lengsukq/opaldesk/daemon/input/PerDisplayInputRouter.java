@@ -100,7 +100,17 @@ public final class PerDisplayInputRouter {
             @Override
             public boolean injectViaUhid(Object ev, int displayId, String vdUniqueId, int dispW, int dispH) {
                 if (!(ev instanceof InputEvent)) return false;
-                return PerDisplayInputRouter.this.injectViaUhid((InputEvent) ev, displayId, vdUniqueId, dispW, dispH);
+                return PerDisplayInputRouter.this.injectViaUhid(
+                        (InputEvent) ev, displayId, vdUniqueId, dispW, dispH,
+                        io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
+            }
+
+            @Override
+            public boolean injectViaUhid(
+                    Object ev, int displayId, String vdUniqueId, int dispW, int dispH, int pointerOrigin) {
+                if (!(ev instanceof InputEvent)) return false;
+                return PerDisplayInputRouter.this.injectViaUhid(
+                        (InputEvent) ev, displayId, vdUniqueId, dispW, dispH, pointerOrigin);
             }
         });
     }
@@ -179,7 +189,8 @@ public final class PerDisplayInputRouter {
             float[] pressures) {
         return injectWindowMotion(
                 ws, action, downTime, eventTime, source, buttonState, actionButton,
-                hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures, 0, null, null);
+                hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures, 0, null, null,
+                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
     }
 
     public boolean injectWindowMotion(
@@ -200,6 +211,32 @@ public final class PerDisplayInputRouter {
             int motionFlags,
             float[] touchMajors,
             float[] touchMinors) {
+        return injectWindowMotion(
+                ws, action, downTime, eventTime, source, buttonState, actionButton,
+                hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures,
+                motionFlags, touchMajors, touchMinors,
+                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
+    }
+
+    public boolean injectWindowMotion(
+            WindowSession ws,
+            int action,
+            long downTime,
+            long eventTime,
+            int source,
+            int buttonState,
+            int actionButton,
+            float hScroll,
+            float vScroll,
+            int[] pointerIds,
+            int[] toolTypes,
+            float[] xs,
+            float[] ys,
+            float[] pressures,
+            int motionFlags,
+            float[] touchMajors,
+            float[] touchMinors,
+            int pointerOrigin) {
         if (ws == null || !ws.isLive() || ws.displayId <= 0 || pointerIds == null || pointerIds.length == 0) {
             return false;
         }
@@ -400,7 +437,8 @@ public final class PerDisplayInputRouter {
         }
         try {
             boolean ok = dispatchToDisplay(
-                    ev, ws.displayId, ws.vdUniqueId, ws.contentWidth, ws.contentHeight, !isPassiveHover);
+                    ev, ws.displayId, ws.vdUniqueId, ws.contentWidth, ws.contentHeight,
+                    !isPassiveHover, pointerOrigin);
             if (ok && triggerTapUpCheck) {
                 TapUpListener listener = tapUpListener;
                 if (listener != null) {
@@ -633,12 +671,33 @@ public final class PerDisplayInputRouter {
             int dispW,
             int dispH,
             boolean allowAutoUhidFallback) {
-        return dispatcher.dispatch(ev, displayId, vdUniqueId, dispW, dispH, allowAutoUhidFallback);
+        return dispatchToDisplay(
+                ev, displayId, vdUniqueId, dispW, dispH, allowAutoUhidFallback,
+                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
+    }
+
+    private boolean dispatchToDisplay(
+            InputEvent ev,
+            int displayId,
+            String vdUniqueId,
+            int dispW,
+            int dispH,
+            boolean allowAutoUhidFallback,
+            int pointerOrigin) {
+        return dispatcher.dispatch(ev, displayId, vdUniqueId, dispW, dispH, allowAutoUhidFallback, pointerOrigin);
     }
 
     private boolean injectViaUhid(InputEvent ev, int displayId, String vdUniqueId, int dispW, int dispH) {
+        return injectViaUhid(
+                ev, displayId, vdUniqueId, dispW, dispH,
+                io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol.INPUT_ORIGIN_UNKNOWN);
+    }
+
+    private boolean injectViaUhid(
+            InputEvent ev, int displayId, String vdUniqueId, int dispW, int dispH, int pointerOrigin) {
         UhidInputDevice dev = ensureUhidDevice(displayId, vdUniqueId);
-        return dev != null && dev.injectInputEvent(ev, Math.max(2, dispW), Math.max(2, dispH));
+        return dev != null && dev.injectInputEvent(
+                ev, Math.max(2, dispW), Math.max(2, dispH), pointerOrigin);
     }
 
     private boolean injectKeyViaUhid(KeyEvent ev, int displayId, String vdUniqueId) {
