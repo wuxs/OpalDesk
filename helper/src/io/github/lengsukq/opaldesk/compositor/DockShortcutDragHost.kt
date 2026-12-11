@@ -124,12 +124,51 @@ internal fun DockShortcutDragHost(
         }
     val trashBounds = resolveTrashBounds(drag.sourceBounds.takeIf { enabled })
 
+    fun foregroundStageTarget(position: Offset): Int? {
+        val groups = ui.stage.groups ?: return null
+        if (!ui.stageRequested || ui.stage.busy) return null
+        return groups.activeId.takeIf {
+            latestWindows.any { win ->
+                win.windowId in groups.active.windows && !win.isMinimized &&
+                    Rect(win.frame.left.toFloat(), win.frame.top.toFloat(), win.frame.right.toFloat(), win.frame.bottom.toFloat()).contains(position)
+            }
+        }
+    }
+
+    val stageDragPosition = drag.item?.position
+    LaunchedEffect(stageDragPosition, ui.stage.groups, enabled) {
+        val groups = ui.stage.groups
+        if (stageDragPosition != null && enabled && groups != null && !ui.stage.busy) {
+            val edge = 22f * density
+            if (stageDragPosition.x <= edge) ui.stage.railRevealed = true
+            ui.stage.hoverId = ui.stage.dropTargets.entries.firstOrNull { (id, bounds) ->
+                groups.groups.any { it.id == id } && bounds.contains(stageDragPosition)
+            }?.key
+        } else if (ui.stage.hoverId != null && drag.item == null) {
+            ui.stage.hoverId = null
+        }
+    }
+
     SideEffect {
         drag.onDrop = { item ->
             val latestGrid = ui.desktopDropGrid
             val latestTrash = resolveTrashBounds(drag.sourceBounds.takeIf { enabled })
             val minDist = 12f * density
             val distance = (item.position - item.start).getDistance()
+            val stageTarget = if (enabled && distance >= minDist && !ui.stage.busy && ui.stage.groups != null) {
+                ui.stage.dropTargets.entries.firstOrNull { (id, bounds) ->
+                    ui.stage.groups?.groups?.any { it.id == id } == true && bounds.contains(item.position)
+                }
+            } else null
+            val frontTarget = if (enabled && distance >= minDist && latestTrash?.contains(item.position) != true && drag.sourceBounds?.contains(item.position) != true) foregroundStageTarget(item.position) else null
+            val targetGroup = stageTarget?.key ?: frontTarget
+            if (targetGroup != null) {
+                ui.stage.appDropRequest = item.appKey to targetGroup
+                landingTarget = SpotlightDropTarget.DESKTOP
+                landingCenter = stageTarget?.value?.center ?: item.position
+                drag.settling = true
+                landing = item
+            } else {
             val pinned = item.appKey in AppPrefs.getDockPinnedPackages(ctx)
             val matchingWindows = latestWindows.filter { it.appKey == item.appKey }
             val rawTarget = SpotlightDropPolicy.target(item.position, latestGrid?.bounds, drag.sourceBounds, latestTrash)
@@ -180,6 +219,7 @@ internal fun DockShortcutDragHost(
                         if (plan.removePin) AppPrefs.removeDockPin(ctx, item.appKey)
                     }
                 }
+            }
             }
         }
     }
@@ -236,11 +276,11 @@ internal fun DockShortcutDragHost(
                 desktopLanding = item
             } else {
                 val pins = AppPrefs.getDockPinnedPackages(ctx)
-                val action = DesktopDockDropPolicy.action(target, distance, minDist, enabled && exists, item.appKey in pins, pins.size, AppPrefs.MAX_DOCK_PINNED)
+                val action = DesktopDockDropPolicy.action(target, distance, minDist, enabled && exists, item.appKey in pins, pins.size, Int.MAX_VALUE)
                 val moved = when (action) {
                     DesktopDockDropAction.PIN_AND_REMOVE -> AppPrefs.toggleDockPin(ctx, item.appKey) == AppPrefs.DockPinResult.ADDED
                     DesktopDockDropAction.REMOVE_DUPLICATE -> true
-                    DesktopDockDropAction.FULL -> { Toast.makeText(ctx, ctx.getString(R.string.workspace_dock_limit, AppPrefs.MAX_DOCK_PINNED), Toast.LENGTH_SHORT).show(); false }
+                    DesktopDockDropAction.FULL -> false
                     DesktopDockDropAction.CANCEL -> false
                 }
                 desktopLandingTarget = SpotlightDropTarget.NONE

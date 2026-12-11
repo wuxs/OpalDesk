@@ -5,8 +5,20 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 
 public class VirtualDisplayFactoryTest {
+
+    @Test
+    public void actualTrustFlagsOverrideRequestOnlyWhenAvailable() {
+        int mask = 0x80;
+        assertFalse(VirtualDisplayFactory.resolveTrustedFlags(0x01, mask, true));
+        assertTrue(VirtualDisplayFactory.resolveTrustedFlags(0x81, mask, false));
+        assertTrue(VirtualDisplayFactory.resolveTrustedFlags(null, mask, true));
+        assertFalse(VirtualDisplayFactory.resolveTrustedFlags(null, mask, false));
+        assertTrue(VirtualDisplayFactory.resolveTrustedFlags(0, 0, true));
+    }
 
     public static final class FakeConfig {}
 

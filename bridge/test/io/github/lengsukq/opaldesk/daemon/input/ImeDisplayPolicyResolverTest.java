@@ -116,7 +116,7 @@ public class ImeDisplayPolicyResolverTest {
     @Test
     public void detectsExplicitSystemImeLockWithoutConfusingBuiltInBridge() throws Exception {
         File tmpDir = Files.createTempDirectory("opal_ime_lock_check").toFile();
-        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"));
 
         assertFalse(ImeDisplayPolicyResolver.hasLockedSystemIme(null));
         assertFalse(ImeDisplayPolicyResolver.hasLockedSystemIme(cfg));

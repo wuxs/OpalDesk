@@ -11,6 +11,19 @@ import org.junit.Test
 class AppUpdateLogicTest {
 
     @Test
+    fun reminderSnoozeExpiresAfterSevenDaysAndDoesNotBecomePermanent() {
+        val now = 1_800_000_000_000L
+        val until = AppUpdateLogic.reminderSnoozeUntil(now)
+        assertEquals(now + 604_800_000L, until)
+        assertTrue(AppUpdateLogic.isReminderSnoozed(now, until))
+        assertTrue(AppUpdateLogic.isReminderSnoozed(until - 1, until))
+        assertFalse(AppUpdateLogic.isReminderSnoozed(until, until))
+        assertFalse(AppUpdateLogic.isReminderSnoozed(until + 1, until))
+        assertFalse(AppUpdateLogic.isReminderSnoozed(now, 0))
+        assertFalse(AppUpdateLogic.isReminderSnoozed(now - 1, until))
+    }
+
+    @Test
     fun semverComparisonHandlesPatchMinorPreReleaseAndPrefix() {
         assertTrue(AppUpdateLogic.isNewerVersion("1.0.2", "v1.0.3"))
         assertTrue(AppUpdateLogic.isNewerVersion("1.0.9", "1.0.10"))

@@ -137,6 +137,7 @@ internal class OpalCastPeerFrameCodec(
         listener: OpalCastPeerClient.Listener,
         onUdpNegotiated: (port: Int, sessionId: Int, keyBase64: String, fecPct: Int) -> Unit = { _, _, _, _ -> },
         onRejected: () -> Unit,
+        onVerifiedAuth: (String, Boolean) -> Unit = { _, _ -> },
     ) {
         if (payload.isEmpty()) return
         val ok = payload[0].toInt() != 0
@@ -150,7 +151,8 @@ internal class OpalCastPeerFrameCodec(
             val peerName = obj.optString("deviceName", host)
             val token = obj.optString("authToken", "")
             val permanent = obj.optBoolean("permanent", token.isNotEmpty())
-            val fp = obj.optString("certFingerprint", peerFp)
+            val fp = peerFp
+            onVerifiedAuth(token, permanent)
             OpalLogStore.i(tag, "Authenticated role=$sessionRole peer=$peerName permanent=$permanent")
             val udpPort = obj.optInt("udpMediaPort", 0)
             val udpSid = obj.optInt("udpSessionId", 0)

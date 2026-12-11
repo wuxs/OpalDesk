@@ -1,11 +1,15 @@
 package io.github.lengsukq.opaldesk.daemon.util;
 
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Timeout-bounded subprocess runner that drains combined stdout/stderr cleanly,
@@ -36,6 +40,11 @@ public final class ShellCommand {
     private ShellCommand() {}
 
     public static Result runWithTimeout(String[] cmd, long timeoutMs) {
+        return runWithTimeout(cmd, timeoutMs, null);
+    }
+
+    /** Pipe a file through stdin rather than passing its filesystem descriptor to the child. */
+    public static Result runWithTimeout(String[] cmd, long timeoutMs, File stdinFile) {
         if (cmd == null || cmd.length == 0) {
             return new Result(-1, "", false);
         }
@@ -44,12 +53,29 @@ public final class ShellCommand {
         Process proc = null;
         InputStream in = null;
         Thread reader = null;
+        Thread writer = null;
+        AtomicReference<IOException> writeFailure = new AtomicReference<>();
         try {
             proc = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-            try {
-                proc.getOutputStream().close();
-            } catch (IOException ignored) {
-                // Child may have already closed stdin.
+            if (stdinFile == null) {
+                try {
+                    proc.getOutputStream().close();
+                } catch (IOException ignored) {
+                    // Child may have already closed stdin.
+                }
+            } else {
+                final OutputStream childStdin = proc.getOutputStream();
+                writer = new Thread(() -> {
+                    try (OutputStream out = childStdin; FileInputStream file = new FileInputStream(stdinFile)) {
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = file.read(buffer)) != -1) out.write(buffer, 0, read);
+                    } catch (IOException e) {
+                        writeFailure.set(e);
+                    }
+                }, "ExtCmdWriter");
+                writer.setDaemon(true);
+                writer.start();
             }
             in = proc.getInputStream();
             final InputStream pipe = in;
@@ -64,10 +90,15 @@ public final class ShellCommand {
                 destroyQuietly(proc);
                 closeQuietly(in);
                 joinReader(reader);
+                joinReader(writer);
                 return new Result(-1, snapshotOutput(sb), true);
             }
 
             joinReader(reader);
+            joinReader(writer);
+            if (proc.exitValue() == 0 && writer != null && (writer.isAlive() || writeFailure.get() != null)) {
+                return new Result(-1, snapshotOutput(sb) + "\nstdin transfer incomplete", false);
+            }
             return new Result(proc.exitValue(), snapshotOutput(sb), false);
         } catch (InterruptedException ie) {
             Thread.currentThread().interrupt();
@@ -75,6 +106,7 @@ public final class ShellCommand {
             destroyQuietly(proc);
             closeQuietly(in);
             joinReader(reader);
+            joinReader(writer);
             return new Result(-1, snapshotOutput(sb), true);
         } catch (IOException ioe) {
             System.err.println("OPALDESK_CMD_ERR cmd=" + summarizeCmd(cmd) + ": " + ioe.getMessage());

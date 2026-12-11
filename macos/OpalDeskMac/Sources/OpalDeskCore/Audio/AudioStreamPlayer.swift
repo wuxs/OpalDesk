@@ -16,6 +16,7 @@ public final class AudioStreamPlayer: @unchecked Sendable {
         var pendingBufferCount: Int = 0
         var droppedPackets: UInt64 = 0
         var decodedPackets: UInt64 = 0
+        var playbackGeneration: UInt64 = 0
     }
 
     private let audioQueue = DispatchQueue(label: "io.github.lengsukq.opaldesk.mac.audio-decode", qos: .userInteractive)
@@ -84,7 +85,6 @@ public final class AudioStreamPlayer: @unchecked Sendable {
     }
 
     public func stop() {
-        metrics.withLock { $0.pendingBufferCount = 0 }
         audioQueue.async { [weak self] in
             self?.stopOnQueue()
         }
@@ -102,6 +102,11 @@ public final class AudioStreamPlayer: @unchecked Sendable {
         let ascInfo = config.codec == .aacLC ? AudioSpecificConfigInfo.parse(config.codecSpecificData) : nil
         let sampleRate = Double(ascInfo?.sampleRate ?? max(config.sampleRate, minimumSampleRate))
         let channels = AVAudioChannelCount(ascInfo?.channels ?? max(config.channels, 1))
+
+        guard sampleRate >= 7350, sampleRate <= 192000, channels <= 8 else {
+            OpalDeskLog.warn("audio", "Rejected unsupported audio format: rate=\(sampleRate), channels=\(channels)")
+            return nil
+        }
 
         guard let outputFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
@@ -254,6 +259,7 @@ public final class AudioStreamPlayer: @unchecked Sendable {
     }
 
     private func stopOnQueue() {
+        invalidateScheduledBuffers()
         playerNode.stop()
         if engine.isRunning {
             engine.stop()
@@ -263,20 +269,39 @@ public final class AudioStreamPlayer: @unchecked Sendable {
         converter = nil
         inputFormat = nil
         outputFormat = nil
-        metrics.withLock { $0.pendingBufferCount = 0 }
+    }
+
+    private func invalidateScheduledBuffers() {
+        metrics.withLock {
+            $0.playbackGeneration &+= 1
+            $0.pendingBufferCount = 0
+        }
+    }
+
+    private func hasUsableOutput() -> Bool {
+        let format = engine.outputNode.outputFormat(forBus: 0)
+        return format.sampleRate.isFinite && format.sampleRate > 0 && format.channelCount > 0
     }
 
     private func configureOnQueue(_ config: AudioConfigPayload) {
-        playerNode.stop()
-        if engine.isRunning {
-            engine.stop()
+        // Hosts can retransmit the identical AUDIO_CONFIG during a video resize.
+        // Do not tear down a healthy audio graph or invalidate pending buffers for it.
+        if isConfigured && engine.isRunning && currentConfig == config {
+            return
         }
+        OpalDeskLog.info("audio", "Configuring playback: codec=\(config.codec.rawValue), rate=\(config.sampleRate), channels=\(config.channels)")
+        stopOnQueue()
 
         guard let pipeline = Self.makeConverter(for: config) else {
             isConfigured = false
             return
         }
 
+        currentConfig = config
+        guard hasUsableOutput() else {
+            OpalDeskLog.warn("audio", "Playback output unavailable; skipping audio initialization")
+            return
+        }
         engine.disconnectNodeOutput(playerNode)
         engine.connect(playerNode, to: engine.mainMixerNode, format: pipeline.outputFormat)
 
@@ -286,9 +311,13 @@ public final class AudioStreamPlayer: @unchecked Sendable {
         do {
             engine.prepare()
             try engine.start()
+            guard engine.isRunning else {
+                OpalDeskLog.warn("audio", "Audio engine stopped during startup")
+                return
+            }
             playerNode.play()
         } catch {
-            OpalDeskLog.audio.error("Failed to start AVAudioEngine during configure: \(error.localizedDescription, privacy: .public)")
+            OpalDeskLog.error("audio", "Failed to start AVAudioEngine during configure: \(error.localizedDescription)")
             isConfigured = false
             return
         }
@@ -298,18 +327,27 @@ public final class AudioStreamPlayer: @unchecked Sendable {
         outputFormat = pipeline.outputFormat
         converter = pipeline.converter
         isConfigured = true
-        metrics.withLock { $0.pendingBufferCount = 0 }
+        OpalDeskLog.info("audio", "Playback initialized")
     }
 
     private func handleConfigurationChangeOnQueue() {
+        if !isConfigured, let config = currentConfig, hasUsableOutput() {
+            configureOnQueue(config)
+            return
+        }
         guard isConfigured, let outFmt = outputFormat else { return }
-        OpalDeskLog.audio.info("Playback AVAudioEngine configuration changed; reconnecting output graph")
+        OpalDeskLog.info("audio", "Playback audio route changed; reconnecting output graph")
 
+        invalidateScheduledBuffers()
         playerNode.stop()
         if engine.isRunning {
             engine.stop()
         }
-        metrics.withLock { $0.pendingBufferCount = 0 }
+        guard hasUsableOutput() else {
+            OpalDeskLog.warn("audio", "Playback output unavailable after route change")
+            isConfigured = false
+            return
+        }
 
         engine.disconnectNodeOutput(playerNode)
         engine.connect(playerNode, to: engine.mainMixerNode, format: outFmt)
@@ -319,9 +357,11 @@ public final class AudioStreamPlayer: @unchecked Sendable {
         do {
             engine.prepare()
             try engine.start()
+            guard engine.isRunning else { isConfigured = false; return }
             playerNode.play()
         } catch {
-            OpalDeskLog.audio.error("Failed to restart AVAudioEngine after audio route change: \(error.localizedDescription, privacy: .public)")
+            isConfigured = false
+            OpalDeskLog.error("audio", "Failed to restart AVAudioEngine after audio route change: \(error.localizedDescription)")
         }
     }
 
@@ -359,6 +399,7 @@ public final class AudioStreamPlayer: @unchecked Sendable {
         }
 
         if !engine.isRunning {
+            guard hasUsableOutput() else { return }
             do {
                 try engine.start()
             } catch {
@@ -366,17 +407,20 @@ public final class AudioStreamPlayer: @unchecked Sendable {
                 return
             }
         }
+        guard engine.isRunning else { return }
         if !playerNode.isPlaying {
             playerNode.play()
         }
 
-        metrics.withLock { s in
+        let generation = metrics.withLock { s in
             s.pendingBufferCount += 1
             s.decodedPackets += 1
+            return s.playbackGeneration
         }
 
         playerNode.scheduleBuffer(pcmBuffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             self?.metrics.withLock { s in
+                guard s.playbackGeneration == generation else { return }
                 s.pendingBufferCount = max(0, s.pendingBufferCount - 1)
             }
         }

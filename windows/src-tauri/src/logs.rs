@@ -223,7 +223,7 @@ pub fn build_diagnostic_report(
     generated_at: &str,
 ) -> String {
     let mut out = String::with_capacity(4096);
-    out.push_str("=== OpalDesk Desktop 诊断日志报告 ===\n");
+    out.push_str("=== OpalCast Windows 诊断日志报告 ===\n");
     out.push_str(&format!("生成时间: {generated_at}\n"));
     out.push_str(&format!("应用版本: v{app_version}\n"));
     out.push_str(&format!("设备信息: {device_summary}\n"));

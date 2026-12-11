@@ -6,7 +6,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import io.github.lengsukq.opaldesk.ui.desktopVerticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,13 +69,20 @@ internal fun WidgetConfigEditor(
             OpalText(tr("编辑小组件", "Edit Widget"), fontSize = 16.sp, fontWeight = FontWeight.Bold)
             OpalText(if (isZh) spec.titleZh else spec.titleEn, fontSize = 12.sp, color = OpalPalette.TextSecondary)
             Spacer(Modifier.height(8.dp))
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            Column(Modifier.weight(1f, fill = false).desktopVerticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 OpalSwitchRow(tr("紧凑样式", "Compact style"), tr("减少辅助信息，保留核心操作", "Show essential content"), config.optBoolean("compactStyle", false), { bool("compactStyle", it) })
                 OpalText(tr("卡片透明度", "Card opacity"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 OpalSegmentedRow(listOf(tr("通透", "Glass"), tr("标准", "Default"), tr("实色", "Solid")),
                     config.optInt("cardOpacity", 1).coerceIn(0, 2), { number("cardOpacity", it) })
                 when (instance.type) {
+                    DesktopWidgetType.SYSTEM_APP_WIDGET -> {
+                        OpalText(tr("组件内容由原应用管理", "Content is managed by the original app"), fontSize = 12.sp)
+                        val id = SystemWidgetHost.id(instance)
+                        if (id != null) OpalButton(label = tr("重新配置组件", "Configure widget"), onClick = {
+                            if (SystemWidgetPickerActivity.reconfigure(ctx, id)) onDismiss()
+                        }, compact = true, filled = false)
+                    }
                     DesktopWidgetType.WEATHER_FORECAST -> {
                         OpalSegmentedRow(listOf("°C", "°F"), if (config.optBoolean("fahrenheit")) 1 else 0, { bool("fahrenheit", it == 1) })
                         OpalSegmentedRow(listOf(tr("逐时", "Hourly"), tr("四天", "4 days")), if (config.optBoolean("daily")) 1 else 0, { bool("daily", it == 1) })
@@ -164,6 +171,11 @@ internal fun WidgetConfigEditor(
                         OpalText(tr("每周起始日", "Start of week"), fontSize = 12.sp)
                         OpalSegmentedRow(listOf(tr("星期一","Monday"),tr("星期日","Sunday")), if (config.optBoolean("mondayFirst",isZh)) 0 else 1, { bool("mondayFirst",it == 0) })
                     }
+                    DesktopWidgetType.DISPLAY_CARD -> {
+                        OpalText(tr("紧凑布局优先显示", "Compact detail"), fontSize = 12.sp)
+                        OpalSegmentedRow(listOf(tr("刷新率", "Refresh rate"), tr("逻辑密度", "Density")),
+                            if (config.optBoolean("preferDensity")) 1 else 0, { bool("preferDensity", it == 1) })
+                    }
                     DesktopWidgetType.SYSTEM_MONITOR -> WidgetNumberChoice(tr("采样间隔（秒）", "Sample interval (s)"), listOf(2,5,10,30),config.optInt("sampleSeconds",5)) { number("sampleSeconds",it) }
                     DesktopWidgetType.DESKTOP_HUB -> {
                         OpalText(tr("默认页面", "Initial page"), fontSize = 12.sp)
@@ -200,7 +212,7 @@ private fun WidgetDurationChoice(title: String, values: List<Int>, selected: Int
         OpalText("$safe", fontSize = 12.sp, color = OpalPalette.AccentBlue)
         OpalButton(label = "+", compact = true, filled = false, enabled = safe < max, onClick = { onSelect(safe + 1) })
     }
-    OpalGlassSlider(value = safe.toFloat(), valueRange = 1f..max.toFloat(), onValueChange = { onSelect(kotlin.math.round(it).toInt().coerceIn(1,max)) }, modifier = Modifier.fillMaxWidth())
+    OpalGlassSlider(value = safe.toFloat(), valueRange = 1f..max.toFloat(), onCommit = { onSelect(kotlin.math.round(it).toInt().coerceIn(1,max)) }, modifier = Modifier.fillMaxWidth())
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         values.forEach { value -> OpalButton(label = "$value", compact = true, filled = safe == value, onClick = { onSelect(value) }, modifier = Modifier.weight(1f)) }
     }

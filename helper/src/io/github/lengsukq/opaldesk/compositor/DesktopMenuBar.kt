@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +26,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.LocalContext
+import io.github.lengsukq.opaldesk.bar.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,7 +47,9 @@ import io.github.lengsukq.opaldesk.protocol.CompositorGeometry
 import io.github.lengsukq.opaldesk.protocol.CompositorWindow
 import io.github.lengsukq.opaldesk.ui.ChromeGlyph
 import io.github.lengsukq.opaldesk.ui.OpalGlyphIcon
+import io.github.lengsukq.opaldesk.ui.OpalBrandIcon
 import io.github.lengsukq.opaldesk.ui.OpalPalette
+import io.github.lengsukq.opaldesk.ui.desktopMenuBarFilm
 import io.github.lengsukq.opaldesk.ui.OpalText
 
 data class TrayNetworkState(
@@ -117,15 +124,16 @@ object TopMenuBarPolicy {
 data class SystemTrayInfo(
     val clockText: String = "",
     val dateText: String = "",
-    val batteryPct: Int = 100,
+    val batteryPct: Int = -1,
     val charging: Boolean = false,
     val wifiEnabled: Boolean = false,
     val wifiConnected: Boolean = false,
     val ethernetConnected: Boolean = false,
+    val wifiSignalLevel: Int = -1,
 )
 
 fun querySystemTrayStatus(ctx: Context, clockText: String, dateText: String): SystemTrayInfo {
-    var pct = 100
+    var pct = -1
     var charging = false
     try {
         val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -151,9 +159,9 @@ fun querySystemTrayStatus(ctx: Context, clockText: String, dateText: String): Sy
     var hasEthernetTransport = false
     try {
         val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-        hasWifiTransport = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-        hasEthernetTransport = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+        val capabilities = cm?.allNetworks?.mapNotNull { cm.getNetworkCapabilities(it) }.orEmpty()
+        hasWifiTransport = capabilities.any { it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
+        hasEthernetTransport = capabilities.any { it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) }
     } catch (_: Throwable) {
     }
 
@@ -163,6 +171,11 @@ fun querySystemTrayStatus(ctx: Context, clockText: String, dateText: String): Sy
         hasEthernetTransport = hasEthernetTransport,
     )
 
+    val level = if (net.wifiConnected) runCatching {
+        val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        val rssi = wm.connectionInfo.rssi
+        if (rssi <= -127 || rssi >= 0) -1 else WifiManager.calculateSignalLevel(rssi, 4)
+    }.getOrDefault(-1) else -1
     return SystemTrayInfo(
         clockText = clockText,
         dateText = dateText,
@@ -171,6 +184,7 @@ fun querySystemTrayStatus(ctx: Context, clockText: String, dateText: String): Sy
         wifiEnabled = net.wifiEnabled,
         wifiConnected = net.wifiConnected,
         ethernetConnected = net.ethernetConnected,
+        wifiSignalLevel = level,
     )
 }
 
@@ -217,15 +231,19 @@ fun MacDesktopMenuBar(
     onToggleControlCenter: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val ctx = LocalContext.current
+    val layouts by BarLayoutStore.observe(ctx).collectAsState()
+    val appearance by TopBarAppearanceStore.observe(ctx).collectAsState()
+    val custom = layouts[BarKind.TOP] ?: BarComponentRegistry.default(BarKind.TOP)
     val density = LocalDensity.current
     val layoutDir = LocalLayoutDirection.current
     val baseSidePad = if (isCompactWidth) 8.dp else 14.dp
-    val cutoutStartPad = if (!isExternalMonitor) {
+    val cutoutLeftPad = if (!isExternalMonitor) {
         with(density) { WindowInsets.displayCutout.getLeft(density, layoutDir).toDp() }
     } else {
         0.dp
     }
-    val cutoutEndPad = if (!isExternalMonitor) {
+    val cutoutRightPad = if (!isExternalMonitor) {
         with(density) { WindowInsets.displayCutout.getRight(density, layoutDir).toDp() }
     } else {
         0.dp
@@ -236,266 +254,121 @@ fun MacDesktopMenuBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(CompositorGeometry.TOP_BAR_ENABLED_DP.dp)
-                .background(OpalPalette.MenuBarFill)
-                .padding(
-                    start = baseSidePad + cutoutStartPad,
-                    end = baseSidePad + cutoutEndPad,
+                .desktopMenuBarFilm()
+                .absolutePadding(
+                    left = baseSidePad + cutoutLeftPad,
+                    right = baseSidePad + cutoutRightPad,
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // Leading Workstation Brand Menu Trigger (macOS Apple-menu style)
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(if (showWorkstationMenu) OpalPalette.ChipActiveFill else Color.Transparent)
-                    .clickable(onClick = onToggleWorkstationMenu)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.5.dp)
-                        .clip(CircleShape)
-                        .background(OpalPalette.AccentBlue),
-                )
-                Spacer(Modifier.width(6.dp))
-                OpalText(
-                    text = "OpalDesk",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (showWorkstationMenu) OpalPalette.AccentBlue else OpalPalette.TextPrimary,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.width(3.dp))
-                OpalText(
-                    text = "▾",
-                    fontSize = 9.5.sp,
-                    color = if (showWorkstationMenu) OpalPalette.AccentBlue else OpalPalette.TextSecondary,
-                    maxLines = 1,
-                )
-            }
-
-            Spacer(Modifier.width(if (isCompactWidth) 5.dp else 10.dp))
-
-            if (showDockFallbackActions) {
-                MenuBarDockFallbackCluster(
-                    isCompactWidth = isCompactWidth,
-                    showAppDrawer = showAppDrawer,
-                    showExpose = showExpose,
-                    onToggleAppDrawer = onToggleAppDrawer,
-                    onToggleExpose = onToggleExpose,
-                )
-                Spacer(Modifier.width(if (isCompactWidth) 5.dp else 8.dp))
-            }
-
-            // Active focused window contextual strip OR workstation + active slot status
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (focusedWindow != null) {
-                    val resolvedTitle = focusedWindowTitle.ifBlank { focusedWindow.title }
-                    OpalText(
-                        text = resolvedTitle,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = OpalPalette.TextPrimary,
-                        maxLines = 1,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    Spacer(Modifier.width(if (isCompactWidth) 5.dp else 8.dp))
-                    MenuBarChip(
-                        glyph = ChromeGlyph.TILE_LEFT,
-                        label = if (isCompactWidth) "" else stringResource(R.string.topbar_tile_short),
-                        active = showTilingPopover,
-                        accent = OpalPalette.AccentBlue,
-                        onClick = onToggleTilingPopover,
-                    )
-                    Spacer(Modifier.width(if (isCompactWidth) 4.dp else 6.dp))
-                    MenuBarChip(
-                        glyph = ChromeGlyph.MAXIMIZE,
-                        label = if (isCompactWidth) "" else stringResource(R.string.taskbar_fullscreen),
-                        active = false,
-                        accent = OpalPalette.AccentBlue,
-                        onClick = onToggleFullscreen,
-                    )
-                    Spacer(Modifier.width(if (isCompactWidth) 4.dp else 6.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (showDpiPopover) OpalPalette.AccentBlue.copy(alpha = 0.20f) else OpalPalette.ChipFill)
-                            .clickable(onClick = onToggleDpiPopover)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    ) {
-                        OpalText(
-                            text = if (isCompactWidth) {
-                                "${focusedWindow.contentDpi}dpi"
-                            } else {
-                                "${focusedWindow.contentWidth}×${focusedWindow.contentHeight} · ${focusedWindow.contentDpi}dpi"
-                            },
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (showDpiPopover) OpalPalette.AccentBlue else OpalPalette.TextSecondary,
-                            maxLines = 1,
-                        )
-                    }
-                } else {
-                    if (!isCompactWidth) {
-                        OpalText(
-                            text = stringResource(if (isExternalMonitor) R.string.taskbar_ext_workstation else R.string.taskbar_workstation),
-                            fontSize = 11.5.sp,
-                            color = OpalPalette.TextSecondary,
-                            maxLines = 1,
-                        )
-                        if (activeSlotLabel.isNotBlank()) {
-                            Spacer(Modifier.width(8.dp))
-                        }
-                    }
-                    if (activeSlotLabel.isNotBlank()) {
-                        Box(
+            val recovery = BarComponentRegistry.requiresRecovery(BarKind.TOP, custom)
+            Box(Modifier.weight(1f)) {
+                CenteredMenuBarLayout(custom, protectedEnd = {
+                    if (showDockFallbackActions) MenuBarDockFallbackCluster(isCompactWidth, showAppDrawer, showExpose, onToggleAppDrawer, onToggleExpose)
+                    if (showDockFallbackActions || recovery) MenuBarIconButton(ChromeGlyph.CONTROL_CENTER, showControlCenter, OpalPalette.AccentBlue, onToggleControlCenter)
+                }) { id ->
+                    when (id) {
+                        "brand" -> Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(OpalPalette.ChipFill)
-                                .clickable(onClick = onOpenSlotsTab)
+                                .background(if (showWorkstationMenu) OpalPalette.ChipActiveFill else Color.Transparent)
+                                .clickable(onClick = onToggleWorkstationMenu)
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            OpalBrandIcon(
+                                modifier = Modifier.size(17.dp),
+                                tint = if (showWorkstationMenu) OpalPalette.AccentBlue else OpalPalette.TextPrimary,
+                            )
+                            if (appearance.title.isNotBlank()) {
+                                OpalText(
+                                    text = appearance.title,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (showWorkstationMenu) OpalPalette.AccentBlue else OpalPalette.TextPrimary,
+                                    maxLines = 1,
+                                )
+                            }
                             OpalText(
-                                text = activeSlotLabel,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = OpalPalette.AccentCyan,
+                                text = "▾",
+                                fontSize = 9.5.sp,
+                                color = if (showWorkstationMenu) OpalPalette.AccentBlue else OpalPalette.TextSecondary,
                                 maxLines = 1,
                             )
                         }
-                    }
-                }
-            }
-
-            Spacer(Modifier.width(8.dp))
-
-            // Trailing Search, contextual Hardware Extras, Notifications & System Tray
-            if (onToggleSpotlight != null) {
-                MenuBarIconButton(
-                    glyph = ChromeGlyph.SEARCH,
-                    active = showSpotlight,
-                    activeTint = OpalPalette.AccentBlue,
-                    onClick = onToggleSpotlight,
-                )
-                Spacer(Modifier.width(3.dp))
-            }
-
-            if (!isCompactWidth && (showHostScreenToggle || hostScreenOff)) {
-                MenuBarIconButton(
-                    glyph = ChromeGlyph.SCREEN_OFF,
-                    active = hostScreenOff,
-                    activeTint = OpalPalette.AccentEmerald,
-                    onClick = { onToggleHostScreenPower(hostScreenOff) },
-                )
-                Spacer(Modifier.width(3.dp))
-            }
-
-            if (!isCompactWidth && showPhoneTrackpadButton) {
-                MenuBarIconButton(
-                    glyph = ChromeGlyph.EXTERNAL_MONITOR,
-                    active = phoneTrackpadVisible,
-                    activeTint = OpalPalette.AccentBlue,
-                    onClick = onTogglePhoneTrackpad,
-                )
-                Spacer(Modifier.width(3.dp))
-            }
-
-            // Notification Bell + Badge / DND indicator
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (showNotificationCenter) OpalPalette.ChipActiveFill else Color.Transparent)
-                    .clickable(onClick = onToggleNotificationCenter)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                DesktopBellIcon(
-                    tint = when {
-                        doNotDisturb -> OpalPalette.AccentAmber
-                        showNotificationCenter || notificationCount > 0 -> OpalPalette.AccentBlue
-                        else -> OpalPalette.TextPrimary
-                    },
-                    modifier = Modifier.size(13.dp),
-                )
-                if (notificationCount > 0 && !doNotDisturb) {
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(OpalPalette.AccentBlue)
-                            .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        OpalText(
-                            text = if (notificationCount > 99) "99+" else "$notificationCount",
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
+                        "apps" -> if (!showDockFallbackActions) MenuBarIconButton(ChromeGlyph.APPS_GRID, showAppDrawer, OpalPalette.AccentBlue, onToggleAppDrawer)
+                        "expose" -> if (!showDockFallbackActions) MenuBarIconButton(ChromeGlyph.EXPOSE, showExpose, OpalPalette.AccentBlue, onToggleExpose)
+                        "title" -> OpalText(
+                            focusedWindow?.let { focusedWindowTitle.ifBlank { it.title } } ?: stringResource(if (isExternalMonitor) R.string.taskbar_ext_workstation else R.string.taskbar_workstation),
+                            fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                         )
-                    }
-                } else if (doNotDisturb) {
+                        "slot" -> if (activeSlotLabel.isNotBlank()) {
+                            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(OpalPalette.ChipFill).clickable(onClick = onOpenSlotsTab).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                OpalText(activeSlotLabel, fontSize = 10.5.sp, color = OpalPalette.AccentCyan, maxLines = 1)
+                            }
+                        }
+                        "tile" -> if (focusedWindow != null) MenuBarChip(ChromeGlyph.TILE_LEFT, "", showTilingPopover, OpalPalette.AccentBlue, onToggleTilingPopover)
+                        "fullscreen" -> if (focusedWindow != null) MenuBarChip(ChromeGlyph.MAXIMIZE, "", false, OpalPalette.AccentBlue, onToggleFullscreen)
+                        "dpi" -> if (focusedWindow != null) {
+                            Box(Modifier.clip(RoundedCornerShape(6.dp)).background(OpalPalette.ChipFill).clickable(onClick = onToggleDpiPopover).padding(horizontal = 6.dp, vertical = 2.dp)) {
+                                OpalText("${focusedWindow.contentDpi}dpi", fontSize = 10.5.sp, color = OpalPalette.TextSecondary, maxLines = 1)
+                            }
+                        }
+                        "search" -> if (onToggleSpotlight != null) MenuBarIconButton(ChromeGlyph.SEARCH, showSpotlight, OpalPalette.AccentBlue, onToggleSpotlight)
+                        "screen" -> if (showHostScreenToggle || hostScreenOff) MenuBarIconButton(ChromeGlyph.SCREEN_OFF, hostScreenOff, OpalPalette.AccentEmerald) { onToggleHostScreenPower(hostScreenOff) }
+                        "trackpad" -> if (showPhoneTrackpadButton) MenuBarIconButton(ChromeGlyph.EXTERNAL_MONITOR, phoneTrackpadVisible, OpalPalette.AccentBlue, onTogglePhoneTrackpad)
+                        "notification" -> {
+                            // Notification Bell + Badge / DND indicator
+            Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(7.dp))
+                .background(if (showNotificationCenter) OpalPalette.ChipActiveFill else Color.Transparent)
+                .clickable(onClick = onToggleNotificationCenter)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+            DesktopBellIcon(
+                tint = when {
+                    doNotDisturb -> OpalPalette.AccentAmber
+                    showNotificationCenter || notificationCount > 0 -> OpalPalette.AccentBlue
+                    else -> OpalPalette.TextPrimary
+                },
+                modifier = Modifier.size(13.dp),
+            )
+            if (notificationCount > 0 && !doNotDisturb) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(OpalPalette.AccentBlue)
+                        .padding(horizontal = 4.5.dp, vertical = 0.5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     OpalText(
-                        text = stringResource(R.string.taskbar_dnd_short),
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = OpalPalette.AccentAmber,
+                        text = if (notificationCount > 99) "99+" else "$notificationCount",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
                         maxLines = 1,
                     )
                 }
-            }
-            Spacer(Modifier.width(3.dp))
-
-            // Unified System Tray & Control Center Trigger
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (showControlCenter) OpalPalette.ChipActiveFill else Color.Transparent)
-                    .clickable(onClick = onToggleControlCenter)
-                    .padding(horizontal = if (isCompactWidth) 5.dp else 8.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isCompactWidth) 5.dp else 8.dp),
-            ) {
-                if (tray.wifiConnected) {
-                    OpalGlyphIcon(
-                        glyph = ChromeGlyph.WIFI,
-                        tint = OpalPalette.TextPrimary,
-                        size = 13.dp,
-                    )
-                }
+            } else if (doNotDisturb) {
                 OpalText(
-                    text = if (tray.charging) "⚡${tray.batteryPct}%" else "${tray.batteryPct}%",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = when {
-                        tray.charging -> OpalPalette.AccentEmerald
-                        tray.batteryPct <= 15 -> OpalPalette.AccentDanger
-                        else -> OpalPalette.TextPrimary
-                    },
+                    text = stringResource(R.string.taskbar_dnd_short),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = OpalPalette.AccentAmber,
                     maxLines = 1,
                 )
-                OpalGlyphIcon(
-                    glyph = ChromeGlyph.CONTROL_CENTER,
-                    tint = if (showControlCenter) OpalPalette.AccentBlue else OpalPalette.TextSecondary,
-                    size = 13.5.dp,
-                )
-                val timeLabel = if (!isCompactWidth && tray.dateText.isNotEmpty()) {
-                    "${tray.dateText}  ${tray.clockText}"
-                } else {
-                    tray.clockText
-                }
-                if (timeLabel.isNotEmpty()) {
-                    OpalText(
-                        text = timeLabel,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = OpalPalette.TextPrimary,
-                        maxLines = 1,
-                    )
+            }
+            }
+                        }
+                        "wifi" -> TrayNetworkGlyph(tray)
+                        "battery" -> TopBarBattery(tray.batteryPct, tray.charging, appearance.battery)
+                        "control" -> if (!showDockFallbackActions && !recovery) MenuBarIconButton(ChromeGlyph.CONTROL_CENTER, showControlCenter, OpalPalette.AccentBlue, onToggleControlCenter)
+                        "clock" -> OpalText(listOf(tray.dateText, tray.clockText).filter { it.isNotBlank() }.joinToString("  "), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
                 }
             }
         }

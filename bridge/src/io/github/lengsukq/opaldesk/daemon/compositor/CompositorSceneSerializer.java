@@ -38,6 +38,12 @@ final class CompositorSceneSerializer {
                 .put("canvasDpi", config.getCanvasDpi())
                 .put("activeVdCount", vdPool.getActiveCount())
                 .put("maxVdCount", vdPool.getEffectiveMaxDisplays())
+                .put("softVdBudget", vdPool.getSoftBudget())
+                .put("resourceMode", vdPool.getResourceMode())
+                .put("memoryPressure", vdPool.getMemoryPressureLevel())
+                .put("resourceProtected", vdPool.isProtectedActivity())
+                .put("reclaimedCount", vdPool.getReclaimedCount())
+                .put("quotaRecoveryCount", vdPool.getQuotaRecoveryCount())
                 .put("comboKbdOuter", comboKbdOuter)
                 .putRaw("windows", arr.build())
                 .build();

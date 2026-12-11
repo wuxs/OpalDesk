@@ -6,6 +6,7 @@
 import { sanitizeCustomAdbPath } from './desktop_bridge.js';
 import { loadLocalCustomAdbPath, saveLocalCustomAdbPath } from './cast_storage.js';
 import { t } from './i18n.js';
+import { attachDeviceWorkspace, workspaceRouteKey, captureDeviceFocus, restoreDeviceFocus } from './workspace_ui.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -96,12 +97,18 @@ export async function saveCustomAdbPath(app, { customPath, silent = false } = {}
 export function renderDesktopMdnsDevices(app, devices = []) {
   const listEl = $('desktopMdnsList');
   if (!listEl || !app.desktop.enabled) return;
+  // The discovery timer must not replace controls if device data has not changed.
+  const snapshot = JSON.stringify([t('workspace.details'), devices]);
+  if (listEl.dataset.workspaceSnapshot === snapshot) return;
+  listEl.dataset.workspaceSnapshot = snapshot;
+  const focus = captureDeviceFocus(listEl);
   listEl.innerHTML = '';
   if (!devices.length) {
     const hint = document.createElement('span');
     hint.className = 'hint-text';
     hint.textContent = t('cast.mdnsScanning');
     listEl.appendChild(hint);
+    restoreDeviceFocus(listEl, focus);
     return;
   }
   for (const dev of devices) {
@@ -151,8 +158,10 @@ export function renderDesktopMdnsDevices(app, devices = []) {
 
     actions.append(appBtn, btn);
     row.append(meta, actions);
+    attachDeviceWorkspace(row, title.textContent, sub.textContent, {cast: btn, apps: appBtn}, t('workspace.details'), workspaceRouteKey('wifi', dev.host, dev.port || 19878), listEl.id, dev.fingerprint || dev.fingerprintPrefix);
     listEl.appendChild(row);
   }
+  restoreDeviceFocus(listEl, focus);
 }
 
 export function syncDesktopUsbTetherUi(app) {
@@ -218,6 +227,7 @@ export function renderDesktopUsbTetherDevices(app, devices = []) {
 
     actions.append(appBtn, btn);
     row.append(meta, actions);
+    attachDeviceWorkspace(row, title.textContent, sub.textContent, {cast: btn, apps: appBtn}, t('workspace.details'), workspaceRouteKey('wifi', dev.host, dev.port || 19878), listEl.id, dev.fingerprint);
     listEl.appendChild(row);
   }
 }
@@ -328,6 +338,7 @@ export async function refreshDesktopUsbPanel(app) {
       });
       actions.append(appBtn, btn);
       row.append(meta, actions);
+      attachDeviceWorkspace(row, title.textContent, sub.textContent, {cast: btn, apps: appBtn}, t('workspace.details'), workspaceRouteKey('usb', '', 19878, dev.serial), listEl.id);
       listEl.appendChild(row);
     }
   } catch (err) {

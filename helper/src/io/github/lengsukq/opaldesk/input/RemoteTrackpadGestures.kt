@@ -52,7 +52,7 @@ internal object RemoteTrackpadGestures {
         val header = if (win.isFullscreen) 0f else CompositorGeometry.HEADER_HEIGHT_DP * (scene.canvasDpi / 160f)
         if (cx < win.frame.left || cx >= win.frame.right || cy < win.frame.top + header || cy >= win.frame.bottom) return false
         if (CompositorGeometry.isPointOccludedByHigherWindow(win, cx, cy, scene.visibleWindows)) return false
-        BridgeClient.injectRemoteTrackpadChord(windowId, win.displayId, gesture, uptimeMs)
+        BridgeClient.injectRemoteTrackpadChord(win, gesture, uptimeMs)
         OpalLogStore.i("TrackpadGesture", "远程三指手势=${gesture.name} 窗口=$windowId")
         return true
     }

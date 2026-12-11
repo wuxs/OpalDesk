@@ -23,24 +23,24 @@ enum OpalFluidPalette {
         })
     }
 
-    static let canvasTop = adaptive(light: (242, 245, 251), dark: (20, 23, 34))
-    static let canvasBottom = adaptive(light: (234, 239, 249), dark: (27, 31, 46))
+    static let canvasTop = adaptive(light: (239, 243, 251), dark: (15, 19, 28))
+    static let canvasBottom = adaptive(light: (231, 237, 248), dark: (21, 26, 38))
 
-    static let cardTop = adaptive(light: (255, 255, 255), dark: (36, 41, 60))
-    static let cardBottom = adaptive(light: (248, 250, 254), dark: (30, 34, 51))
-    static let cardHover = adaptive(light: (238, 243, 255), dark: (46, 53, 78))
+    static let cardTop = adaptive(light: (255, 255, 255), dark: (34, 42, 56))
+    static let cardBottom = adaptive(light: (247, 250, 255), dark: (26, 33, 45))
+    static let cardHover = adaptive(light: (233, 239, 250), dark: (46, 58, 78))
 
-    static let cardItemTop = adaptive(light: (255, 255, 255), dark: (41, 46, 67))
-    static let cardItemBottom = adaptive(light: (246, 249, 254), dark: (34, 39, 58))
+    static let cardItemTop = adaptive(light: (250, 252, 255), dark: (38, 47, 62))
+    static let cardItemBottom = adaptive(light: (242, 246, 253), dark: (30, 38, 51))
 
-    static let rim = adaptive(light: (218, 226, 243), dark: (72, 84, 118))
-    static let divider = adaptive(light: (224, 230, 242), dark: (58, 67, 94))
+    static let rim = adaptive(light: (204, 215, 234), dark: (72, 86, 110))
+    static let divider = adaptive(light: (214, 222, 236), dark: (58, 70, 90))
 
-    static let brandBlue = adaptive(light: (37, 99, 235), dark: (116, 168, 255))
+    static let brandBlue = adaptive(light: (69, 107, 180), dark: (145, 172, 237))
     static let brandCyan = adaptive(light: (8, 128, 168), dark: (90, 204, 238))
     static let brandViolet = adaptive(light: (124, 66, 206), dark: (190, 152, 248))
     static let brandIndigo = adaptive(light: (87, 80, 200), dark: (162, 158, 255))
-    static let brandEmerald = adaptive(light: (22, 156, 88), dark: (72, 212, 138))
+    static let brandEmerald = adaptive(light: (33, 135, 97), dark: (97, 189, 152))
     static let brandAmber = adaptive(light: (212, 118, 12), dark: (246, 194, 96))
     static let brandRed = adaptive(light: (220, 48, 52), dark: (255, 108, 114))
 
@@ -48,14 +48,14 @@ enum OpalFluidPalette {
     static let iosCallGreen = Color(red: 52.0 / 255.0, green: 199.0 / 255.0, blue: 89.0 / 255.0)
     static let iosCallRed = Color(red: 255.0 / 255.0, green: 59.0 / 255.0, blue: 48.0 / 255.0)
 
-    static let secondaryText = adaptive(light: (91, 100, 116), dark: (176, 184, 204))
-    static let tertiaryText = adaptive(light: (132, 141, 158), dark: (134, 143, 166))
+    static let secondaryText = adaptive(light: (70, 83, 101), dark: (184, 194, 209))
+    static let tertiaryText = adaptive(light: (100, 113, 132), dark: (160, 172, 190))
 
     static let onAccent = Color.white
 
-    static let cardShadowOpacity: Double = 0.072
-    static let cardShadowRadius: CGFloat = 20
-    static let cardShadowY: CGFloat = 7
+    static let cardShadowOpacity: Double = 0.06
+    static let cardShadowRadius: CGFloat = 14
+    static let cardShadowY: CGFloat = 4
 }
 
 // MARK: - Section Accent Environment Key
@@ -76,19 +76,19 @@ extension EnvironmentValues {
 /// Continuous squircle corner radius scale shared across all macOS OpalDesk windows, cards, and controls.
 enum OpalRadius {
     /// Immersive overlay dialogs & floating call HUD banner.
-    static let stageOverlay: CGFloat = 28
+    static let stageOverlay: CGFloat = 30
     /// Primary elevated content panels & floating sidebar rail.
-    static let panel: CGFloat = 22
+    static let panel: CGFloat = 26
     /// Floating standalone popout window outer corner radius.
-    static let popoutWindow: CGFloat = 22
+    static let popoutWindow: CGFloat = 26
     /// Nested luminous cards, sheet hero blocks, grouped settings containers.
-    static let card: CGFloat = 18
+    static let card: CGFloat = 22
     /// Interactive tiles, history cards, file grid tiles, inline callout banners.
-    static let tile: CGFloat = 14
+    static let tile: CGFloat = 18
     /// Controls, buttons, search inputs, text editors, sidebar selection pills.
-    static let control: CGFloat = 11
+    static let control: CGFloat = 14
     /// Compact thumbnails, artwork icons, small inner indicators.
-    static let thumbnail: CGFloat = 8
+    static let thumbnail: CGFloat = 10
 }
 
 /// Consistent spacing rhythm derived from a 4pt layout grid.

@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpalDesk — 全品牌安卓通用 · 免 Root Wayland 式 120fps 液态毛玻璃多窗工作站</title>
-  <meta name="description" content="OpalDesk：面向 Android 11–17 的全品牌通用 Wayland 式一窗一独立虚拟屏多窗合成工作站。120fps 单 RenderNode 皮肉合一液态毛玻璃桌面、VirtualDisplayPool LRU 智能休眠、USB-C 外接 2K/4K 满屏、手机↔平板无线投屏与独立悬浮小窗、原生 Swift 6 Mac 伴侣端，MIT 免费开源、免 Root 优先。" />
-  <meta property="og:title" content="OpalDesk — 全品牌安卓通用 Wayland 式 120fps 液态毛玻璃多窗工作站" />
-  <meta property="og:description" content="告别厂商 Freeform 小窗碎片：一窗一独立虚拟屏 · 120fps 皮肉合一合成 · LRU 快照休眠 · 跨设备无线投屏与独立小窗 · 95%+ 免 Root 纯净运行。" />
+  <title>OpalDesk — Android 桌面工作站与跨设备接收端</title>
+  <meta name="description" content="OpalDesk 是面向 Android 11–17 的桌面工作站。它使用独立 VirtualDisplay 与客户端工作区管理窗口，并提供外接显示、跨设备投屏，以及 Android、macOS、Windows 和 Web 接收端。设备支持与显示表现因系统、硬件和接收端而异。" />
+  <meta property="og:title" content="OpalDesk — Android 桌面工作站与跨设备接收端" />
+  <meta property="og:description" content="OpalDesk 使用独立 VirtualDisplay 管理窗口，支持客户端工作区、后台快照和跨设备接收。主机端优先使用免 Root 激活；兼容性取决于 Android 设备与 ROM。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
   <script>
@@ -23,6 +23,7 @@
     })();
   </script>
   <link rel="stylesheet" href="./experience.css" />
+  <link rel="stylesheet" href="./cinema.css" />
 </head>
 <body>
   <!-- Fullscreen WebGL2 Multi-Stage Opal Glass Compositor Stage -->
@@ -66,7 +67,7 @@
           <div class="chapter-popover" id="chapterPopover" role="menu" aria-label="快速跳转章节" hidden>
             <button type="button" class="chapter-menu-item active" role="menuitem" data-jump="0">
               <span class="mono chapter-idx">00</span>
-              <span data-i18n="ch_0">序章 · Wayland 式 120fps 多窗工作站</span>
+              <span data-i18n="ch_0">序章 · Android 桌面工作站</span>
             </button>
             <button type="button" class="chapter-menu-item" role="menuitem" data-jump="1">
               <span class="mono chapter-idx">01</span>
@@ -98,7 +99,7 @@
             <polyline points="12 5 19 12 12 19" />
           </svg>
         </a>
-        <a href="./cast/" class="glass-pill-btn back-link nav-web-pill" data-fx="pill" title="打开 OpalDesk Web 被投屏端与局域网激活中心">
+        <a href="./cast/" class="glass-pill-btn back-link nav-web-pill" data-fx="pill" title="打开 OpalCast Web 控制端与局域网激活中心">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2" y="4" width="20" height="14" rx="2" />
             <line x1="8" y1="21" x2="16" y2="21" />
@@ -199,14 +200,14 @@
     <section class="film-scene scene-center" id="sec-0" data-scene="0">
       <div class="scene-copy" data-kinetic>
         <div class="glass-surface glass-hero-dock" data-glass-card>
-          <div class="eyebrow mono" data-i18n="s0_eyebrow">ANDROID 11–17 · 免 ROOT 优先 · 120FPS · MIT 开源</div>
-          <h1 class="hero-display" data-i18n="s0_title"><span class="title-clause">一窗一独立虚拟屏，</span><span class="title-clause">重塑安卓桌面工作站。</span></h1>
+          <div class="eyebrow mono" data-i18n="s0_eyebrow">双工作模式 · ANDROID 11–17 · 免 ROOT 优先 · MIT 开源</div>
+          <h1 class="hero-display" data-i18n="s0_title"><span class="title-clause">自由桌面，专注调度。</span><span class="title-clause">重塑安卓桌面工作站。</span></h1>
           <p class="lead-prose" data-i18n="s0_desc">
-            <span class="prose-clause">彻底抛弃厂商私有 Freeform 小窗与撕裂悬浮壳。</span><span class="prose-clause">全品牌通用 120fps 液态毛玻璃多窗、外接 2K/4K 满屏与手机↔平板↔Mac 无线互投。</span>
+            <span class="prose-clause">使用标准全屏任务和独立 VirtualDisplay 管理窗口。</span><span class="prose-clause">通过客户端工作区组织桌面，并连接 Android、macOS、Windows 或 Web 接收端；设备能力有所差异。</span>
           </p>
           <div class="inline-actions">
             <button type="button" class="pulse-trigger" id="heroPulseBtn" data-fx="primary">
-              <kbd class="kbd-whisper mono" id="heroKeycap">120 Hz</kbd>
+              <kbd class="kbd-whisper mono" id="heroKeycap">3D</kbd>
               <span data-i18n="s0_trigger">触发 3D 多窗分屏脉冲</span>
             </button>
             <a href="./cast/" class="dock-secondary-link" data-fx="pill">
@@ -214,7 +215,7 @@
               <span aria-hidden="true">→</span>
             </a>
             <a href="./overview.html" class="dock-secondary-link" data-fx="pill">
-              <span data-i18n="s0_overview_cta">查看真机实拍与 2D 模拟器</span>
+              <span data-i18n="s0_overview_cta">查看真机实拍与布局示意</span>
               <span aria-hidden="true">→</span>
             </a>
           </div>
@@ -228,42 +229,49 @@
       <div class="scene-copy" data-kinetic>
         <div class="glass-surface glass-story-card" data-glass-card>
           <div class="index-num mono" data-i18n="s1_eyebrow">01 / 05 · WAYLAND-STYLE COMPOSITOR</div>
-          <h2 class="section-display" data-i18n="s1_title">告别厂商小窗碎片，<br/>皮肉合一 120fps 合成。</h2>
+          <h2 class="section-display" data-i18n="s1_title">一种引擎，<br/>两种工作方式。</h2>
           <p class="body-prose" data-i18n="s1_desc">
-            每个应用以标准 AOSP FULLSCREEN (1) 运行在专属 VirtualDisplay 中。标题栏、外扩散阴影、8 向缩放与实时画面在客户端单一 RenderNode 同帧合成，纯拖拽零 IPC、零虚拟屏重绘。
+            在自由桌面与台前调度之间切换。独立窗口引擎统一管理应用显示，窗口自由调整，界面大小按应用独立设置。
           </p>
+          <div class="workspace-selector" role="group" aria-label="工作模式演示">
+            <button type="button" data-workspace-mode="desktop" aria-pressed="false"><span class="mode-symbol">▦</span><span data-i18n="mode_desktop">自由桌面</span></button>
+            <button type="button" data-workspace-mode="stage" class="active" aria-pressed="true"><span class="mode-symbol">◧</span><span data-i18n="mode_stage">台前调度</span></button>
+            <button type="button" data-workspace-mode="split" aria-pressed="false"><span class="mode-symbol">◫</span><span data-i18n="mode_split">智能分屏</span></button>
+            <button type="button" data-workspace-mode="engine" aria-pressed="false"><span class="mode-symbol">◇</span><span data-i18n="mode_engine">窗口引擎</span></button>
+          </div>
+          <p class="concept-caption" data-i18n="mode_caption">直接点击屏幕上的应用、任务组或 Dock，拖动分屏中线。网页模拟，不连接真实设备。</p>
           <dl class="metric-tiles">
             <div class="metric-tile">
-              <dt class="mono">0 IPC Drag</dt>
-              <dd data-i18n="s1_m1">拖拽仅改 GPU 矩阵，丝滑 120fps</dd>
+              <dt class="mono">VirtualDisplay</dt>
+              <dd data-i18n="s1_m1">窗口移动主要更新客户端几何</dd>
             </div>
             <div class="metric-tile">
-              <dt class="mono">DPI Super</dt>
-              <dd data-i18n="s1_m2">宿主超采样，根治小窗字体裁切</dd>
+              <dt class="mono">App scale</dt>
+              <dd data-i18n="s1_m2">自动布局 · 独立百分比缩放</dd>
             </div>
             <div class="metric-tile">
-              <dt class="mono">7 Layouts</dt>
+              <dt class="mono">Layouts</dt>
               <dd data-i18n="s1_m3">二分 / 三列 / 四宫格一键分屏</dd>
             </div>
           </dl>
           <a href="./overview.html#simulator" class="editorial-arrow-link">
-            <span data-i18n="s1_link">前往 2D 页面在线试玩多窗分屏模拟器与真机对比</span>
+            <span data-i18n="s1_link">前往 2D 页面查看交互式布局示意与真机画廊</span>
             <span class="arrow-glyph" aria-hidden="true">→</span>
           </a>
         </div>
       </div>
     </section>
 
-    <!-- 02 · VIRTUALDISPLAYPOOL LRU HIBERNATION -->
+    <!-- 02 · VIRTUALDISPLAYPOOL SNAPSHOT LIFECYCLE -->
     <section class="film-scene scene-right" id="sec-2" data-scene="2">
       <div class="scene-copy" data-kinetic>
         <div class="glass-surface glass-story-card" data-glass-card>
           <div class="index-num mono" data-i18n="s2_eyebrow">02 / 05 · VIRTUALDISPLAYPOOL LRU</div>
-          <h2 class="section-display" data-i18n="s2_title">突破系统配额上限，<br/>后台快照休眠 150ms 唤醒。</h2>
+          <h2 class="section-display" data-i18n="s2_title">管理虚拟屏资源，<br/>为非活动窗口保存快照。</h2>
           <p class="body-prose" data-i18n="s2_desc">
-            Android 14+ 严控单 UID 虚拟屏数量。OpalDesk 为前台窗口保持实时虚拟屏，旧窗口自动捕获 HardwareBuffer 高清 TaskSnapshot 并归还槽位；点击槽位随时体验热唤醒：
+            OpalDesk 可为非活动窗口保存 TaskSnapshot 并释放虚拟屏槽位；恢复时需要重新取得显示屏。可用槽位和恢复耗时受 Android 版本、ROM、设备资源与应用状态影响。下方交互仅演示状态变化：
           </p>
-          <div class="pool-slot-list" id="poolSlotList" role="group" aria-label="VirtualDisplayPool 槽位实时状态交互"></div>
+          <div class="pool-slot-list" id="poolSlotList" role="group" aria-label="VirtualDisplayPool 状态示意交互"></div>
           <div class="pool-summary mono" id="poolSummaryLine"></div>
           <a href="./overview.html#gallery" class="editorial-arrow-link">
             <span data-i18n="s2_link">浏览小米平板 8 Pro &amp; 小米 14 Pro 全套实机截图</span>
@@ -278,9 +286,9 @@
       <div class="scene-copy" data-kinetic>
         <div class="glass-surface glass-story-card" data-glass-card>
           <div class="index-num mono" data-i18n="s3_eyebrow">03 / 05 · OPALCAST &amp; FLOATING WINDOW</div>
-          <h2 class="section-display" data-i18n="s3_title">跨设备无线互投，<br/>桌面、小窗与触控板一体协同。</h2>
+          <h2 class="section-display" data-i18n="s3_title">跨设备无线互投，<br/>连接多种接收端。</h2>
           <p class="body-prose" data-i18n="s3_desc">
-            免 PIN 弹窗授权 + TLS 加密直连，支持手机↔平板、Android→Mac（Swift 6）与 USB-C 2K/4K 满屏工作站；支持跨端输入法自动转发（TYPE_IME_REQUEST）：
+            手机与平板可共享桌面或单个应用，并可连接 macOS、Windows 与 Web 接收端。实际显示、编解码和输入能力取决于设备与客户端：
           </p>
           <div class="topo-selector" id="topoSelector" role="radiogroup" aria-label="跨设备拓扑模式">
             <span class="topo-indicator" id="topoIndicator" aria-hidden="true"></span>
@@ -298,8 +306,8 @@
             </button>
           </div>
           <div class="topo-detail-box" id="topoDetailBox">
-            <div class="topo-detail-quote" id="topoDetailQuote">“平板全屏 2560×1600 @ 120Hz 接收手机桌面，手机端同步切换为液态毛玻璃触控板并支持一键物理息屏省电。”</div>
-            <div class="topo-detail-meta mono" id="topoDetailMeta">Wi-Fi TLS 1.3 · TOFU 指纹 · OpalPeerCastMutex 单向防环锁</div>
+            <div class="topo-detail-quote" id="topoDetailQuote">“手机与平板可通过局域网共享桌面，发送端也可提供触控板操作；显示与输入能力取决于设备和连接。”</div>
+            <div class="topo-detail-meta mono" id="topoDetailMeta">Wi-Fi TLS · Device and client support varies</div>
           </div>
           <div class="editorial-links-row">
             <a href="./cast/" class="editorial-arrow-link">
@@ -320,9 +328,9 @@
       <div class="scene-copy" data-kinetic>
         <div class="glass-surface glass-story-card" data-glass-card>
           <div class="index-num mono" data-i18n="s4_eyebrow">04 / 05 · INPUT ROUTER &amp; ROOTLESS SECURITY</div>
-          <h2 class="section-display" data-i18n="s4_title">全局键鼠自由跨屏，<br/>95%+ 免 Root 降权守护。</h2>
+          <h2 class="section-display" data-i18n="s4_title">按显示器路由输入，<br/>免 Root 优先启动守护进程。</h2>
           <p class="body-prose" data-i18n="s4_desc">
-            主通道 IInputManager 按 displayId 精准直通 10 指触控、滚轮与压感笔，遇定制 ROM 拦截自动降级至 Linux /dev/uhid 内核虚拟外设。内置无线 ADB 免电脑激活，守护进程 fail-closed 降权至 uid=2000 并校验 APK SHA-256 签名。
+            主通道按 displayId 路由输入；具体事件类型与跨屏能力取决于 Android 版本和 ROM。设备条件允许时可使用 /dev/uhid 回退。主机端支持 Wireless Debugging、Shizuku/Sui 和电脑 ADB 激活，Binder 服务校验 APK 签名。
           </p>
           <dl class="metric-tiles">
             <div class="metric-tile">
@@ -331,7 +339,7 @@
             </div>
             <div class="metric-tile">
               <dt class="mono">/dev/uhid</dt>
-              <dd data-i18n="s4_m2">内核级虚拟键鼠回退，穿透 OEM 限制</dd>
+              <dd data-i18n="s4_m2">设备允许时使用 /dev/uhid 回退</dd>
             </div>
             <div class="metric-tile">
               <dt class="mono">SHA-256</dt>
@@ -339,7 +347,7 @@
             </div>
           </dl>
           <a href="./overview.html#architecture" class="editorial-arrow-link">
-            <span data-i18n="s4_link">查阅 Bridge / Helper / Mac 三端架构蓝图</span>
+            <span data-i18n="s4_link">查阅 Bridge、Helper 与多端接收器架构</span>
             <span class="arrow-glyph" aria-hidden="true">→</span>
           </a>
         </div>
@@ -350,27 +358,27 @@
     <section class="film-scene scene-center scene-finale" id="sec-5" data-scene="5">
       <div class="scene-copy" data-kinetic>
         <div class="glass-surface glass-hero-dock finale-copy" data-glass-card>
-          <div class="eyebrow mono" data-i18n="s5_eyebrow">OPALDESK · ANDROID 11–17 &amp; MACOS 14+ · MIT LICENSE</div>
-          <h2 class="hero-display" data-i18n="s5_title"><span class="title-clause">全品牌安卓，</span><span class="title-clause">天生桌面级生产力。</span></h2>
+          <div class="eyebrow mono" data-i18n="s5_eyebrow">OPALDESK · ANDROID 11–17 · MACOS · WINDOWS · WEB · MIT</div>
+            <h2 class="hero-display" data-i18n="s5_title"><span class="title-clause">Android 桌面工作站，</span><span class="title-clause">连接兼容的接收端。</span></h2>
           <p class="lead-prose" data-i18n="s5_desc">
             MIT 永久开源免费，内置无线调试免电脑激活，应用内直连 GitHub Releases 自动校验升级。
           </p>
 
           <div class="finale-cta-row">
-            <a href="https://github.com/lengsukq/OpalDesk/releases/latest" target="_blank" rel="noopener noreferrer" class="primary-film-cta" data-fx="primary">
-              <span data-i18n="s5_cta_apk">下载最新 APK &amp; Mac 伴侣端</span>
+            <a href="./overview.html#download" class="primary-film-cta" data-fx="primary">
+              <span data-i18n="s5_cta_apk">查看所有客户端与下载</span>
             </a>
             <a href="./cast/" class="secondary-film-cta" data-fx="pill">
               <span data-i18n="s5_cta_web">打开 Web 投屏端 &amp; 局域网激活&nbsp;→</span>
             </a>
             <a href="./overview.html" class="secondary-film-cta" data-fx="pill">
-              <span data-i18n="s5_cta_home">进入 2D 实拍画廊与多窗模拟器&nbsp;→</span>
+              <span data-i18n="s5_cta_home">进入 2D 实拍画廊与布局示意&nbsp;→</span>
             </a>
           </div>
 
           <nav class="portal-strip" aria-label="直达 2D 详解页与 Web 投屏端">
             <a href="./cast/" data-fx="pill" data-i18n="p_web">Web 被投屏端 &amp; 局域网激活</a>
-            <a href="./overview.html#simulator" data-fx="pill" data-i18n="p_sim">120fps 多窗模拟器</a>
+            <a href="./overview.html#simulator" data-fx="pill" data-i18n="p_sim">交互式布局示意</a>
             <a href="./overview.html#gallery" data-fx="pill" data-i18n="p_gallery">双机真机实拍画廊</a>
             <a href="./overview.html#compare" data-fx="pill" data-i18n="p_compare">架构路线对比</a>
             <a href="./overview.html#features" data-fx="pill" data-i18n="p_features">核心特性总览</a>

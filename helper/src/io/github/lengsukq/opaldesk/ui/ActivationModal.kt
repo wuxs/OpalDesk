@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -53,11 +52,12 @@ import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.web.WebActivationService
 
 /**
- * Beginner-friendly 4-channel Rootless-First Activation Modal:
- * 1. Built-in Wireless Debugging (`libadb.so` + mDNS auto-discovery + notification 6-digit reply)
- * 2. Shizuku / Sui 1-Tap Activation
- * 3. PC ADB 1-line command
- * 4. Optional Root (`su` -> drops to `uid=2000` `u:r:shell:s0`, with optional `--root-enhance`)
+ * Beginner-friendly 5-channel Rootless-First Activation Modal:
+ * 1. Shizuku / Sui 1-Tap Activation
+ * 2. Built-in Wireless Debugging (`libadb.so` + mDNS auto-discovery + notification 6-digit reply)
+ * 3. Web LAN Activation
+ * 4. PC ADB 1-line command
+ * 5. Optional Root (`su` -> drops to `uid=2000` `u:r:shell:s0`, with optional `--root-enhance`)
  */
 @Composable
 fun ActivationModal(
@@ -80,18 +80,17 @@ fun ActivationModal(
     // a fresh connection transition (disconnected -> connected) or explicit bootstrap completion.
     val initiallyConnected = remember { BridgeClient.statusFlow.value.connected }
     var sawDisconnected by remember { mutableStateOf(!initiallyConnected) }
-    LaunchedEffect(daemonStatus.connected) {
+    LaunchedEffect(daemonStatus.connected, daemonStatus.versionState) {
         if (!daemonStatus.connected) {
             sawDisconnected = true
-        } else if (sawDisconnected) {
+        } else if (sawDisconnected && !daemonStatus.restartRequired) {
             onActivated()
         }
     }
     var tabIndex by remember {
         mutableIntStateOf(
             when {
-                WebActivationService.isRunning -> 1
-                ShizukuBootstrap.isBinderAlive() -> 2
+                WebActivationService.isRunning -> 2
                 else -> 0
             },
         )
@@ -212,9 +211,9 @@ fun ActivationModal(
             Spacer(Modifier.height(14.dp))
             OpalSegmentedRow(
                 options = listOf(
+                    stringResource(R.string.activation_tab_shizuku),
                     stringResource(R.string.activation_tab_wireless),
                     stringResource(R.string.activation_tab_web),
-                    stringResource(R.string.activation_tab_shizuku),
                     stringResource(R.string.activation_tab_pc),
                     stringResource(R.string.activation_tab_root),
                 ),
@@ -226,10 +225,10 @@ fun ActivationModal(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .desktopVerticalScroll(rememberScrollState()),
             ) {
                 when (tabIndex) {
-                    0 -> WirelessAdbActivationPane(
+                    1 -> WirelessAdbActivationPane(
                         ctx = ctx,
                         isBusy = isBusy,
                         needsLocalNetworkPerm = needsLocalNetworkPerm,
@@ -264,7 +263,7 @@ fun ActivationModal(
                         },
                     )
 
-                    1 -> WebLanActivationPane(
+                    2 -> WebLanActivationPane(
                         ctx = ctx,
                         state = webActState,
                         needsLocalNetworkPerm = needsLocalNetworkPerm,
@@ -277,7 +276,7 @@ fun ActivationModal(
                         },
                     )
 
-                    2 -> ShizukuActivationPane(
+                    0 -> ShizukuActivationPane(
                         ctx = ctx,
                         isBusy = isBusy,
                         summary = shizukuSummary,

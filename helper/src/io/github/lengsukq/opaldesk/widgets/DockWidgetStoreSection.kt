@@ -320,5 +320,6 @@ private fun DockStoreWidgetCard(
             selectedIndex = options[type.id] ?: 0,
             onSelect = { DockWidgetOptionsStore.set(ctx, type, it) },
         )
+        if (active && type == DockWidgetType.TALLY) TallyResetRow(isZh)
     }
 }

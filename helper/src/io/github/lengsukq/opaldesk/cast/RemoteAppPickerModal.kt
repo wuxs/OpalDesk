@@ -103,6 +103,7 @@ fun RemoteAppPickerModal(
                 host = host,
                 port = port,
                 savedAuthToken = AppPrefs.getPeerAuthToken(ctx, host),
+                pinContext = ctx.applicationContext,
                 clientId = AppPrefs.getOrCreatePeerClientId(ctx),
                 reqWidth = 720,
                 reqHeight = 1280,

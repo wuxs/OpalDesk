@@ -80,7 +80,6 @@ extension DeviceHubView {
                     Label(OpalL10n.text("hub.companion.files"), systemImage: "folder")
                 }
                 .buttonStyle(OpalLiquidButtonStyle(variant: .secondary, size: .small, isPill: true))
-                .disabled(!model.isAnyChannelConnected)
 
                 companionFinderMountControl
 
@@ -90,7 +89,6 @@ extension DeviceHubView {
                     Label(OpalL10n.text("hub.companion.install_apk"), systemImage: "shippingbox")
                 }
                 .buttonStyle(OpalLiquidButtonStyle(variant: .secondary, size: .small, isPill: true))
-                .disabled(!model.isAnyChannelConnected)
 
                 Spacer(minLength: 0)
             }
@@ -287,10 +285,28 @@ extension DeviceHubView {
     // MARK: - 2. Recent / Active Standalone Floating Apps Section
 
     var standaloneHistorySection: some View {
+        standaloneHistorySectionForSelection(nil)
+    }
+
+    func standaloneHistorySectionForSelection(_ selection: WorkspaceDeviceSelection?) -> some View {
         let activeControllers = model.popoutManager.controllers
-        let history = model.popoutHistory.sorted { lhs, rhs in
-            let lRunning = model.isPopoutActive(pkg: lhs.appPackage, userId: lhs.appUserId)
-            let rRunning = model.isPopoutActive(pkg: rhs.appPackage, userId: rhs.appUserId)
+        let scopedHistory = model.popoutHistory.filter { entry in
+            guard let selection else { return true }
+            switch selection {
+            case .adb(let id):
+                guard let device = model.discovery.usbDevices.first(where: { $0.id == id }) else { return false }
+                return entry.adbSerial == device.serial
+            case .bonjour(let id):
+                guard let device = model.discovery.bonjourDevices.first(where: { $0.id == id }) else { return false }
+                return entry.bonjourServiceName == device.serviceName && entry.bonjourDomain == device.domain
+            case .tether(let id):
+                guard let device = model.discovery.usbTetherDevices.first(where: { $0.id == id }) else { return false }
+                return entry.host == device.host && entry.port == device.port
+            }
+        }
+        let history = scopedHistory.sorted { lhs, rhs in
+            let lRunning = model.isPopoutActive(pkg: lhs.appPackage, userId: lhs.appUserId, deviceKey: lhs.deviceKey)
+            let rRunning = model.isPopoutActive(pkg: rhs.appPackage, userId: rhs.appUserId, deviceKey: rhs.deviceKey)
             if lRunning != rRunning { return lRunning }
             let lFav = model.isFavoriteApp(pkg: lhs.appPackage, userId: lhs.appUserId, deviceKey: lhs.deviceKey)
             let rFav = model.isFavoriteApp(pkg: rhs.appPackage, userId: rhs.appUserId, deviceKey: rhs.deviceKey)
@@ -306,7 +322,7 @@ extension DeviceHubView {
                 badgeText: OpalL10n.format("hub.history.open_count_fmt", activeControllers.count, maxCount),
                 badgeColor: activeControllers.count >= maxCount ? .orange : .accentColor
             ) {
-                if !activeControllers.isEmpty {
+                if selection == nil && !activeControllers.isEmpty {
                     Button(OpalL10n.text("hub.history.close_all")) {
                         model.popoutManager.closeAll(sendDisconnect: true)
                     }
@@ -314,7 +330,7 @@ extension DeviceHubView {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.red)
                 }
-                if !history.isEmpty {
+                if selection == nil && !history.isEmpty {
                     Button(OpalL10n.text("hub.history.clear")) {
                         model.clearPopoutHistory()
                     }
@@ -325,7 +341,7 @@ extension DeviceHubView {
             }
 
             VStack(alignment: .leading, spacing: OpalSpacing.md) {
-                if history.isEmpty && activeControllers.isEmpty {
+                if history.isEmpty && (selection != nil || activeControllers.isEmpty) {
                     OpalEmptyStateRow(
                         icon: "rectangle.stack.badge.plus",
                         title: OpalL10n.text("hub.history.empty_title"),
@@ -348,7 +364,7 @@ extension DeviceHubView {
     }
 
     private func historyAppTile(_ entry: PopoutHistoryEntry) -> some View {
-        let activeCtrl = model.popoutManager.existingController(for: entry.appPackage, userId: entry.appUserId)
+        let activeCtrl = model.popoutManager.existingController(for: entry.appPackage, userId: entry.appUserId, deviceKey: entry.deviceKey)
         let isRunning = activeCtrl != nil
         let isPinned = activeCtrl?.isPinnedOnTop ?? entry.pinnedOnTop
         let isFavorite = model.isFavoriteApp(pkg: entry.appPackage, userId: entry.appUserId, deviceKey: entry.deviceKey)

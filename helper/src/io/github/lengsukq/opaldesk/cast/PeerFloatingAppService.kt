@@ -228,7 +228,7 @@ class PeerFloatingAppService : Service() {
         // Strict one-way casting mutex guard
         val remoteSt = BridgeClient.remoteStatusFlow.value
         val check = OpalPeerCastMutex.validateStartReceiving(
-            daemonSending = remoteSt.connected,
+            daemonSending = remoteSt.blocksPeerReceiving,
             sendingPeerName = remoteSt.peerName,
             targetHost = nextHost,
             selfLanIp = remoteSt.lanIp,

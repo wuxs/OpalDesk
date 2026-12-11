@@ -10,13 +10,10 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Persistent reactive store for desktop widget instances backed by [android.content.SharedPreferences].
- * Isolates widget layout & configuration per workspace profile slot (`0..4`), keeping slot 0
- * backward-compatible with legacy keys while storing other slots under `widgets_slot_<slotId>`.
+ * Isolates widget layout & configuration per workspace profile slot (`0..4`).
  */
 object DesktopWidgetStore {
     private const val PREFS_NAME = "opaldesk_desktop_widgets"
-    private const val KEY_INSTANCES_JSON = "widget_instances_json_v1"
-    private const val KEY_INITIALIZED = "widgets_initialized_v1"
     private const val SLOT_KEY_PREFIX = "widgets_slot_"
 
     private val lock = Any()
@@ -67,9 +64,10 @@ object DesktopWidgetStore {
         hydrate(context)
         val targetSlot = clampSlotId(targetSlotId)
         synchronized(lock) {
-            currentSlotId = targetSlot
-            _activeSlotIdFlow.value = targetSlot
-            persistLocked(context, _instancesFlow.value, targetSlot)
+            if (persistLocked(context, _instancesFlow.value, targetSlot)) {
+                currentSlotId = targetSlot
+                _activeSlotIdFlow.value = targetSlot
+            }
         }
     }
 
@@ -81,11 +79,12 @@ object DesktopWidgetStore {
         }
     }
 
-    fun addWidget(context: Context, type: DesktopWidgetType): DesktopWidgetInstance? {
+    fun addWidget(context: Context, type: DesktopWidgetType, configJson: String = "{}", expectedSlot: Int? = null): DesktopWidgetInstance? {
         hydrate(context)
         synchronized(lock) {
+            if (expectedSlot != null && expectedSlot != currentSlotId) return null
             val current = _instancesFlow.value
-            val spec = DesktopWidgetCatalog.specOf(type)
+            val spec = DesktopWidgetCatalog.specOf(type, configJson)
             if (!spec.allowMultiple && current.any { it.type == type }) {
                 return null
             }
@@ -105,11 +104,12 @@ object DesktopWidgetStore {
                     row = row,
                     colSpan = spec.defaultColSpan,
                     rowSpan = spec.defaultRowSpan,
-                    configJson = "{}",
+                    configJson = configJson,
                 ),
                 gridRows = maxOf(gridRows, row + spec.defaultRowSpan),
             )
-            persistLocked(context, current + created)
+            if (!DesktopWidgetGridMath.canPlace(created, current)) return null
+            if (!persistLocked(context, current + created)) return null
             return created
         }
     }
@@ -127,15 +127,11 @@ object DesktopWidgetStore {
     fun moveWidget(context: Context, id: String, col: Int, row: Int) {
         hydrate(context)
         synchronized(lock) {
-            val next = _instancesFlow.value.map { item ->
-                if (item.id == id) {
-                    val candidate = DesktopWidgetGridMath.clampInstance(item.copy(col = col, row = row),
-                        gridRows = maxOf(DesktopWidgetGridMath.DEFAULT_GRID_ROWS, row + item.rowSpan))
-                    if (DesktopWidgetGridMath.canPlace(candidate, _instancesFlow.value)) candidate else item
-                } else {
-                    item
-                }
-            }
+            val current = _instancesFlow.value
+            val item = current.firstOrNull { it.id == id } ?: return
+            val candidate = DesktopWidgetGridMath.clampInstance(item.copy(col = col, row = row),
+                gridRows = maxOf(DesktopWidgetGridMath.DEFAULT_GRID_ROWS, row + item.rowSpan))
+            val next = DesktopWidgetGridMath.avoidWidgetCollisions(candidate, current)
             persistLocked(context, next)
         }
     }
@@ -143,15 +139,11 @@ object DesktopWidgetStore {
     fun resizeWidget(context: Context, id: String, colSpan: Int, rowSpan: Int) {
         hydrate(context)
         synchronized(lock) {
-            val next = _instancesFlow.value.map { item ->
-                if (item.id == id) {
-                    val candidate = DesktopWidgetGridMath.clampInstance(item.copy(colSpan = colSpan, rowSpan = rowSpan),
-                        gridRows = maxOf(DesktopWidgetGridMath.DEFAULT_GRID_ROWS, item.row + rowSpan))
-                    if (DesktopWidgetGridMath.canPlace(candidate, _instancesFlow.value)) candidate else item
-                } else {
-                    item
-                }
-            }
+            val current = _instancesFlow.value
+            val item = current.firstOrNull { it.id == id } ?: return
+            val candidate = DesktopWidgetGridMath.clampInstance(item.copy(colSpan = colSpan, rowSpan = rowSpan),
+                gridRows = maxOf(DesktopWidgetGridMath.DEFAULT_GRID_ROWS, item.row + rowSpan))
+            val next = DesktopWidgetGridMath.avoidWidgetCollisions(candidate, current)
             persistLocked(context, next)
         }
     }
@@ -178,7 +170,12 @@ object DesktopWidgetStore {
                         val incoming = org.json.JSONObject(safeJson)
                         incoming.keys().forEach { key -> existing.put(key, incoming.get(key)) }
                         existing.toString()
-                    }.getOrDefault(safeJson) else safeJson
+                    }.getOrDefault(safeJson) else if (item.type == DesktopWidgetType.SYSTEM_APP_WIDGET) runCatching {
+                        val existing = org.json.JSONObject(item.configJson)
+                        val incoming = org.json.JSONObject(safeJson)
+                        listOf("cardOpacity", "compactStyle").forEach { key -> if (incoming.has(key)) existing.put(key, incoming.get(key)) }
+                        existing.toString()
+                    }.getOrDefault(item.configJson) else safeJson
                     item.copy(configJson = merged)
                 } else item
             }
@@ -195,6 +192,7 @@ object DesktopWidgetStore {
 
     private fun loadSlotLocked(context: Context, slotId: Int) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        normalizeSlotZeroStorage(prefs)
         val initKey = initKeyForSlot(slotId)
         val jsonKey = jsonKeyForSlot(slotId)
         val alreadyInit = prefs.getBoolean(initKey, false)
@@ -214,24 +212,79 @@ object DesktopWidgetStore {
         _instancesFlow.value = loaded
     }
 
+    fun referencedNativeIds(context: Context): Set<Int> = synchronized(lock) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        normalizeSlotZeroStorage(prefs)
+        (0 until ProfileConfigStore.SLOT_COUNT).flatMap { slot ->
+            DesktopWidgetGridMath.deserializeInstances(prefs.getString(jsonKeyForSlot(slot), "[]").orEmpty())
+                .mapNotNull(SystemWidgetHost::id)
+        }.toSet()
+    }
+
+    fun reconcileNativeIds(context: Context) = synchronized(lock) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!normalizeSlotZeroStorage(prefs)) return@synchronized
+        val valid = (0 until ProfileConfigStore.SLOT_COUNT).all { slot ->
+            runCatching { org.json.JSONArray(prefs.getString(jsonKeyForSlot(slot), "[]").orEmpty()); true }.getOrDefault(false)
+        }
+        if (valid) SystemWidgetHost.reconcile(context, referencedNativeIds(context))
+    }
+
     private fun persistLocked(
         context: Context,
         instances: List<DesktopWidgetInstance>,
         slotId: Int = currentSlotId,
-    ) {
-        _instancesFlow.value = instances
+    ): Boolean {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
+        if (!normalizeSlotZeroStorage(prefs)) return false
+        val previous = DesktopWidgetGridMath.deserializeInstances(prefs.getString(jsonKeyForSlot(slotId), "[]").orEmpty())
+        val editor = prefs.edit()
             .putBoolean(initKeyForSlot(slotId), true)
             .putString(jsonKeyForSlot(slotId), DesktopWidgetGridMath.serializeInstances(instances))
-            .apply()
+        val previousIds = previous.mapNotNull(SystemWidgetHost::id).toSet()
+        val nextIds = instances.mapNotNull(SystemWidgetHost::id).toSet()
+        if (previousIds != nextIds) {
+            if (!editor.commit()) {
+                // A failed commit also updates the preferences' in-memory map.
+                prefs.edit().putString(jsonKeyForSlot(slotId), DesktopWidgetGridMath.serializeInstances(previous)).commit()
+                return false
+            }
+        } else editor.apply()
+        _instancesFlow.value = instances
+        val removed = previous.mapNotNull(SystemWidgetHost::id).toSet() - instances.mapNotNull(SystemWidgetHost::id).toSet()
+        if (removed.isNotEmpty()) {
+            val referenced = (0 until ProfileConfigStore.SLOT_COUNT).flatMap { slot ->
+                DesktopWidgetGridMath.deserializeInstances(prefs.getString(jsonKeyForSlot(slot), "[]").orEmpty())
+                    .mapNotNull(SystemWidgetHost::id)
+            }.toSet()
+            (removed - referenced).forEach { SystemWidgetHost.remove(context, it) }
+        }
+        return true
     }
 
     private fun clampSlotId(slotId: Int): Int = slotId.coerceIn(0, ProfileConfigStore.SLOT_COUNT - 1)
 
+    // Slot zero's previous keys are still used by the current release. Move their
+    // contents once before any native widget ID reconciliation; do not retain a read fallback.
+    private fun normalizeSlotZeroStorage(prefs: android.content.SharedPreferences): Boolean {
+        val oldJson = "widget_instances_json_v1"
+        val oldInit = "widgets_initialized_v1"
+        if (!prefs.contains(oldJson) && !prefs.contains(oldInit)) return true
+        val json = jsonKeyForSlot(0)
+        val init = initKeyForSlot(0)
+        val editor = prefs.edit()
+        if (!prefs.contains(json) && prefs.contains(oldJson)) {
+            editor.putString(json, prefs.getString(oldJson, "[]"))
+        }
+        if (!prefs.contains(init)) {
+            editor.putBoolean(init, prefs.contains(oldJson) || prefs.getBoolean(oldInit, false))
+        }
+        return editor.remove(oldJson).remove(oldInit).commit()
+    }
+
     private fun jsonKeyForSlot(slotId: Int): String =
-        if (slotId == 0) KEY_INSTANCES_JSON else "$SLOT_KEY_PREFIX$slotId"
+        "$SLOT_KEY_PREFIX$slotId"
 
     private fun initKeyForSlot(slotId: Int): String =
-        if (slotId == 0) KEY_INITIALIZED else "${SLOT_KEY_PREFIX}${slotId}_init"
+        "${SLOT_KEY_PREFIX}${slotId}_init"
 }

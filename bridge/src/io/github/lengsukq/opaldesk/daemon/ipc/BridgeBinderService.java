@@ -12,9 +12,11 @@ import android.view.Surface;
 import io.github.lengsukq.opaldesk.daemon.DaemonConfig;
 import io.github.lengsukq.opaldesk.daemon.WindowProfileStore;
 import io.github.lengsukq.opaldesk.daemon.compositor.CompositorEngine;
+import io.github.lengsukq.opaldesk.daemon.compositor.DesktopOwnership;
 import io.github.lengsukq.opaldesk.daemon.compositor.WindowSession;
 import io.github.lengsukq.opaldesk.daemon.input.DaemonMouseEdgePolicy;
 import io.github.lengsukq.opaldesk.daemon.input.DexImeManager;
+import io.github.lengsukq.opaldesk.daemon.input.BetaPeripheralRouter;
 import io.github.lengsukq.opaldesk.daemon.input.ExternalMouseRouter;
 import io.github.lengsukq.opaldesk.daemon.input.PerDisplayInputRouter;
 import io.github.lengsukq.opaldesk.daemon.platform.AndroidDisplayDriver;
@@ -56,6 +58,51 @@ public final class BridgeBinderService extends Binder {
     private volatile AndroidDisplayDriver displayDriver;
     private volatile DexImeManager imeManager;
     private volatile Runnable imePolicySyncTrigger;
+    private volatile BetaPeripheralRouter betaPeripheralRouter;
+    private final Object usbReverseLock = new Object();
+    private IBinder usbReverseOwner;
+    private IBinder.DeathRecipient usbReverseDeath;
+    private String usbReverseSecret;
+
+    private RemoteStreamServer.UsbReverseConfig openUsbReverse(IBinder owner) {
+        synchronized (usbReverseLock) {
+            if (remoteBridge == null || owner == null || usbReverseOwner != null) return null;
+            RemoteStreamServer.UsbReverseConfig cfg = remoteBridge.openUsbReverse();
+            if (cfg == null) return null;
+            usbReverseOwner = owner;
+            usbReverseSecret = cfg.secret;
+            usbReverseDeath = () -> closeUsbReverse(cfg.secret);
+            try {
+                owner.linkToDeath(usbReverseDeath, 0);
+                return cfg;
+            } catch (RemoteException | RuntimeException e) {
+                closeUsbReverse(cfg.secret);
+                return null;
+            }
+        }
+    }
+
+    private boolean closeUsbReverse(String secret) {
+        synchronized (usbReverseLock) {
+            if (usbReverseOwner == null || !usbReverseSecret.equals(secret)) return false;
+            try { usbReverseOwner.unlinkToDeath(usbReverseDeath, 0); }
+            catch (RuntimeException ignored) {}
+            usbReverseOwner = null;
+            usbReverseDeath = null;
+            usbReverseSecret = null;
+            return remoteBridge.closeUsbReverse(secret);
+        }
+    }
+
+    public void bindBetaPeripheralRouter(BetaPeripheralRouter router) {
+        this.betaPeripheralRouter = router;
+    }
+
+    private static boolean permitsIdleMaintenance(int code) {
+        return code == BridgeProtocol.TX_CLOSE_ALL_WINDOWS || code == BridgeProtocol.TX_OPEN_WINDOW
+                || code == BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW || code == BridgeProtocol.TX_UPDATE_WINDOW_FRAME
+                || code == BridgeProtocol.TX_WINDOW_ACTION;
+    }
 
     public BridgeBinderService(
             AndroidServices services,
@@ -99,12 +146,126 @@ public final class BridgeBinderService extends Binder {
             System.err.println("OPALDESK_BINDER_REJECTED uid=" + callerUid + " code=" + code);
             throw new SecurityException("Untrusted OpalDesk caller uid=" + callerUid);
         }
-        if (code >= 10 && code <= 99) {
+        if (code >= 10 && code <= BridgeProtocol.TX_OPEN_SHORTCUT_WINDOW) {
             if (data == null) return false;
             data.enforceInterface(BridgeProtocol.BINDER_DESC);
         }
 
+        boolean windowCommand = requiresWindowGrant(code);
+        long windowGrantGeneration = 0L;
+        if (windowCommand) {
+            IBinder owner = data.readStrongBinder();
+            long token = data.readLong();
+            windowGrantGeneration = token;
+            boolean allowed = permitsIdleMaintenance(code) && owner == null && token == 0
+                    ? DesktopOwnership.INSTANCE.beginIdleMaintenance()
+                    : DesktopOwnership.INSTANCE.beginSurface(owner, token, true);
+            if (!allowed) {
+                if (reply != null) reply.writeInt(code == BridgeProtocol.TX_OPEN_WINDOW
+                        || code == BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW
+                        || code == BridgeProtocol.TX_OPEN_SHORTCUT_WINDOW
+                        || code == BridgeProtocol.TX_PREPARE_WIDGET_ACTION ? -1 : 0);
+                return true;
+            }
+        }
+        try {
         switch (code) {
+            case BridgeProtocol.TX_REMOTE_INPUT_HIT_MAP: {
+                int source = data.readInt();
+                boolean enabled = data.readInt() != 0;
+                if (!enabled) {
+                    inputRouter.clearRemoteInputHitMap(windowGrantGeneration);
+                } else {
+                    int sw = data.readInt(), sh = data.readInt(), wid = data.readInt(), display = data.readInt(), task = data.readInt();
+                    String unique = data.readString();
+                    int width = data.readInt(), height = data.readInt();
+                    String presentation = data.readString();
+                    var frame = new io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect(data.readInt(), data.readInt(), data.readInt(), data.readInt());
+                    var surface = new io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect(data.readInt(), data.readInt(), data.readInt(), data.readInt());
+                    var safe = new io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect(data.readInt(), data.readInt(), data.readInt(), data.readInt());
+                    int targetZ = data.readInt();
+                    int count = data.readInt();
+                    if (count < 0 || count > 64 || data.dataAvail() < count * 28 + 8) {
+                        inputRouter.clearRemoteInputHitMap(windowGrantGeneration);
+                        if (reply != null) reply.writeInt(0);
+                        return true;
+                    }
+                    var blockers = new java.util.HashMap<Integer, io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect>();
+                    var orders = new java.util.HashMap<Integer, Integer>();
+                    var occluders = new java.util.HashSet<Integer>();
+                    orders.put(wid, targetZ);
+                    for (int i = 0; i < count; i++) {
+                        int id = data.readInt();
+                        blockers.put(id, new io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect(data.readInt(), data.readInt(), data.readInt(), data.readInt()));
+                        orders.put(id, data.readInt());
+                        if (data.readInt() != 0) occluders.add(id);
+                    }
+                    long sampled = data.readLong();
+                    long age = android.os.SystemClock.uptimeMillis() - sampled;
+                    if (source > 0 && sw > 0 && sh > 0 && display > 0 && display != source && task > 0
+                            && unique != null && !unique.isEmpty() && width > 1 && height > 1
+                            && age >= 0 && age < 500 && data.dataAvail() == 0 && blockers.size() == count) {
+                        inputRouter.publishRemoteInputHitMap(compositor,
+                                new io.github.lengsukq.opaldesk.daemon.input.RemoteInputHitMap(windowGrantGeneration,
+                                        System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(500 - age),
+                                        source, sw, sh, wid, display, task, unique, width, height, presentation, frame, surface, safe, blockers, orders, occluders));
+                    } else inputRouter.clearRemoteInputHitMap(windowGrantGeneration);
+                }
+                if (reply != null) reply.writeInt(1);
+                return true;
+            }
+            case BridgeProtocol.TX_OPEN_USB_REVERSE: {
+                if (reply == null) return false;
+                RemoteStreamServer.UsbReverseConfig cfg = openUsbReverse(data.readStrongBinder());
+                reply.writeInt(cfg == null ? 0 : cfg.port);
+                reply.writeString(cfg == null ? "" : cfg.fingerprint);
+                reply.writeString(cfg == null ? "" : cfg.secret);
+                return true;
+            }
+            case BridgeProtocol.TX_CLOSE_USB_REVERSE: {
+                boolean closed = closeUsbReverse(data.readString());
+                if (reply != null) reply.writeInt(closed ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_USB_REVERSE_STATE: {
+                String secret = data.readString();
+                if (reply != null) reply.writeInt(remoteBridge == null ? -1 : remoteBridge.usbReverseState(secret));
+                return true;
+            }
+            case BridgeProtocol.TX_RESERVE_PHYSICAL_LAUNCH: {
+                long reservation = helperBridge.reservePhysicalLaunch(data.readStrongBinder(), data.readInt());
+                if (reply != null) reply.writeLong(reservation);
+                return true;
+            }
+            case BridgeProtocol.TX_CANCEL_PHYSICAL_LAUNCH: {
+                DesktopOwnership.INSTANCE.cancelPhysicalLaunch(data.readLong());
+                if (reply != null) reply.writeInt(1);
+                return true;
+            }
+            case BridgeProtocol.TX_ACQUIRE_DESKTOP_OWNERSHIP: {
+                IBinder process = data.readStrongBinder();
+                IBinder owner = data.readStrongBinder();
+                int remoteDisplayId = data.readInt();
+                long reservation = data.readLong();
+                int physicalDisplay = data.readInt();
+                long token = helperBridge.acquireDesktopOwnership(process, owner, remoteDisplayId, reservation, physicalDisplay);
+                if (reply != null) reply.writeLong(token);
+                return true;
+            }
+            case BridgeProtocol.TX_RELEASE_DESKTOP_OWNERSHIP: {
+                IBinder owner = data.readStrongBinder();
+                long token = data.readLong();
+                boolean ok = DesktopOwnership.INSTANCE.releaseConfirmed(owner, token, compositor::detachAllClientSurfaces);
+                if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_DESKTOP_RENDERER_READY: {
+                IBinder owner = data.readStrongBinder();
+                long token = data.readLong();
+                boolean ok = DesktopOwnership.INSTANCE.rendererReady(owner, token);
+                if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
             case BridgeProtocol.TX_GET_DAEMON_STATUS: {
                 if (reply != null) {
                     reply.writeInt(BridgeProtocol.PROTOCOL_VERSION);
@@ -120,7 +281,7 @@ public final class BridgeBinderService extends Binder {
                     reply.writeInt(config.getCanvasDpi());
                     reply.writeInt(config.getTargetFps());
                     reply.writeInt(config.getWindowDpiScalePct());
-                    reply.writeInt(config.getMouseTargetMode());
+                    reply.writeInt(mouseRouter != null ? mouseRouter.getEffectiveMouseTargetMode() : config.getMouseTargetMode());
                     reply.writeInt(mouseRouter != null ? mouseRouter.getBoundMouseCount() : 0);
                     reply.writeInt(mouseRouter != null ? mouseRouter.getConnectedMouseCount() : 0);
                     reply.writeInt(mouseRouter != null ? mouseRouter.getBoundDisplayId() : -1);
@@ -131,8 +292,211 @@ public final class BridgeBinderService extends Binder {
                     reply.writeInt(config.getAudioRouteMode());
                     reply.writeInt(config.getWindowSupersampleMode());
                     reply.writeInt(config.isForcePhoneSpeaker() ? 1 : 0);
+                    // Required by the current IPC version.
+                    reply.writeString(io.github.lengsukq.opaldesk.daemon.util.DaemonBuildIdentity.sha256());
+                    reply.writeInt(config.getDefaultWindowPreset());
+                    reply.writeInt(config.isFollowAppOrientation() ? 1 : 0);
+                    reply.writeInt(config.isMouseTouchCompatibility() ? 1 : 0);
+                    reply.writeInt(inputRouter.supportsNativeWindowMotion() ? 1 : 0);
+                    reply.writeInt(inputRouter.supportsNativeWindowMotion() ? 1 : 0);
                     reply.writeInt(config.isExcludeExternalAppsFromRecents() ? 1 : 0);
                 }
+                return true;
+            }
+            case BridgeProtocol.TX_OFFICIAL_PLUGIN_SETTINGS: {
+                String id = data.readString();
+                long version = data.readLong();
+                try {
+                    var snapshot = io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.settingsSnapshot(id, version);
+                    var settings = snapshot.schema;
+                    var values = snapshot.values;
+                    if (reply != null) {
+                        reply.writeInt(settings.options.size());
+                        for (var option : settings.options) {
+                            reply.writeString(option.id);
+                            reply.writeString(option.kind.name());
+                            reply.writeString(option.titleZh);
+                            reply.writeString(option.titleEn);
+                            reply.writeString(option.descriptionZh);
+                            reply.writeString(option.descriptionEn);
+                            reply.writeString(values.getOrDefault(option.id, ""));
+                            reply.writeInt(option.min);
+                            reply.writeInt(option.max);
+                            reply.writeInt(option.step);
+                            reply.writeInt(option.choices.size());
+                            for (var choice : option.choices) {
+                                reply.writeString(choice.value);
+                                reply.writeString(choice.titleZh);
+                                reply.writeString(choice.titleEn);
+                            }
+                        }
+                    }
+                } catch (Exception | LinkageError e) { if (reply != null) reply.writeInt(-1); }
+                return true;
+            }
+            case BridgeProtocol.TX_OFFICIAL_PLUGIN_SETTING_CHANGE: {
+                String id = data.readString();
+                long version = data.readLong();
+                String option = data.readString();
+                String value = data.readString();
+                String result = "invalid_setting";
+                try {
+                    if (id != null && option != null && value != null && value.length() <= 256) {
+                        io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.changeSetting(id, version, option, value);
+                        result = "";
+                    }
+                } catch (Exception | LinkageError e) { System.err.println("OPALDESK_PLUGIN_SETTING_REJECTED " + e.getClass().getSimpleName()); }
+                if (reply != null) reply.writeString(result);
+                return true;
+            }
+            case BridgeProtocol.TX_OFFICIAL_PLUGIN_EXPORT_IPV6: {
+                byte[] bytes = null;
+                try {
+                    if (data.dataAvail() == 8)
+                        bytes = io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.exportIpv6(data.readLong());
+                } catch (Exception | LinkageError ignored) {}
+                if (reply != null) reply.writeByteArray(bytes);
+                return true;
+            }
+            case BridgeProtocol.TX_OFFICIAL_PLUGIN_VERIFY_MANIFEST: {
+                long version = -1;
+                try {
+                    String id = data.readString();
+                    if (data.dataAvail() <= 2052) {
+                        byte[] header = data.createByteArray();
+                        version = io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.verifyReleaseManifest(id, header);
+                    }
+                } catch (Exception e) {
+                    System.err.println("OPALDESK_PLUGIN_MANIFEST_REJECTED " + e.getClass().getSimpleName());
+                }
+                if (reply != null) reply.writeLong(version);
+                return true;
+            }
+            case BridgeProtocol.TX_OFFICIAL_PLUGIN_STATE: {
+                if (reply != null) {
+                    reply.writeInt(io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.supportsMoonlight() ? 1 : 0);
+                    reply.writeLong(io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.moonlightVersion());
+                    reply.writeInt(io.github.lengsukq.opaldesk.daemon.stream.gamestream.GameStreamNativeLibrary.requiresRestartForChange() ? 1 : 0);
+                    reply.writeInt(io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.configured() ? 1 : 0);
+                    reply.writeLong(io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.ipv6Version());
+                    reply.writeInt(!io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.configured()
+                            && io.github.lengsukq.opaldesk.daemon.stream.gamestream.GameStreamNativeLibrary.isPackaged() ? 1 : 0);
+                    reply.writeInt(!io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.configured() ? 1 : 0);
+                }
+                return true;
+            }
+            case BridgeProtocol.TX_OFFICIAL_PLUGIN_INSTALL: {
+                String result = "invalid_package";
+                String pluginId = data.readString();
+                byte[] expectedHeader = data.createByteArray();
+                long maximumBytes = "moonlight".equals(pluginId)
+                        ? io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginCodePayload.MAX_MOONLIGHT + 2048L
+                        : "ipv6".equals(pluginId) ? io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginCodePayload.MAX_IPV6 + 2048L : 0;
+                // Only the already authenticated helper may submit a bounded, read-only regular file.
+                try (android.os.ParcelFileDescriptor descriptor = data.readFileDescriptor()) {
+                    if (descriptor != null) {
+                        java.io.FileDescriptor fd = descriptor.getFileDescriptor();
+                        android.system.StructStat stat = android.system.Os.fstat(fd);
+                        int mode = android.system.Os.fcntlInt(fd, android.system.OsConstants.F_GETFL, 0);
+                        if (android.system.OsConstants.S_ISREG(stat.st_mode)
+                                && (mode & android.system.OsConstants.O_ACCMODE) == android.system.OsConstants.O_RDONLY
+                                && stat.st_size > 0 && stat.st_size <= maximumBytes) {
+                            android.system.Os.lseek(fd, 0, android.system.OsConstants.SEEK_SET);
+                            try (java.io.InputStream input = new android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor)) {
+                                io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.verifyReleaseManifest(pluginId, expectedHeader);
+                                byte[] actualHeader = io.github.lengsukq.opaldesk.daemon.util.BoundedInput.readUpTo(input, expectedHeader.length);
+                                if (!java.security.MessageDigest.isEqual(expectedHeader, actualHeader)) {
+                                    if (reply != null) reply.writeString("release_changed");
+                                    return true;
+                                }
+                                java.io.InputStream verifiedSource = new java.io.SequenceInputStream(
+                                        new java.io.ByteArrayInputStream(actualHeader), input);
+                                if ("moonlight".equals(pluginId)) {
+                                    io.github.lengsukq.opaldesk.daemon.stream.gamestream.GameStreamNativeLibrary.installOfficial(verifiedSource);
+                                    result = "";
+                                } else if ("ipv6".equals(pluginId) && remoteBridge != null) {
+                                    remoteBridge.installPublicIpv6Plugin(verifiedSource);
+                                    result = "";
+                                }
+                            }
+                        }
+                    }
+                } catch (IllegalStateException e) { result = "disable_required".equals(e.getMessage()) ? "disable_required" : "restart_required"; }
+                catch (Exception e) { System.err.println("OPALDESK_PLUGIN_INSTALL_REJECTED " + e.getClass().getSimpleName()); }
+                if (reply != null) reply.writeString(result);
+                return true;
+            }
+            case BridgeProtocol.TX_OFFICIAL_PLUGIN_UNINSTALL: {
+                String result = "unavailable";
+                String pluginId = data.readString();
+                try {
+                    if ("moonlight".equals(pluginId)) {
+                        io.github.lengsukq.opaldesk.daemon.stream.gamestream.GameStreamNativeLibrary.uninstallOfficial();
+                        result = "";
+                    } else if ("ipv6".equals(pluginId) && remoteBridge != null) {
+                        remoteBridge.uninstallPublicIpv6Plugin();
+                        result = "";
+                    }
+                } catch (IllegalStateException e) { result = "restart_required"; }
+                catch (Exception e) { System.err.println("OPALDESK_PLUGIN_REMOVE_FAILED " + e.getClass().getSimpleName()); }
+                if (reply != null) reply.writeString(result);
+                return true;
+            }
+            case BridgeProtocol.TX_GET_GAMESTREAM_STATE: {
+                if (reply != null) reply.writeString(remoteBridge == null ? "{}" : remoteBridge.gameStreamStateJson());
+                return true;
+            }
+            case BridgeProtocol.TX_GAMESTREAM_COMMAND: {
+                int op = data.readInt();
+                String id = data.readString();
+                String pin = data.readString();
+                String result = remoteBridge == null ? "unavailable" : remoteBridge.gameStreamCommand(op, id, pin);
+                if (reply != null) reply.writeString(result);
+                return true;
+            }
+            case BridgeProtocol.TX_HOST_BLACKOUT_DISMISSED: {
+                boolean ok = services != null && services.notifyHostBlackoutDismissed(data.readString());
+                if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_SET_PSEUDO_BLACKOUT_MODE: {
+                config.setPseudoBlackoutPreferred(data.readInt() != 0);
+                if (reply != null) reply.writeInt(1);
+                return true;
+            }
+            case BridgeProtocol.TX_SET_CAST_AUDIO_BITRATE: {
+                config.setCastAudioBitrate(data.readInt());
+                if (reply != null) reply.writeInt(1);
+                return true;
+            }
+            case BridgeProtocol.TX_RELEASE_LOCAL_INPUT: {
+                boolean keysOnly = data.dataAvail() >= 4 && data.readInt() != 0;
+                if (keysOnly) inputRouter.releaseAllHeldKeys();
+                else inputRouter.releaseLocalInputSequences();
+                if (reply != null) reply.writeInt(1);
+                return true;
+            }
+            case BridgeProtocol.TX_PREPARE_WIDGET_ACTION: {
+                String provider = data.readString();
+                android.content.IntentSender sender = data.readInt() != 0
+                        ? android.content.IntentSender.CREATOR.createFromParcel(data) : null;
+                int windowId = -1;
+                int callerUser = HelperPackageResolver.extractUserIdFromUid(Binder.getCallingUid());
+                long identity = Binder.clearCallingIdentity();
+                try {
+                    if (callerUser >= 0 && sender != null && !DaemonConfig.PackagePolicy.isBlockedWindowPkg(provider)
+                            && provider.equals(sender.getCreatorPackage())
+                            && HelperPackageResolver.extractUserIdFromUid(sender.getCreatorUid()) == callerUser
+                            && io.github.lengsukq.opaldesk.daemon.platform.WidgetIntentKind.isActivity(
+                                    services == null ? null : services.iActivityManager, sender)) {
+                        windowId = compositor.prepareWidgetActionWindow(provider, callerUser);
+                    }
+                } catch (RuntimeException unavailable) {
+                    // The provider or the original token may have become unavailable.
+                } finally {
+                    Binder.restoreCallingIdentity(identity);
+                }
+                if (reply != null) reply.writeInt(windowId);
                 return true;
             }
             case BridgeProtocol.TX_GET_SCENE_SNAPSHOT: {
@@ -141,26 +505,44 @@ public final class BridgeBinderService extends Binder {
                 }
                 return true;
             }
+            case BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW:
             case BridgeProtocol.TX_OPEN_WINDOW: {
                 String pkg = data.readString();
                 String cls = data.readString();
-                int profileCode = data.readInt();
+                if (data.dataAvail() != 20) return false;
                 int left = data.readInt();
                 int top = data.readInt();
                 int right = data.readInt();
                 int bottom = data.readInt();
-                int userId = (data.dataAvail() >= 4) ? Math.max(0, data.readInt()) : 0;
-                String instanceKey = (data.dataAvail() > 0) ? data.readString() : "";
-                String intentAction = (data.dataAvail() > 0) ? data.readString() : "";
-                String intentDataUri = (data.dataAvail() > 0) ? data.readString() : "";
-                String customTitle = (data.dataAvail() > 0) ? data.readString() : "";
-                int winId = compositor.openOrFocusWindow(
-                        pkg, cls, userId, profileCode, left, top, right, bottom,
+                int userId = Math.max(0, data.readInt());
+                int winId = compositor.openOrFocusWindow(pkg, cls, userId, left, top, right, bottom, code == BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW);
+                if (reply != null) reply.writeInt(winId);
+                return true;
+            }
+            case BridgeProtocol.TX_OPEN_SHORTCUT_WINDOW: {
+                String pkg = data.readString();
+                String cls = data.readString();
+                if (data.dataAvail() < 36) return false;
+                int left = data.readInt(), top = data.readInt(), right = data.readInt(), bottom = data.readInt();
+                int userId = Math.max(0, data.readInt());
+                String instanceKey = data.readString();
+                String intentAction = data.readString();
+                String intentDataUri = data.readString();
+                String customTitle = data.readString();
+                if (data.dataAvail() != 0) return false;
+                int winId = compositor.openShortcutWindow(pkg, cls, userId, left, top, right, bottom,
                         instanceKey, intentAction, intentDataUri, customTitle);
                 if (reply != null) reply.writeInt(winId);
                 return true;
             }
             case BridgeProtocol.TX_ATTACH_WINDOW_SURFACE: {
+                IBinder owner = data.readStrongBinder();
+                long token = data.readLong();
+                if (!DesktopOwnership.INSTANCE.beginSurface(owner, token, true)) {
+                    if (reply != null) reply.writeInt(-1);
+                    return true;
+                }
+                try {
                 int winId = data.readInt();
                 int cw = data.readInt();
                 int ch = data.readInt();
@@ -171,8 +553,18 @@ public final class BridgeBinderService extends Binder {
                 int displayId = compositor.attachWindowSurface(winId, surf, cw, ch, dpi, fps);
                 if (reply != null) reply.writeInt(displayId);
                 return true;
+                } finally {
+                    DesktopOwnership.INSTANCE.endSurface();
+                }
             }
             case BridgeProtocol.TX_DETACH_WINDOW_SURFACE: {
+                IBinder owner = data.readStrongBinder();
+                long token = data.readLong();
+                if (!DesktopOwnership.INSTANCE.beginSurface(owner, token, false)) {
+                    if (reply != null) reply.writeInt(0);
+                    return true;
+                }
+                try {
                 int winId = data.readInt();
                 boolean releaseDisplay = data.readInt() != 0;
                 if (releaseDisplay) {
@@ -185,6 +577,9 @@ public final class BridgeBinderService extends Binder {
                 boolean ok = compositor.detachWindowSurface(winId, releaseDisplay);
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
+                } finally {
+                    DesktopOwnership.INSTANCE.endSurface();
+                }
             }
             case BridgeProtocol.TX_UPDATE_WINDOW_FRAME: {
                 int winId = data.readInt();
@@ -220,6 +615,7 @@ public final class BridgeBinderService extends Binder {
                 }
                 if (action == BridgeProtocol.WIN_ACTION_FOCUS
                         || action == BridgeProtocol.WIN_ACTION_MINIMIZE
+                        || action == BridgeProtocol.WIN_ACTION_STAGE_PARK
                         || action == BridgeProtocol.WIN_ACTION_CLOSE) {
                     inputRouter.releaseAllHeldKeys();
                 }
@@ -228,6 +624,59 @@ public final class BridgeBinderService extends Binder {
                     preSnap = taskApi.captureTaskSnapshotJpeg(ws.taskId);
                 }
                 boolean ok = compositor.performWindowAction(winId, action, preSnap);
+                if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_AUTOMATION_TAP: {
+                int windowId = data.readInt();
+                int displayId = data.readInt();
+                int taskId = data.readInt();
+                String uniqueId = data.readString();
+                int width = data.readInt();
+                int height = data.readInt();
+                float x = data.readFloat();
+                float y = data.readFloat();
+                boolean ok = inputRouter.injectAutomationTap(compositor.getWindowSnapshot(windowId),
+                        displayId, taskId, uniqueId, width, height, x, y);
+                if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_INJECT_NATIVE_WINDOW_MOTION: {
+                int winId = data.readInt();
+                int displayId = data.readInt(), taskId = data.readInt();
+                String uniqueId = data.readString();
+                int width = data.readInt(), height = data.readInt();
+                int viewWidth = data.readInt(), viewHeight = data.readInt(), cropTop = data.readInt();
+                WindowSession ws = compositor.getWindowSnapshot(winId);
+                boolean ok = false;
+                // Binder calls are already UID/interface/desktop-grant checked above.
+                // Reject oversized parcels and stale/replaced window targets before decoding.
+                if (ws != null && ws.isLive() && displayId > 0 && ws.displayId == displayId
+                        && ws.taskId == taskId && java.util.Objects.equals(ws.vdUniqueId, uniqueId)
+                        && ws.contentWidth == width && ws.contentHeight == height
+                        && viewWidth > 1 && viewHeight > 1 && viewWidth <= 32768 && viewHeight <= 32768
+                        && data.dataAvail() > 0 && data.dataAvail() <= 262144) {
+                    android.view.MotionEvent event = null;
+                    try {
+                        event = android.view.MotionEvent.CREATOR.createFromParcel(data);
+                        if (data.dataAvail() == 0 && inputRouter.isValidNativeWindowMotion(event)) {
+                            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN && !ws.focused) {
+                                inputRouter.releaseAllHeldKeys();
+                                compositor.performWindowAction(winId, BridgeProtocol.WIN_ACTION_FOCUS, null);
+                                ws = compositor.getWindowSnapshot(winId);
+                            }
+                            if (ws != null && ws.displayId == displayId && ws.taskId == taskId
+                                    && java.util.Objects.equals(ws.vdUniqueId, uniqueId)
+                                    && ws.contentWidth == width && ws.contentHeight == height) {
+                                ok = inputRouter.injectNativeWindowMotion(ws, event, viewWidth, viewHeight, cropTop);
+                            }
+                        }
+                    } catch (RuntimeException malformed) {
+                        // Never reinterpret an invalid raw event as a different click.
+                    } finally {
+                        if (event != null) event.recycle();
+                    }
+                }
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
             }
@@ -269,11 +718,23 @@ public final class BridgeBinderService extends Binder {
                         touchMinors[i] = data.readFloat();
                     }
                 }
-                boolean nativeMouse = false;
-                int metaState = 0;
-                if (data.dataAvail() >= 8) {
-                    nativeMouse = data.readInt() != 0;
-                    metaState = data.readInt();
+                float[] penAxes = null;
+                long[] penTimes = null;
+                float[] penHistory = null;
+                if (data.dataAvail() >= count * 12) {
+                    penAxes = new float[count * 3];
+                    for (int i = 0; i < penAxes.length; i++) penAxes[i] = data.readFloat();
+                    if (data.dataAvail() >= 4) {
+                        int history = data.readInt();
+                        if (history < 1 || history > 16 || data.dataAvail() != history * 8 + history * count * 24) {
+                            if (reply != null) reply.writeInt(0);
+                            return true;
+                        }
+                        penTimes = new long[history];
+                        penHistory = new float[history * count * 6];
+                        for (int i = 0; i < history; i++) penTimes[i] = data.readLong();
+                        for (int i = 0; i < penHistory.length; i++) penHistory[i] = data.readFloat();
+                    }
                 }
                 WindowSession ws = compositor.getWindowSnapshot(winId);
                 if ((action & android.view.MotionEvent.ACTION_MASK) == android.view.MotionEvent.ACTION_DOWN
@@ -285,7 +746,27 @@ public final class BridgeBinderService extends Binder {
                 boolean ok = inputRouter.injectWindowMotion(
                         ws, action, downTime, eventTime, source, buttonState, actionButton,
                         hScroll, vScroll, ids, toolTypes, xs, ys, pressures,
-                        motionFlags, touchMajors, touchMinors, nativeMouse, metaState);
+                        motionFlags, touchMajors, touchMinors, penAxes, penTimes, penHistory);
+                if (reply != null) reply.writeInt(ok ? 1 : 0);
+                return true;
+            }
+            case BridgeProtocol.TX_INJECT_NATIVE_WINDOW_KEY: {
+                int winId = data.readInt(), displayId = data.readInt(), taskId = data.readInt();
+                String uniqueId = data.readString();
+                WindowSession ws = compositor.getWindowSnapshot(winId);
+                boolean ok = false;
+                if (ws != null && ws.isLive() && ws.displayId == displayId && ws.taskId == taskId
+                        && java.util.Objects.equals(ws.vdUniqueId, uniqueId)
+                        && data.dataAvail() > 0 && data.dataAvail() <= 65536) {
+                    try {
+                        KeyEvent event = KeyEvent.CREATOR.createFromParcel(data);
+                        if (data.dataAvail() == 0) {
+                            ok = inputRouter.injectGuardedNativeWindowKey(ws, event, displayId, taskId, uniqueId);
+                            if (ok && event.getKeyCode() == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP)
+                                compositor.notifyBackSent(winId);
+                        }
+                    } catch (RuntimeException malformed) { }
+                }
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
             }
@@ -298,7 +779,16 @@ public final class BridgeBinderService extends Binder {
                 int scanCode = (data.dataAvail() >= 4) ? data.readInt() : 0;
                 int repeatCount = (data.dataAvail() >= 4) ? data.readInt() : 0;
                 WindowSession ws = compositor.getWindowSnapshot(winId);
-                boolean ok = inputRouter.injectWindowKey(ws, action, keyCode, metaState, deviceId, scanCode, repeatCount);
+                boolean ok;
+                if (data.dataAvail() >= 8) {
+                    int displayId = data.readInt();
+                    int taskId = data.readInt();
+                    String uniqueId = data.dataAvail() > 0 ? data.readString() : "";
+                    ok = inputRouter.injectGuardedWindowKey(ws, action, keyCode, metaState,
+                            deviceId, scanCode, repeatCount, displayId, taskId, uniqueId == null ? "" : uniqueId);
+                } else {
+                    ok = inputRouter.injectWindowKey(ws, action, keyCode, metaState, deviceId, scanCode, repeatCount);
+                }
                 if (ok && ws != null && keyCode == KeyEvent.KEYCODE_BACK && action == KeyEvent.ACTION_UP) {
                     compositor.notifyBackSent(ws.windowId);
                 }
@@ -326,9 +816,21 @@ public final class BridgeBinderService extends Binder {
                 int canvasDpi = data.readInt();
                 int dockInsetDp = (data.dataAvail() >= 4) ? data.readInt() : -1;
                 int topBarInsetDp = (data.dataAvail() >= 4) ? data.readInt() : -1;
+                int leftDockInsetDp = (data.dataAvail() >= 4) ? data.readInt() : -1;
+                int rightDockInsetDp = (data.dataAvail() >= 4) ? data.readInt() : -1;
+                int resourceMode = (data.dataAvail() >= 4) ? data.readInt() : -1;
+                if (resourceMode >= 0 && resourceMode <= 2) {
+                    config.setResourceMode(resourceMode);
+                    compositor.setResourceMode(resourceMode);
+                }
                 int prevInputMode = config.getInputBackendMode();
                 int prevMaxVd = config.getMaxActiveDisplays();
-                config.updateRuntimeConfig(inputMode, maxVd, canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp);
+                int prevCanvasW = config.getCanvasWidth(), prevCanvasH = config.getCanvasHeight();
+                config.updateRuntimeConfig(inputMode, maxVd, canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp,
+                        leftDockInsetDp, rightDockInsetDp);
+                if (prevCanvasW != config.getCanvasWidth() || prevCanvasH != config.getCanvasHeight()) {
+                    compositor.refitAppOrientationWindows();
+                }
                 if (maxVd >= DaemonConfig.MIN_MAX_VD && maxVd <= DaemonConfig.HARD_MAX_VD) {
                     compositor.setConfiguredMaxDisplays(config.getMaxActiveDisplays());
                 }
@@ -344,6 +846,12 @@ public final class BridgeBinderService extends Binder {
                             + " injectStatus=" + status + " maxVd=" + prevMaxVd + "->" + nextMaxVd);
                 }
                 if (reply != null) reply.writeInt(status);
+                return true;
+            }
+            case BridgeProtocol.TX_HOLD_RESOURCE_RECLAIM: {
+                int durationMs = data.readInt();
+                compositor.holdResourceReclaim(durationMs);
+                if (reply != null) reply.writeInt(1);
                 return true;
             }
             case BridgeProtocol.TX_CLOSE_ALL_WINDOWS: {
@@ -376,6 +884,12 @@ public final class BridgeBinderService extends Binder {
                     reply.writeString(st.usbTetherInterface);
                     reply.writeInt(st.tlsBindScope);
                     reply.writeString(st.standalonePackagesCsv);
+                    reply.writeString(st.wifiEnabled && st.tlsBindScope == BridgeProtocol.TLS_BIND_SCOPE_PUBLIC_IPV6
+                            ? io.github.lengsukq.opaldesk.daemon.stream.PublicIpv6Policy.detectAddress() : "");
+                    reply.writeString(remoteBridge != null ? remoteBridge.getPublicIpv6Invite() : "");
+                    reply.writeInt(remoteBridge != null && remoteBridge.isGameStreamEnabled() ? 1 : 0);
+                    reply.writeInt(remoteBridge != null && remoteBridge.isGameStreamActive() ? 1 : 0);
+                    reply.writeInt(io.github.lengsukq.opaldesk.daemon.plugin.OfficialPluginRuntime.ipv6Available() ? 1 : 0);
                 }
                 return true;
             }
@@ -387,7 +901,7 @@ public final class BridgeBinderService extends Binder {
                         : BridgeProtocol.TLS_BIND_SCOPE_ALL;
                 RemoteStreamServer.WifiConfigStatus st = (remoteBridge != null)
                         ? remoteBridge.configureWifi(enable, port, bindScope)
-                        : new RemoteStreamServer.WifiConfigStatus(false, 0, "", BridgeProtocol.TLS_BIND_SCOPE_ALL);
+                        : new RemoteStreamServer.WifiConfigStatus(false, 0, "", BridgeProtocol.TLS_BIND_SCOPE_ALL, "engine_unavailable");
                 System.out.println("OPALDESK_WIFI_STREAM_CFG reqEnable=" + enable
                         + " scope=" + bindScope + " effective=" + st.enabled
                         + " effScope=" + st.bindScope + " port=" + st.port);
@@ -396,6 +910,7 @@ public final class BridgeBinderService extends Binder {
                     reply.writeInt(st.port);
                     reply.writeString(st.certFingerprint);
                     reply.writeInt(st.bindScope);
+                    reply.writeString(st.errorCode);
                 }
                 return true;
             }
@@ -448,10 +963,14 @@ public final class BridgeBinderService extends Binder {
                 int targetFps = data.readInt();
                 int dpiScalePct = data.readInt();
                 int reqSupersample = (data.dataAvail() >= 4) ? data.readInt() : -1;
+                int reqWindowPreset = (data.dataAvail() >= 4) ? data.readInt() : -1;
+                int reqFollowOrientation = (data.dataAvail() >= 4) ? data.readInt() : -1;
+                int reqMouseTouchCompatibility = (data.dataAvail() >= 4) ? data.readInt() : -1;
                 int prevFps = config.getTargetFps();
                 int prevDpi = config.getWindowDpiScalePct();
                 int prevSupersample = config.getWindowSupersampleMode();
-                config.updateDisplayPrefs(targetFps, dpiScalePct, reqSupersample);
+                config.updateDisplayPrefs(targetFps, dpiScalePct, reqSupersample, reqWindowPreset, reqFollowOrientation, reqMouseTouchCompatibility);
+                if (reqFollowOrientation == 0) compositor.restoreAutomaticOrientationWindows();
                 int nextFps = config.getTargetFps();
                 int nextDpi = config.getWindowDpiScalePct();
                 int nextSupersample = config.getWindowSupersampleMode();
@@ -481,9 +1000,81 @@ public final class BridgeBinderService extends Binder {
                 if (reply != null) reply.writeInt(1);
                 return true;
             }
+            case BridgeProtocol.TX_SET_BETA_PERIPHERAL_LOCK: {
+                boolean enabled = data.readInt() != 0;
+                boolean active = data.readInt() != 0;
+                long generation = data.readLong();
+                if (data.dataAvail() != 8) return false;
+                boolean penExternal = data.readInt() != 0;
+                boolean touchExternal = data.readInt() != 0;
+                BetaPeripheralRouter beta = this.betaPeripheralRouter;
+                long identity = Binder.clearCallingIdentity();
+                boolean ok = false;
+                try {
+                    if (beta != null) {
+                        synchronized (beta) {
+                            boolean wasNative = beta.isNativeCompatibilityActive();
+                            boolean oldPen = beta.isPenExternal(), oldTouch = beta.isTouchExternal();
+                            ok = beta.applySnapshot(generation, enabled, active, penExternal, touchExternal);
+                            if (wasNative != beta.isNativeCompatibilityActive()
+                                    || (beta.isNativeCompatibilityActive() && (oldPen != beta.isPenExternal() || oldTouch != beta.isTouchExternal()))) {
+                                inputRouter.releaseLocalInputSequences();
+                                inputRouter.releaseAllHeldKeys();
+                            }
+                            if (mouseRouter != null) {
+                                mouseRouter.setAbsolutePeripheralRouting(beta.isNativeCompatibilityActive(),
+                                        beta.isPenExternal(), beta.isTouchExternal());
+                            }
+                        }
+                    }
+                } finally {
+                    Binder.restoreCallingIdentity(identity);
+                }
+                if (reply != null) {
+                    reply.writeInt(ok ? 1 : 0);
+                    reply.writeString(beta != null ? beta.status() : "");
+                    reply.writeInt(beta != null && beta.isPenExternal() ? 1 : 0);
+                    reply.writeInt(beta != null && beta.isTouchExternal() ? 1 : 0);
+                }
+                return true;
+            }
+            case BridgeProtocol.TX_GET_BETA_PERIPHERAL_STATE: {
+                BetaPeripheralRouter beta = this.betaPeripheralRouter;
+                boolean includeDiagnostics = data.dataAvail() >= 4 && data.readInt() != 0;
+                if (reply != null) {
+                    reply.writeString(beta != null ? beta.status() : "");
+                    long identity = Binder.clearCallingIdentity();
+                    try {
+                        String diagnostics = includeDiagnostics && beta != null ? beta.diagnostics(mouseRouter) : "";
+                        // A visible foreign task is a diagnostic hint, not proof of a surface replacement.
+                        // Never seize another application's render layer or move its task.
+                        if (includeDiagnostics && mouseRouter != null && mouseRouter.hasPhysicalExternalDisplay()
+                                && taskApi != null) {
+                            int displayId = mouseRouter.getObservedExternalDisplayId();
+                            String top = taskApi.findTopVisiblePackageOnDisplay(displayId);
+                            if (top != null && !top.isEmpty() && !top.equals(io.github.lengsukq.opaldesk.daemon.BridgeBuildConfig.HELPER_PACKAGE)) {
+                                diagnostics += "\nDisplay #" + displayId + " · other visible task: " + top + "\n";
+                            }
+                        }
+                        reply.writeString(diagnostics);
+                    } finally {
+                        Binder.restoreCallingIdentity(identity);
+                    }
+                    reply.writeInt(beta != null && beta.isPenExternal() ? 1 : 0);
+                    reply.writeInt(beta != null && beta.isTouchExternal() ? 1 : 0);
+                }
+                return true;
+            }
             case BridgeProtocol.TX_SET_MOUSE_TARGET: {
                 int targetMode = data.readInt();
                 int externalDisplayId = data.readInt();
+                boolean persist = data.dataAvail() < 4 || data.readInt() != 0;
+                if (mouseRouter != null &&
+                        (targetMode == BridgeProtocol.MOUSE_TARGET_LOCAL || targetMode == BridgeProtocol.MOUSE_TARGET_EXTERNAL)
+                        && mouseRouter.getEffectiveMouseTargetMode() != targetMode) {
+                    inputRouter.releaseLocalInputSequences();
+                    inputRouter.releaseAllHeldKeys();
+                }
                 boolean hasEntryPos = false;
                 int entryEdge = BridgeProtocol.MOUSE_ENTRY_EDGE_NONE;
                 float entryX = 0f;
@@ -499,9 +1090,11 @@ public final class BridgeBinderService extends Binder {
                     targetH = data.readInt();
                 }
                 int boundCount = (mouseRouter != null)
-                        ? mouseRouter.setMouseTarget(
-                                targetMode, externalDisplayId, hasEntryPos, entryEdge, entryX, entryY, targetW, targetH)
+                        ? mouseRouter.setMouseTarget(targetMode, externalDisplayId, persist,
+                                hasEntryPos, entryEdge, entryX, entryY, targetW, targetH)
                         : 0;
+                BetaPeripheralRouter beta = this.betaPeripheralRouter;
+                if (beta != null) beta.requestRefresh();
                 if (reply != null) {
                     reply.writeInt(1);
                     reply.writeInt(boundCount);
@@ -603,14 +1196,17 @@ public final class BridgeBinderService extends Binder {
                 return true;
             }
             case BridgeProtocol.TX_GET_PENDING_PAIRING: {
-                String json = (remoteBridge != null) ? remoteBridge.getPendingPairingJson() : "";
+                String qrProof = data.dataAvail() > 0 ? data.readString() : "";
+                String json = remoteBridge == null ? "" : qrProof == null || qrProof.isEmpty()
+                        ? remoteBridge.getPendingPairingJson() : remoteBridge.findReversePairingJson(qrProof);
                 if (reply != null) reply.writeString(json);
                 return true;
             }
             case BridgeProtocol.TX_RESPOND_PAIRING: {
                 String requestId = data.readString();
                 int decision = data.readInt();
-                boolean ok = remoteBridge != null && remoteBridge.respondToPairing(requestId, decision);
+                String qrProof = data.dataAvail() > 0 ? data.readString() : "";
+                boolean ok = remoteBridge != null && remoteBridge.respondToPairing(requestId, decision, qrProof);
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
             }
@@ -622,7 +1218,9 @@ public final class BridgeBinderService extends Binder {
                 float vScroll = data.readFloat();
                 int buttonState = data.readInt();
                 boolean ok = remoteBridge != null
-                        && remoteBridge.injectHostTrackpadEvent(action, x, y, hScroll, vScroll, buttonState);
+                        && (data.dataAvail() >= 12
+                        ? remoteBridge.injectHostTrackpadEvent(action, x, y, hScroll, vScroll, buttonState, data.readInt(), data.readLong())
+                        : remoteBridge.injectHostTrackpadEvent(action, x, y, hScroll, vScroll, buttonState));
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
             }
@@ -654,7 +1252,7 @@ public final class BridgeBinderService extends Binder {
             }
             case BridgeProtocol.TX_SYNC_APP_WINDOW_BOUNDS: {
                 String boundsRaw = data.readString();
-                config.replaceAllWindowBounds(WindowProfileStore.parseAppBoundsPayload(boundsRaw));
+                config.mergeWindowBounds(WindowProfileStore.parseAppBoundsPayload(boundsRaw));
                 if (reply != null) reply.writeInt(1);
                 return true;
             }
@@ -691,7 +1289,10 @@ public final class BridgeBinderService extends Binder {
             case BridgeProtocol.TX_LAUNCH_EXTERNAL_DESKTOP: {
                 int displayId = data.readInt();
                 boolean isWireless = data.readInt() != 0;
-                boolean ok = services != null && services.launchExternalDesktopOnDisplay(displayId, isWireless);
+                long reservation = data.readLong();
+                long launchToken = data.readLong();
+                boolean ok = DesktopOwnership.INSTANCE.canLaunchPhysical(reservation, displayId) && services != null
+                        && services.launchExternalDesktopOnDisplay(displayId, isWireless, reservation, launchToken);
                 if (reply != null) reply.writeInt(ok ? 1 : 0);
                 return true;
             }
@@ -924,6 +1525,18 @@ public final class BridgeBinderService extends Binder {
                 if (reply != null) reply.writeString("");
                 return true;
             }
+            case BridgeProtocol.TX_PREPARE_UNINSTALL: {
+                if (data.dataAvail() < 4) return false;
+                boolean keepConfig = data.readInt() != 0;
+                shutdownTrigger.run();
+                boolean cleaned = io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.cleanForUninstall(keepConfig);
+                if (reply != null) reply.writeInt(cleaned ? 1 : 0);
+                new Thread(() -> {
+                    SystemClock.sleep(150L);
+                    System.exit(0);
+                }, "OpalUninstallExit").start();
+                return true;
+            }
             case BridgeProtocol.TX_SHUTDOWN: {
                 System.out.println("OPALDESK_SHUTDOWN_REQUESTED");
                 shutdownTrigger.run();
@@ -936,6 +1549,31 @@ public final class BridgeBinderService extends Binder {
             }
             default:
                 return super.onTransact(code, data, reply, flags);
+        }
+        } finally {
+            if (windowCommand) DesktopOwnership.INSTANCE.endSurface();
+        }
+    }
+
+    private static boolean requiresWindowGrant(int code) {
+        switch (code) {
+            case BridgeProtocol.TX_OPEN_WINDOW:
+            case BridgeProtocol.TX_OPEN_INDEPENDENT_WINDOW:
+            case BridgeProtocol.TX_OPEN_SHORTCUT_WINDOW:
+            case BridgeProtocol.TX_UPDATE_WINDOW_FRAME:
+            case BridgeProtocol.TX_RESIZE_WINDOW_DISPLAY:
+            case BridgeProtocol.TX_WINDOW_ACTION:
+            case BridgeProtocol.TX_CLOSE_ALL_WINDOWS:
+            case BridgeProtocol.TX_AUTOMATION_TAP:
+            case BridgeProtocol.TX_INJECT_WINDOW_KEY:
+            case BridgeProtocol.TX_INJECT_WINDOW_MOTION:
+            case BridgeProtocol.TX_INJECT_NATIVE_WINDOW_MOTION:
+            case BridgeProtocol.TX_INJECT_NATIVE_WINDOW_KEY:
+            case BridgeProtocol.TX_REMOTE_INPUT_HIT_MAP:
+            case BridgeProtocol.TX_PREPARE_WIDGET_ACTION:
+                return true;
+            default:
+                return false;
         }
     }
 

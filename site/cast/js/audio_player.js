@@ -86,18 +86,26 @@ export class OpalAudioPlayer {
       ? audioConfig.audioSpecificConfig
       : new Uint8Array([0x11, 0x90]);
 
-    const ready = await this.ensureAudioContext(gen);
-    if (!ready || gen !== this.generation) {
-      return false;
-    }
     try {
+      const ready = await this.ensureAudioContext(gen);
+      if (!ready || gen !== this.generation) return false;
+
       if (!this.decoder || this.decoder.state === 'closed') {
-        this.decoder = new AudioDecoder({
-          output: (audioData) => this.handleAudioData(audioData),
+        const decoder = new AudioDecoder({
+          output: (audioData) => {
+            if (gen !== this.generation || this.decoder !== decoder) {
+              audioData.close();
+              return;
+            }
+            this.handleAudioData(audioData);
+          },
           error: () => {
-            this.configured = false;
+            if (gen === this.generation && this.decoder === decoder) {
+              this.configured = false;
+            }
           },
         });
+        this.decoder = decoder;
       }
       this.decoder.configure({
         codec: 'mp4a.40.2',
@@ -109,7 +117,7 @@ export class OpalAudioPlayer {
       this.emitState();
       return true;
     } catch {
-      this.configured = false;
+      if (gen === this.generation) this.configured = false;
       return false;
     }
   }

@@ -19,6 +19,8 @@ import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Collections
 
@@ -107,6 +109,7 @@ object MouseEdgeAutoController {
         if (BridgeClient.remoteStatusFlow.value.hasActiveDesktopCast) return false
         val session = ExternalTrackpadBridge.sessionFlow.value
         if (session.isRemoteCastDisplay || !session.isPhysicalActive) return false
+        if (ExternalInputRescue.owns(session.displayId)) return false
         return session.displayId > Display.DEFAULT_DISPLAY
     }
 
@@ -169,6 +172,21 @@ object MouseEdgeAutoController {
         scope.launch {
             ExternalTrackpadBridge.sessionFlow.collect {
                 invalidate("session changed")
+                syncDaemonAutoEdgeConfig(ctx)
+            }
+        }
+        scope.launch {
+            // Session metadata can be identical after a host replacement; the ownership epoch is not.
+            ExternalTrackpadBridge.ownershipFlow.map { it.epoch }.distinctUntilChanged().collect {
+                invalidate("session owner changed")
+                syncDaemonAutoEdgeConfig(ctx)
+            }
+        }
+        scope.launch {
+            // Suspend automatic routing for the entire temporary input-rescue session, without
+            // changing the saved manual fallback or disturbing the rescue countdown.
+            ExternalInputRescue.session.map { it?.requestId }.distinctUntilChanged().collect {
+                invalidate("input rescue changed")
                 syncDaemonAutoEdgeConfig(ctx)
             }
         }

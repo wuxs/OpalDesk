@@ -79,6 +79,21 @@ public final class FileTransferPathGuard {
         return resolveUniqueSafeFile(canonicalBase, canonicalBase, safeName);
     }
 
+    interface BeforePublish { void record(File target) throws IOException; }
+
+    /** Pick the final sibling at commit time, serialized across daemon upload sessions. */
+    static synchronized File publishUnique(File part, String name, BeforePublish before) throws IOException {
+        File dir = part.getParentFile();
+        if (!dir.equals(dir.getCanonicalFile())
+                || !java.nio.file.Files.isRegularFile(part.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new IOException("Upload staging path changed");
+        File target = resolveUniqueSafeFile(dir, name);
+        if (before != null) before.record(target);
+        // No REPLACE_EXISTING: an existing destination is never an authorized overwrite.
+        java.nio.file.Files.move(part.toPath(), target.toPath());
+        return target;
+    }
+
     public static File resolveUniqueSafeFile(File canonicalBase, File targetDir, String safeName) throws IOException {
         File candidate = new File(targetDir, safeName);
         verifyInsideBaseDir(canonicalBase, candidate);

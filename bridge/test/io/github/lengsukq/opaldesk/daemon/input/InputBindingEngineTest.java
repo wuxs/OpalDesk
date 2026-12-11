@@ -62,6 +62,17 @@ public final class InputBindingEngineTest {
         assertEquals(InputBindingRule.ACTION_BACK, customDown.actionId);
     }
 
+    @Test public void sessionBindingCleanupDoesNotClearOtherSession() {
+        var engine = new InputBindingEngine();
+        var a = new InputBindingEngine.HeldState();
+        var b = new InputBindingEngine.HeldState();
+        assertTrue(engine.onMouseButtonEvent(a, true, 0x08, 0).consumed);
+        assertTrue(engine.onMouseButtonEvent(b, true, 0x08, 0).consumed);
+        a.clear();
+        assertFalse(engine.onMouseButtonEvent(a, false, 0x08, 0).consumed);
+        assertTrue(engine.onMouseButtonEvent(b, false, 0x08, 0).consumed);
+    }
+
     @Test
     public void testKeyboardMatchMetaNormalizationAndAntiStuckKey() {
         assertEquals(
@@ -233,14 +244,14 @@ public final class InputBindingEngineTest {
         // Persist via DaemonConfig and reload in a fresh instance
         File confF = new File(tmpDir.getRoot(), "bindings_main.conf");
         File profF = new File(tmpDir.getRoot(), "bindings_prof.conf");
-        DaemonConfig cfg1 = new DaemonConfig(confF, profF);
+        DaemonConfig cfg1 = new DaemonConfig(confF);
         cfg1.loadAll();
         assertEquals(InputBindingRule.defaultRules(),
                 InputBindingRule.fromJsonList(cfg1.getInputBindingsJson()));
 
         cfg1.setInputBindingsJson(json);
 
-        DaemonConfig cfg2 = new DaemonConfig(confF, profF);
+        DaemonConfig cfg2 = new DaemonConfig(confF);
         cfg2.loadAll();
         assertEquals(original, InputBindingRule.fromJsonList(cfg2.getInputBindingsJson()));
     }

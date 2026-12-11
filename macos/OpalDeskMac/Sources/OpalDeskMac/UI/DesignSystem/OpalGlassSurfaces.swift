@@ -85,10 +85,7 @@ private struct OpalGlassSurfaceModifier: ViewModifier {
     }
 
     private var isSolidContentTier: Bool {
-        switch tier {
-        case .panel, .card, .inset: return true
-        case .floatingBar, .stageOverlay: return false
-        }
+        tier == .inset
     }
 
     private var solidGradient: LinearGradient {
@@ -120,11 +117,30 @@ private struct OpalGlassSurfaceModifier: ViewModifier {
     }
 
     private var floatingMaterial: Material {
-        tier == .floatingBar ? .ultraThinMaterial : .regularMaterial
+        switch tier {
+        case .floatingBar, .card: return .ultraThinMaterial
+        case .panel, .stageOverlay, .inset: return .regularMaterial
+        }
     }
 
     private var floatingWashGradient: LinearGradient {
         switch tier {
+        case .panel:
+            return LinearGradient(
+                colors: isDark
+                    ? [OpalFluidPalette.cardTop.opacity(0.62), OpalFluidPalette.cardBottom.opacity(0.46)]
+                    : [OpalFluidPalette.cardTop.opacity(0.74), OpalFluidPalette.cardBottom.opacity(0.56)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        case .card:
+            return LinearGradient(
+                colors: isDark
+                    ? [OpalFluidPalette.cardItemTop.opacity(0.58), OpalFluidPalette.cardItemBottom.opacity(0.42)]
+                    : [OpalFluidPalette.cardItemTop.opacity(0.72), OpalFluidPalette.cardItemBottom.opacity(0.54)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
         case .floatingBar:
             return LinearGradient(
                 colors: isDark

@@ -253,8 +253,8 @@ private fun HubOverviewPage(
     }
     val batteryColor = when {
         status.isCharging -> colors.accentEmerald
-        status.batteryPercent <= 15 -> colors.accentDanger
-        status.batteryPercent <= 25 -> colors.accentAmber
+        status.batteryPercent in 0..15 -> colors.accentDanger
+        status.batteryPercent in 0..25 -> colors.accentAmber
         else -> colors.textPrimary
     }
 
@@ -304,8 +304,8 @@ private fun HubOverviewPage(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     WidgetGlassBadge(
-                        text = "${status.batteryPercent.coerceIn(0, 100)}%",
-                        accent = if (status.isCharging || status.batteryPercent <= 25) batteryColor else null,
+                        text = if (status.batteryPercent in 0..100) "${status.batteryPercent}%" else "—",
+                        accent = if (status.isCharging || status.batteryPercent in 0..25) batteryColor else null,
                         leadingIcon = if (status.isCharging) {
                             { tint -> WidgetGlyphIcon(WidgetGlyph.BOLT, tint, 11.dp) }
                         } else {

@@ -237,8 +237,7 @@ class OpalCastWebApp {
     this.standalone = new OpalStandaloneController(this);
     this.companion = new OpalCompanionController(this);
     this.fileBrowserClient = new OpalFileBrowserClient({
-      sendFrame: (type, flags, payload) => this.companion.sendControlFrame(type, flags, payload),
-      getBufferedAmount: () => this.companion.getControlBufferedAmount(),
+      sendFrame: () => false,
     });
     this.fileBrowser = new OpalFileBrowserController({ app: this, client: this.fileBrowserClient });
     this.recorder = new OpalScreenRecorder({
@@ -547,6 +546,7 @@ class OpalCastWebApp {
     $('tabCastBtn').addEventListener('click', () => this.selectLobbyTab('cast'));
     $('tabActivateBtn').addEventListener('click', () => this.selectLobbyTab('activate'));
     $('tabLogsBtn')?.addEventListener('click', () => this.selectLobbyTab('logs'));
+    $('tabSettingsBtn')?.addEventListener('click', () => this.selectLobbyTab('settings'));
     this.diagnostics.bindEvents();
     this.standalone.bindEvents();
     this.fileBrowser.bindEvents();
@@ -688,11 +688,12 @@ class OpalCastWebApp {
   }
 
   selectLobbyTab(tab) {
-    const activeTab = tab === 'activate' ? 'activate' : tab === 'logs' ? 'logs' : 'cast';
+    const activeTab = ['activate', 'logs', 'settings'].includes(tab) ? tab : 'cast';
     const tabs = [
       { key: 'cast', btn: $('tabCastBtn'), pane: $('paneCast') },
       { key: 'activate', btn: $('tabActivateBtn'), pane: $('paneActivate') },
       { key: 'logs', btn: $('tabLogsBtn'), pane: $('paneLogs') },
+      { key: 'settings', btn: $('tabSettingsBtn'), pane: $('paneSettings') },
     ];
     for (const item of tabs) {
       const sel = item.key === activeTab;
@@ -736,7 +737,7 @@ class OpalCastWebApp {
 
   // Delegated session, frame routing & toolbar methods
   ensureDesktopTlsTunnel(host, port, wsPath, pin = '') { return ensureDesktopTlsTunnel(this, host, port, wsPath, pin); }
-  startCastConnection() { return startCastConnection(this); }
+  startCastConnection(options) { return startCastConnection(this, options); }
   disconnectCast(reason = '') { return disconnectCast(this, reason); }
   startHeartbeat() { return startHeartbeat(this); }
   applyLiveResizeConfig(opts) { return applyLiveResizeConfig(this, opts); }
@@ -780,7 +781,9 @@ class OpalCastWebApp {
             host: this.companion.target.host,
             port: this.companion.target.port || 19878,
             adbSerial: this.companion.target.adbSerial || '',
-            deviceKey: `${this.companion.target.host}:${this.companion.target.port || 19878}`,
+            deviceKey: this.companion.target.transport === 'usb'
+              ? `usb:${this.companion.target.adbSerial || 'default'}`
+              : `${this.companion.target.host}:${this.companion.target.port || 19878}`,
             deviceName: this.companion.target.deviceName || this.companion.target.host || 'Android',
             certFingerprint: this.companion.target.certFingerprint || '',
           }

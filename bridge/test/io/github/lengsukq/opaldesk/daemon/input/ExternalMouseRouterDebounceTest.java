@@ -21,9 +21,43 @@ import static org.junit.Assert.assertTrue;
 public class ExternalMouseRouterDebounceTest {
 
     @Test
+    public void temporaryMouseTargetRestoresSavedPreferenceAndIgnoresStaleTimeout() throws Exception {
+        File tmpDir = Files.createTempDirectory("opal_input_rescue_test").toFile();
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"));
+        List<Runnable> tasks = new ArrayList<>();
+        ExternalMouseRouter.DelayScheduler scheduler = new ExternalMouseRouter.DelayScheduler() {
+            @Override public void postDelayed(Runnable task, long delayMs) { tasks.add(task); }
+            @Override public void removeCallbacks(Runnable task) { tasks.remove(task); }
+        };
+        ExternalMouseEventSynthesizer synth = new ExternalMouseEventSynthesizer(null) {
+            @Override boolean isReady() { return true; }
+            @Override String getDisplayUniqueId(int displayId) { return "local:" + displayId; }
+            @Override int getDisplayPhysicalPort(int displayId) { return displayId; }
+            @Override int detectHardwareInputFlags() { return 0; }
+            @Override CandidateScanResult scanCandidateDevices() {
+                return new CandidateScanResult(new LinkedHashMap<>(), false);
+            }
+            @Override int getDisplayImePolicy(int displayId) { return BridgeProtocol.DISPLAY_IME_POLICY_FALLBACK_DISPLAY; }
+            @Override boolean setDisplayImePolicy(int displayId, int policy) { return true; }
+        };
+        ExternalMouseRouter router = new ExternalMouseRouter(null, cfg, null, synth, scheduler);
+        router.setMouseTarget(BridgeProtocol.MOUSE_TARGET_EXTERNAL, 5);
+        router.setMouseTarget(BridgeProtocol.MOUSE_TARGET_LOCAL, 5, false);
+        assertEquals(BridgeProtocol.MOUSE_TARGET_EXTERNAL, cfg.getMouseTargetMode());
+        assertEquals(BridgeProtocol.MOUSE_TARGET_LOCAL, router.getEffectiveMouseTargetMode());
+        Runnable stale = tasks.get(0);
+        router.setMouseTarget(BridgeProtocol.MOUSE_TARGET_LOCAL, 5, false);
+        stale.run();
+        assertEquals(BridgeProtocol.MOUSE_TARGET_LOCAL, router.getEffectiveMouseTargetMode());
+        tasks.get(0).run();
+        assertEquals(BridgeProtocol.MOUSE_TARGET_EXTERNAL, router.getEffectiveMouseTargetMode());
+        assertEquals(BridgeProtocol.MOUSE_TARGET_EXTERNAL, cfg.getMouseTargetMode());
+    }
+
+    @Test
     public void debouncedPhysicalKeyboardDisconnectSuppressesTransientBlipAndHonorsSustainedDisconnect() throws Exception {
         File tmpDir = Files.createTempDirectory("opal_kbd_debounce_test").toFile();
-        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"));
         AtomicInteger hwFlags = new AtomicInteger(1);
         List<String> policyCalls = new ArrayList<>();
         List<Boolean> kbdEvents = new ArrayList<>();
@@ -100,7 +134,7 @@ public class ExternalMouseRouterDebounceTest {
     @Test
     public void staleExternalDisplayRescuesPhysicalMouseAndSweepsAssociations() throws Exception {
         File tmpDir = Files.createTempDirectory("opal_mouse_rescue_test").toFile();
-        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"), new File(tmpDir, "profiles.conf"));
+        DaemonConfig cfg = new DaemonConfig(new File(tmpDir, "v2.conf"));
         java.util.concurrent.atomic.AtomicBoolean displayLive = new java.util.concurrent.atomic.AtomicBoolean(true);
         AtomicInteger unbindCalls = new AtomicInteger(0);
         AtomicInteger sweepCalls = new AtomicInteger(0);
@@ -153,7 +187,7 @@ public class ExternalMouseRouterDebounceTest {
     public void automaticEdgeCrossingDoesNotPersistManualConfigPreference() throws Exception {
         File tmpDir = Files.createTempDirectory("opal_mouse_auto_nopersist_test").toFile();
         File mainConf = new File(tmpDir, "v2.conf");
-        DaemonConfig cfg = new DaemonConfig(mainConf, new File(tmpDir, "profiles.conf"));
+        DaemonConfig cfg = new DaemonConfig(mainConf);
         cfg.setMouseTargetMode(BridgeProtocol.MOUSE_TARGET_LOCAL);
 
         ExternalMouseEventSynthesizer fakeSynth = new ExternalMouseEventSynthesizer(null) {

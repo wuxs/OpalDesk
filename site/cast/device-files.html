@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>OpalCast · Files</title>
+  <link rel="stylesheet" href="./cast.css">
+  <link rel="stylesheet" href="./device-files.css">
+</head>
+<body class="native-files">
+  <header class="native-files-header">
+    <h1 id="deviceName" data-i18n="companion.btnFiles">Phone Files</h1>
+    <span id="deviceState" role="status"></span>
+  </header>
+  <nav class="native-files-tools" aria-label="File operations">
+    <button id="up" class="mini-btn" data-i18n="fm.upBtn">Up</button>
+    <button id="refresh" class="mini-btn" data-i18n="fm.refreshBtn">Refresh</button>
+    <button id="mkdir" class="mini-btn" data-i18n="fm.mkdirBtn">New folder</button>
+    <button id="upload" class="mini-btn" data-i18n="fm.uploadBtn">Upload</button>
+    <button id="apk" class="mini-btn" data-i18n="fm.tabApk">Install APK</button>
+    <input id="uploadFile" type="file" hidden>
+    <input id="apkFile" type="file" accept=".apk,.apks,.xapk,.apkm" hidden>
+    <input id="retryFile" type="file" hidden>
+  </nav>
+  <div class="native-files-path">
+    <code id="path"></code>
+    <input id="search" type="search" placeholder="Filter" aria-label="Filter directory">
+  </div>
+  <div id="status" class="native-files-status" role="status" aria-live="polite"></div>
+  <main id="entries" class="native-files-entries"></main>
+  <details id="tasksPanel">
+    <summary data-i18n="fm.taskTitle">Transfers</summary>
+    <div id="tasks" class="native-files-tasks"></div>
+  </details>
+  <script type="module" src="./js/native_file_window.js"></script>
+</body>
+</html>

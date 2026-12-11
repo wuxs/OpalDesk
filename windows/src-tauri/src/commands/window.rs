@@ -13,6 +13,57 @@ use tauri::{LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
 
 const WINDOW_DESTROY_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const WINDOW_DESTROY_TIMEOUT: Duration = Duration::from_millis(1500);
+const STANDALONE_MIN_WIDTH: f64 = 360.0;
+const STANDALONE_MIN_HEIGHT: f64 = 280.0;
+const DEVICE_FILES_PREFIX: &str = "device-files-";
+
+fn valid_lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// A native document window with no credentials or connection endpoint in
+/// its URL. The main webview owns the actual authenticated device route.
+#[tauri::command]
+pub async fn open_device_files_window(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DesktopState>,
+    fingerprint: String,
+    channel: String,
+    title: String,
+) -> Result<(), String> {
+    if window.label() != "main" || !valid_lower_hex(&fingerprint, 64) || !valid_lower_hex(&channel, 32) {
+        return Err("Invalid device file window request".into());
+    }
+    let prefix = format!("{DEVICE_FILES_PREFIX}{fingerprint}-");
+    let label = format!("{prefix}{channel}");
+    let _guard = state.standalone_window_lock.lock().await;
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+    let windows = app.webview_windows();
+    let count = windows.keys().filter(|name| name.starts_with(DEVICE_FILES_PREFIX) && !name.starts_with(prefix.as_str())).count();
+    if count >= 8 { return Err("Too many device file windows".into()); }
+    for (name, old) in windows {
+        if name.starts_with(prefix.as_str()) { let _ = old.destroy(); }
+    }
+    let url = format!("device-files.html?device={fingerprint}&channel={channel}");
+    let name: String = title.chars().filter(|c| !c.is_control()).take(100).collect();
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        .title(format!("OpalCast · {name}"))
+        .inner_size(860.0, 610.0)
+        .min_inner_size(480.0, 360.0)
+        .resizable(true)
+        .disable_drag_drop_handler()
+        .enable_clipboard_access()
+        .center();
+    #[cfg(target_os = "windows")]
+    let builder = builder.additional_browser_args(WEBVIEW2_BROWSER_ARGS);
+    builder.build().map_err(|e| format!("Cannot open device file window: {e}"))?;
+    Ok(())
+}
 
 pub(crate) fn sanitize_standalone_label(pkg: &str) -> String {
     let sanitized: String = pkg
@@ -74,6 +125,7 @@ pub(crate) fn collect_live_standalone_windows(
                 label,
                 pkg,
                 app_key,
+                device_key: meta.map(|m| m.device_key.clone()).unwrap_or_default(),
                 user_id,
                 title,
                 always_on_top,
@@ -88,6 +140,7 @@ pub async fn open_standalone_window(
     state: tauri::State<'_, DesktopState>,
     pkg: String,
     user_id: Option<u32>,
+    device_key: Option<String>,
     title: String,
     query: String,
     width: Option<f64>,
@@ -105,7 +158,10 @@ pub async fn open_standalone_window(
     } else {
         clean_pkg.clone()
     };
-    let label = sanitize_standalone_label(&app_key);
+    let device_key = device_key.unwrap_or_default();
+    let label = if device_key.is_empty() { sanitize_standalone_label(&app_key) } else {
+        format!("{STANDALONE_LABEL_PREFIX}{}", crate::fingerprint::sha256_hex(format!("{}:{}{}", device_key.len(), device_key, app_key).as_bytes()))
+    };
     let pinned = always_on_top.unwrap_or(false);
     let should_reload = force_reload.unwrap_or(false);
     let display_title = if title.trim().is_empty() {
@@ -147,6 +203,11 @@ pub async fn open_standalone_window(
     }
 
     let current_live = collect_live_standalone_windows(&app, &state);
+    // Protect native concurrent window creation even when two frontend
+    // requests race before their local window lists are refreshed.
+    if current_live.iter().any(|window| window.device_key != device_key) {
+        return Err("Another device is casting. Close its cast windows first.".into());
+    }
     if current_live.len() >= MAX_STANDALONE_WINDOWS {
         return Ok(OpenStandaloneWindowResult {
             status: "limit_reached",
@@ -164,15 +225,15 @@ pub async fn open_standalone_window(
         format!("index.html?{clean_query}")
     };
 
-    let win_w = width.unwrap_or(440.0).clamp(360.0, 1920.0);
-    let win_h = height.unwrap_or(880.0).clamp(540.0, 1440.0);
+    let win_w = width.unwrap_or(440.0).clamp(STANDALONE_MIN_WIDTH, 1920.0);
+    let win_h = height.unwrap_or(880.0).clamp(STANDALONE_MIN_HEIGHT, 1440.0);
     let win_title = format!("OpalDesk · {display_title}");
 
     let cascade_idx = current_live.len() as f64;
     let mut builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(target_url.into()))
         .title(win_title)
         .inner_size(win_w, win_h)
-        .min_inner_size(360.0, 540.0)
+        .min_inner_size(STANDALONE_MIN_WIDTH, STANDALONE_MIN_HEIGHT)
         .resizable(true)
         .always_on_top(pinned)
         .disable_drag_drop_handler()
@@ -197,6 +258,7 @@ pub async fn open_standalone_window(
             StandaloneMeta {
                 pkg: clean_pkg.clone(),
                 app_key: app_key.clone(),
+                device_key: device_key.clone(),
                 user_id: uid,
                 title: display_title.clone(),
                 always_on_top: pinned,
@@ -422,7 +484,7 @@ pub async fn send_native_notification(
     tray_notify::send_native_notification(
         &title,
         &body,
-        app_label.as_deref().unwrap_or("OpalDesk"),
+        app_label.as_deref().unwrap_or("OpalCast"),
         tag.as_deref().unwrap_or(""),
     )
     .await

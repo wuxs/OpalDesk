@@ -1,9 +1,31 @@
 import CoreGraphics
+import Foundation
 import Testing
 @testable import OpalDeskCore
 
 @Suite("CoordinateMapper & Adaptive 16-Pixel Alignment")
 struct CoordinateMapperTests {
+
+    @Test("Shared viewport vectors match Android and Web within native pixel-endpoint precision")
+    func sharedViewportVectors() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let fixture = try String(contentsOf: root.appendingPathComponent("shared/input/test-vectors/display-viewport.tsv"), encoding: .utf8)
+        for line in fixture.split(separator: "\n") where !line.hasPrefix("#") {
+            let values = line.split(whereSeparator: { $0.isWhitespace }).compactMap { Double($0) }
+            #expect(values.count == 8)
+            guard values.count == 8 else { continue }
+            let point = CoordinateMapper.mapViewPointToDisplay(
+                viewPoint: CGPoint(x: values[4], y: values[5]),
+                viewSize: CGSize(width: values[0], height: values[1]),
+                videoWidth: Int(values[2]), videoHeight: Int(values[3]))
+            // AppKit keeps its established inclusive endpoint convention; at most
+            // one pixel differs from the Android/Web half-open extent convention.
+            #expect(point != nil)
+            #expect(abs((point?.x ?? -100) - values[6]) <= 1.01)
+            #expect(abs((point?.y ?? -100) - values[7]) <= 1.01)
+        }
+    }
 
     @Test("Aspect-fit computes centered letterbox bars for 16:9 video in taller container")
     func aspectFitLetterbox() {

@@ -134,8 +134,8 @@ extension AppModel {
         popoutManager.controllers.count
     }
 
-    public func isPopoutActive(pkg: String, userId: Int = 0) -> Bool {
-        popoutManager.existingController(for: pkg, userId: userId) != nil
+    public func isPopoutActive(pkg: String, userId: Int = 0, deviceKey: String? = nil) -> Bool {
+        popoutManager.existingController(for: pkg, userId: userId, deviceKey: deviceKey) != nil
     }
 
     public func refreshPopoutHistory() {
@@ -179,7 +179,7 @@ extension AppModel {
         let appKey = RemoteAppInfo.formatAppKey(pkg: pkg, userId: userId)
         let updated = popoutAppPrefsStore.toggleFavorite(appPackage: appKey, deviceKey: deviceKey)
         refreshPopoutAppPrefs()
-        if let ctrl = popoutManager.existingController(for: pkg, userId: userId) {
+        if let ctrl = popoutManager.existingController(for: pkg, userId: userId, deviceKey: deviceKey) {
             ctrl.isFavorite = updated.isFavorite
         }
     }

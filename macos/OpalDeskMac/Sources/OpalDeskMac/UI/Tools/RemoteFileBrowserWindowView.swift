@@ -70,6 +70,7 @@ public struct RemoteFileBrowserActions {
     public var onRequestThumbnail: (@MainActor (RemoteFileItem) -> Void)?
     public var onScanStorage: @MainActor () -> Void
     public var onCancelTransfer: @MainActor (String) -> Void
+    public var onRetryTransfer: @MainActor (String) -> Void = { _ in }
     public var onDismissTransfer: @MainActor (String) -> Void
     public var onClearCompletedTransfers: @MainActor () -> Void
     public var onToggleFinderMount: @MainActor () -> Void
@@ -92,6 +93,7 @@ public struct RemoteFileBrowserActions {
         onRequestThumbnail: (@MainActor (RemoteFileItem) -> Void)? = nil,
         onScanStorage: @escaping @MainActor () -> Void = {},
         onCancelTransfer: @escaping @MainActor (String) -> Void = { _ in },
+        onRetryTransfer: @escaping @MainActor (String) -> Void = { _ in },
         onDismissTransfer: @escaping @MainActor (String) -> Void = { _ in },
         onClearCompletedTransfers: @escaping @MainActor () -> Void = {},
         onToggleFinderMount: @escaping @MainActor () -> Void = {},
@@ -113,6 +115,7 @@ public struct RemoteFileBrowserActions {
         self.onRequestThumbnail = onRequestThumbnail
         self.onScanStorage = onScanStorage
         self.onCancelTransfer = onCancelTransfer
+        self.onRetryTransfer = onRetryTransfer
         self.onDismissTransfer = onDismissTransfer
         self.onClearCompletedTransfers = onClearCompletedTransfers
         self.onToggleFinderMount = onToggleFinderMount
@@ -144,6 +147,7 @@ public struct RemoteFileBrowserWindowView: View {
     public let directOpenMaxMB: Int
     public let quickLocations: [RemoteQuickLocation]
     public let actions: RemoteFileBrowserActions
+    public let devicePicker: AnyView?
 
     @State var activeTab: RemoteFileBrowserTab
     @State var activeStorageSubTab: RemoteStorageSubTab = .categories
@@ -179,7 +183,8 @@ public struct RemoteFileBrowserWindowView: View {
         directOpenMaxMB: Int = FileBrowserPresentation.defaultDirectOpenMaxMB,
         quickLocations: [RemoteQuickLocation] = RemoteQuickLocation.defaultLocations,
         initialTab: RemoteFileBrowserTab = .files,
-        actions: RemoteFileBrowserActions = RemoteFileBrowserActions()
+        actions: RemoteFileBrowserActions = RemoteFileBrowserActions(),
+        devicePicker: AnyView? = nil
     ) {
         self.deviceName = deviceName
         self.isConnected = isConnected
@@ -196,6 +201,7 @@ public struct RemoteFileBrowserWindowView: View {
         self.directOpenMaxMB = directOpenMaxMB
         self.quickLocations = quickLocations
         self.actions = actions
+        self.devicePicker = devicePicker
         _activeTab = State(initialValue: initialTab)
     }
 
@@ -228,8 +234,9 @@ public struct RemoteFileBrowserWindowView: View {
     }
 
     public var body: some View {
-        VStack(spacing: OpalSpacing.md) {
+        VStack(spacing: 0) {
             topToolbarCard
+            Divider()
 
             if let notice = localNoticeMessage {
                 OpalNoticeBanner(
@@ -251,10 +258,7 @@ public struct RemoteFileBrowserWindowView: View {
                 transferQueueStrip
             }
         }
-        .padding(.horizontal, OpalSpacing.lg)
-        .padding(.top, OpalSpacing.sm)
-        .padding(.bottom, OpalSpacing.lg)
-        .background(OpalAmbientBackdrop(intensity: 0.85))
+        .background(Color(nsColor: .windowBackgroundColor))
         .background(
             RemoteFileBrowserSpacebarMonitor(
                 isEnabled: activeTab == .files && isConnected && !isNewFolderPresented && renamingItem == nil
@@ -262,7 +266,7 @@ public struct RemoteFileBrowserWindowView: View {
                 triggerQuickLookForCurrentSelection()
             }
         )
-        .frame(minWidth: 920, minHeight: 560)
+        .frame(minWidth: 760, minHeight: 460)
         .onChange(of: currentPath) { _, _ in
             selectedFilePaths.removeAll()
         }
@@ -297,7 +301,39 @@ public struct RemoteFileBrowserWindowView: View {
     // MARK: - Top Floating Liquid Glass Toolbar
 
     private var topToolbarCard: some View {
-        HStack(spacing: OpalSpacing.md) {
+        VStack(spacing: 7) {
+            HStack(spacing: 10) {
+                if let devicePicker { devicePicker }
+                else { deviceSummary }
+                Spacer(minLength: 8)
+                OpalSegmentedControl(
+                    selection: $activeTab,
+                    options: [
+                        OpalSegmentOption(value: RemoteFileBrowserTab.files, label: RemoteFileBrowserTab.files.title, icon: "folder"),
+                        OpalSegmentOption(value: RemoteFileBrowserTab.storage, label: RemoteFileBrowserTab.storage.title, icon: "chart.pie"),
+                    ],
+                    compact: true
+                )
+                .fixedSize()
+            }
+            HStack(spacing: 12) {
+                OpalSearchField(
+                    placeholder: activeTab == .files ? OpalL10n.text("files.search.files") : OpalL10n.text("files.search.storage"),
+                    text: $searchQuery,
+                    accessibilityClearLabel: OpalL10n.text("files.search.clear_a11y")
+                )
+                .frame(minWidth: 100, maxWidth: 280)
+                Spacer(minLength: 4)
+                toolbarActionButtons
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+
+    private var deviceSummary: some View {
+        HStack(spacing: 8) {
             HStack(spacing: OpalSpacing.sm) {
                 OpalIconBadge(
                     systemName: "iphone.gen3",
@@ -322,31 +358,7 @@ public struct RemoteFileBrowserWindowView: View {
                 }
             }
 
-            Spacer(minLength: OpalSpacing.sm)
-
-            OpalSegmentedControl(
-                selection: $activeTab,
-                options: [
-                    OpalSegmentOption(value: RemoteFileBrowserTab.files, label: RemoteFileBrowserTab.files.title, icon: "folder"),
-                    OpalSegmentOption(value: RemoteFileBrowserTab.storage, label: RemoteFileBrowserTab.storage.title, icon: "chart.pie"),
-                ],
-                compact: true
-            )
-
-            Spacer(minLength: OpalSpacing.xs)
-
-            OpalSearchField(
-                placeholder: activeTab == .files ? OpalL10n.text("files.search.files") : OpalL10n.text("files.search.storage"),
-                text: $searchQuery,
-                accessibilityClearLabel: OpalL10n.text("files.search.clear_a11y")
-            )
-            .frame(minWidth: 150, idealWidth: 185, maxWidth: 210)
-
-            toolbarActionButtons
         }
-        .padding(.horizontal, OpalSpacing.lg)
-        .padding(.vertical, 10)
-        .opalGlassSurface(.panel, cornerRadius: OpalRadius.card)
     }
 
     private var toolbarActionButtons: some View {
@@ -373,7 +385,7 @@ public struct RemoteFileBrowserWindowView: View {
                     newFolderName = ""
                     isNewFolderPresented = true
                 } label: {
-                    Label(OpalL10n.text("files.new_folder"), systemImage: "folder.badge.plus")
+                    Image(systemName: "folder.badge.plus").accessibilityLabel(OpalL10n.text("files.new_folder"))
                 }
                 .buttonStyle(OpalLiquidButtonStyle(variant: .secondary, size: .small, isPill: true))
                 .disabled(!isConnected)
@@ -383,7 +395,7 @@ public struct RemoteFileBrowserWindowView: View {
                 Button {
                     openUploadFilePanel()
                 } label: {
-                    Label(OpalL10n.text("files.upload"), systemImage: "arrow.up.doc")
+                    Image(systemName: "arrow.up.doc").accessibilityLabel(OpalL10n.text("files.upload"))
                 }
                 .buttonStyle(OpalLiquidButtonStyle(variant: .prominent, size: .small, isPill: true))
                 .disabled(!isConnected)
@@ -436,7 +448,7 @@ public struct RemoteFileBrowserWindowView: View {
             Button {
                 actions.onToggleFinderMount()
             } label: {
-                Label(OpalL10n.text("files.finder.mount"), systemImage: "externaldrive.badge.plus")
+                Image(systemName: "externaldrive.badge.plus").accessibilityLabel(OpalL10n.text("files.finder.mount"))
             }
             .buttonStyle(OpalLiquidButtonStyle(variant: .secondary, size: .small, isPill: true))
             .disabled(!isConnected)

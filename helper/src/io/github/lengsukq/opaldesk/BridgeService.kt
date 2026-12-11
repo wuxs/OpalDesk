@@ -71,7 +71,8 @@ class BridgeService : Service() {
         fun updatePairingNotification(ctx: Context?, pending: PendingPairingRequest?) {
             val appCtx = ctx?.applicationContext ?: return
             val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-            if (pending == null) {
+            // Reverse approvals require the physical QR scan in the app.
+            if (pending == null || pending.requiresQrProof) {
                 nm.cancel(PAIRING_NOTIF_ID)
                 return
             }
@@ -131,11 +132,44 @@ class BridgeService : Service() {
             }
         }
 
+        internal fun failPhysicalLaunch(displayId: Int, token: Long, reservation: PhysicalLaunchGrant? = null) {
+            reservation?.let(DesktopSessionCoordinator::cancelPhysicalLaunch)
+            if (ExternalAutoLaunchState.tracker.failLaunch(displayId, token)) {
+                DesktopSessionCoordinator.abortPhysicalLaunch(token)
+                OpalLogStore.w("OpalExtDesktop", "Physical launch failed displayId=$displayId token=$token")
+                BridgeClient.mainHandler.postDelayed({ requestExternalAutoScan() }, 750L)
+            }
+        }
+
+        internal fun withPhysicalLaunchReservation(displayId: Int, token: Long, launch: (PhysicalLaunchGrant) -> Unit) {
+            DesktopSessionCoordinator.reservePhysicalLaunchAsync(displayId) { reservation ->
+                if (reservation == null) {
+                    failPhysicalLaunch(displayId, token)
+                    return@reservePhysicalLaunchAsync
+                }
+                if (!ExternalAutoLaunchState.tracker.isPending(displayId, token)) {
+                    DesktopSessionCoordinator.cancelPhysicalLaunch(reservation)
+                    return@reservePhysicalLaunchAsync
+                }
+                BridgeClient.mainHandler.postDelayed({
+                    if (ExternalAutoLaunchState.tracker.isPending(displayId, token)) failPhysicalLaunch(displayId, token, reservation)
+                    else DesktopSessionCoordinator.cancelPhysicalLaunch(reservation)
+                }, 13_000L)
+                launch(reservation)
+            }
+        }
+
+        internal fun requestExternalAutoScan() {
+            val svc = activeInstance ?: return
+            svc.handler.post { svc.scheduleDebouncedExternalDisplayAutoScan() }
+        }
+
         @Volatile
         var sUserStopping: Boolean = false
 
         @Volatile
         private var activeInstance: BridgeService? = null
+        private val foregroundStartGate = BridgeServiceLifecyclePolicy.StartGate()
 
         private val _externalDisplayFlow = MutableStateFlow<ExternalDisplayInfo?>(null)
         val externalDisplayFlow: StateFlow<ExternalDisplayInfo?> = _externalDisplayFlow.asStateFlow()
@@ -176,6 +210,11 @@ class BridgeService : Service() {
             isPresentationCapable: Boolean = true,
             userInitiated: Boolean = true,
         ) {
+            if (!DesktopSessionCoordinator.canProjectPhysical(transport == ExternalDisplayTransport.WIRELESS_TV, displayId)) {
+                OpalLogStore.i("OpalExtDesktop", "Projection blocked by active desktop session")
+                if (userInitiated) android.widget.Toast.makeText(ctx, R.string.toast_desktop_session_busy, android.widget.Toast.LENGTH_SHORT).show()
+                return
+            }
             val dm = activeInstance?.displayManager ?: ctx.getSystemService(DisplayManager::class.java)
             if (displayId <= Display.DEFAULT_DISPLAY ||
                 runCatching { dm?.getDisplay(displayId)?.isValid != true }.getOrDefault(true)
@@ -184,7 +223,7 @@ class BridgeService : Service() {
                 return
             }
             val activeSession = ExternalTrackpadBridge.sessionFlow.value
-            if (!userInitiated && activeSession.isPhysicalActive && activeSession.displayId == displayId) {
+            if (activeSession.isPhysicalActive && activeSession.displayId == displayId) {
                 OpalLogStore.i(
                     "OpalExtDesktop",
                     "Skipped auto-projection for displayId=$displayId (already active in ${activeSession.mode})",
@@ -223,24 +262,27 @@ class BridgeService : Service() {
                 putExtra(ExternalDesktopActivity.EXTRA_PREFER_PRESENTATION, preferPresentation)
                 putExtra(ExternalDesktopActivity.EXTRA_IS_WIRELESS_DISPLAY, isWireless)
             }
-            if (preferPresentation) {
-                DisplayLaunchHelper.launchOnDisplay0(ctx, intent)
-                return
-            }
-            // Prefer shell-daemon launch (uid=2000) for Direct Extended displays so Android 14–17
-            // BAL & unprivileged cross-display restrictions never silently bounce the Activity to Display 0.
-            if (BridgeClient.statusFlow.value.connected) {
+            withPhysicalLaunchReservation(displayId, launchToken) { reservation ->
+                intent.putExtra(ExternalDesktopActivity.EXTRA_PHYSICAL_RESERVATION, reservation.generation.toString())
+                intent.putExtra(ExternalDesktopActivity.EXTRA_PHYSICAL_LAUNCH_TOKEN, launchToken.toString())
+                if (preferPresentation) {
+                    if (!DisplayLaunchHelper.launchOnDisplay0(ctx, intent)) failPhysicalLaunch(displayId, launchToken, reservation)
+                    return@withPhysicalLaunchReservation
+                }
+                // Prefer the shell Direct Extended launch; the same reservation covers Presentation fallback.
                 val appCtx = ctx.applicationContext
-                BridgeClient.launchExternalDesktopOnDisplayAsync(displayId, isWireless) { ok ->
+                BridgeClient.launchExternalDesktopOnDisplayAsync(displayId, isWireless, reservation, launchToken) { ok ->
                     if (!ok) {
-                        if (!ExternalAutoLaunchState.tracker.isLaunchTokenActive(displayId, launchToken)) {
+                        if (!ExternalAutoLaunchState.tracker.isPending(displayId, launchToken)) {
                             OpalLogStore.i(
                                 "OpalExtDesktop",
                                 "Cancelled fallback launch for user-dismissed displayId=$displayId",
                             )
+                            DesktopSessionCoordinator.cancelPhysicalLaunch(reservation)
                             return@launchExternalDesktopOnDisplayAsync
                         }
                         if (runCatching { dm?.getDisplay(displayId)?.isValid != true }.getOrDefault(true)) {
+                            failPhysicalLaunch(displayId, launchToken, reservation)
                             return@launchExternalDesktopOnDisplayAsync
                         }
                         intent.putExtra(ExternalDesktopActivity.EXTRA_SHELL_LAUNCHED, true)
@@ -252,16 +294,15 @@ class BridgeService : Service() {
                                 "(presCapable=$isPresentationCapable) -> falling back to " +
                                 if (fallbackToDisplay0) "Display 0 Presentation host" else "client display launch",
                         )
-                        if (fallbackToDisplay0) {
+                        val started = if (fallbackToDisplay0) {
                             intent.putExtra(ExternalDesktopActivity.EXTRA_PREFER_PRESENTATION, true)
                             DisplayLaunchHelper.launchOnDisplay0(appCtx, intent)
                         } else {
                             DisplayLaunchHelper.launchOnDisplay(appCtx, intent, displayId)
                         }
+                        if (!started) failPhysicalLaunch(displayId, launchToken, reservation)
                     }
                 }
-            } else {
-                DisplayLaunchHelper.launchOnDisplay(ctx, intent, displayId)
             }
         }
 
@@ -273,7 +314,7 @@ class BridgeService : Service() {
                 running?.refreshActiveSessionFromHost()
                 return
             }
-            val importance = if (requireForegroundProcess) currentProcessImportance() else BridgeServiceLifecyclePolicy.IMPORTANCE_FOREGROUND
+            val importance = currentProcessImportance()
             if (!BridgeServiceLifecyclePolicy.shouldStartForegroundService(
                     userStopping = sUserStopping,
                     alreadyForegroundActive = alreadyFg,
@@ -284,9 +325,19 @@ class BridgeService : Service() {
                 Log.d(TAG, "Skipping startForegroundService (requireFg=$requireForegroundProcess, importance=$importance)")
                 return
             }
+            if (!foregroundStartGate.tryBegin(android.os.SystemClock.uptimeMillis())) return
             try {
-                appCtx.startForegroundService(Intent(appCtx, BridgeService::class.java))
+                val intent = Intent(appCtx, BridgeService::class.java)
+                val liveActivity = ctx is Activity && !ctx.isFinishing && !ctx.isDestroyed
+                if (BridgeServiceLifecyclePolicy.useVisibleActivityStart(Build.VERSION.SDK_INT, liveActivity, importance)) {
+                    // A foreground Activity may start a normal service; onCreate
+                    // promotes it before any display discovery or IPC.
+                    appCtx.startService(intent)
+                } else {
+                    appCtx.startForegroundService(intent)
+                }
             } catch (t: Throwable) {
+                foregroundStartGate.finish()
                 Log.d(TAG, "startForegroundService deferred: ${t.message}")
             }
         }
@@ -297,6 +348,20 @@ class BridgeService : Service() {
             info.importance
         } catch (_: Throwable) {
             BridgeServiceLifecyclePolicy.IMPORTANCE_GONE
+        }
+
+        fun prepareUninstall(ctx: Context, keepConfig: Boolean, onResult: (Boolean) -> Unit) {
+            val appCtx = ctx.applicationContext
+            sUserStopping = true
+            stopAuxiliaryServicesAndDiscovery(appCtx)
+            io.github.lengsukq.opaldesk.cast.PeerCastViewerActivity.stopAll()
+            ExternalTrackpadBridge.requestClosePhoneTrackpad()
+            ExternalTrackpadBridge.getDirectSink()?.closeExternalDesktop()
+            Thread({
+                val cleaned = runCatching { BridgeClient.prepareUninstallSync(keepConfig) }.getOrDefault(false)
+                runCatching { appCtx.stopService(Intent(appCtx, BridgeService::class.java)) }
+                Handler(Looper.getMainLooper()).post { onResult(cleaned) }
+            }, "OpalPrepareUninstall").start()
         }
 
         fun stopAllAndExit(ctx: Context) {
@@ -439,6 +504,7 @@ class BridgeService : Service() {
 
     @Volatile
     private var foregroundPromoted = false
+    private var sessionInitialized = false
 
     internal fun refreshActiveSessionFromHost() {
         handler.post {
@@ -521,13 +587,15 @@ class BridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
-        val promoted = startSessionForeground()
-        foregroundPromoted = promoted
-        if (!promoted) {
-            OpalLogStore.w("Service", "Foreground promotion denied in onCreate -> stopping cleanly to avoid Background ANR")
-            stopSelf()
-            return
-        }
+        foregroundPromoted = startSessionForeground()
+        if (foregroundPromoted) foregroundStartGate.finish()
+        // Allow onStartCommand one immediate promotion retry before stopping.
+        // Keep registration idempotent even if onCreate promotion was denied.
+    }
+
+    private fun initializeSessionOnce() {
+        if (sessionInitialized || !foregroundPromoted || sUserStopping || activeInstance !== this) return
+        sessionInitialized = true
         displayManager = (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.also { dm ->
             dm.registerDisplayListener(displayListener, handler)
         }
@@ -557,8 +625,14 @@ class BridgeService : Service() {
         }
         senderWifiLowLatencyLock = WifiLowLatencyLock(this, "OpalDesk:WifiCastTx")
         AppPrefs.hydrateFlows(this)
+        io.github.lengsukq.opaldesk.cast.UsbAdbSenderController.start(this)
+        io.github.lengsukq.opaldesk.ddns.DdnsManager.start(this, serviceScope)
         serviceScope.launch {
+            var castWasActive = false
             BridgeClient.remoteStatusFlow.collect { remote ->
+                val castActive = remote.connected || remote.moonlightActive
+                if (castWasActive && !castActive) scheduleDebouncedExternalDisplayAutoScan()
+                castWasActive = castActive
                 val needLowLatency = remote.connected && BridgeProtocol.RemoteSink.isWireless(remote.sinkType)
                 if (needLowLatency) {
                     senderWifiLowLatencyLock?.acquire()
@@ -585,12 +659,20 @@ class BridgeService : Service() {
             val promoted = startSessionForeground()
             foregroundPromoted = promoted
             if (!promoted) {
+                foregroundStartGate.finish()
                 OpalLogStore.w("Service", "Foreground promotion denied by OS -> stopping cleanly to avoid Background ANR")
                 stopSelf(startId)
                 return START_NOT_STICKY
             }
         }
-        refreshActiveSessionFromHost()
+        foregroundStartGate.finish()
+        // Return from Android's startup callbacks before optional discovery,
+        // preference hydration, and other initialization.
+        handler.post {
+            if (activeInstance !== this || sUserStopping || !foregroundPromoted) return@post
+            initializeSessionOnce()
+            refreshActiveSessionFromHost()
+        }
         // Use START_NOT_STICKY so Android 14-17 never cold-restarts BridgeService with a null
         // Intent in the background after Recents swipe/kill (which cannot promote to FGS).
         return START_NOT_STICKY
@@ -599,12 +681,13 @@ class BridgeService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val hasPhysicalExternal = ExternalTrackpadBridge.sessionFlow.value.isPhysicalActive
         val hasRemoteCast = BridgeClient.remoteStatusFlow.value.connected
+        val wirelessListening = BridgeClient.remoteStatusFlow.value.wifiEnabled
         OpalLogStore.i(
             "Service",
             "App task swiped from Recents -> reconcile mouse focus (ext=$hasPhysicalExternal, cast=$hasRemoteCast)",
         )
         BridgeClient.onHostTaskRemoved(hasPhysicalExternal = hasPhysicalExternal)
-        if (BridgeServiceLifecyclePolicy.shouldStopSelfOnTaskRemoved(hasPhysicalExternal, hasRemoteCast)) {
+        if (BridgeServiceLifecyclePolicy.shouldStopSelfOnTaskRemoved(hasPhysicalExternal, hasRemoteCast, wirelessListening)) {
             OpalLogStore.i("Service", "No active external/cast session on task removal -> stopping BridgeService cleanly")
             stopSelf()
         }
@@ -612,10 +695,15 @@ class BridgeService : Service() {
     }
 
     override fun onDestroy() {
+        io.github.lengsukq.opaldesk.cast.UsbAdbSenderController.stop()
+        OpalLogStore.i("Service", "onDestroy ext=${ExternalTrackpadBridge.sessionFlow.value.isPhysicalActive} cast=${BridgeClient.remoteStatusFlow.value.connected} hostOff=${BridgeClient.statusFlow.value.hostScreenOff} foreground=$foregroundPromoted")
+        io.github.lengsukq.opaldesk.automation.LocalMcpRuntime.stop()
         foregroundPromoted = false
+        foregroundStartGate.finish()
         if (activeInstance === this) activeInstance = null
         pendingWiredAddScanRunnable?.let { handler.removeCallbacks(it) }
         pendingWiredAddScanRunnable = null
+        io.github.lengsukq.opaldesk.ddns.DdnsManager.stop()
         serviceScope.cancel()
         runCatching { io.github.lengsukq.opaldesk.cast.BleNearbyService.stop() }
         runCatching { io.github.lengsukq.opaldesk.notifications.OpalCallControlBridge.stop(this) }
@@ -754,6 +842,7 @@ class BridgeService : Service() {
         val autoExternalEnabled = AppPrefs.isAutoExternalDisplayEnabled(this)
         val shouldInspectNewPrimary = autoLaunchNew &&
             !alreadyHostingPrimary &&
+            DesktopSessionCoordinator.canProjectPhysical(primary.isWirelessDisplay, primary.displayId) &&
             primary.displayId != ExternalAutoLaunchState.tracker.snapshotDismissedDisplayId() &&
             primary.displayId != ExternalAutoLaunchState.tracker.snapshotLastProjectedDisplayId()
         if (shouldInspectNewPrimary && BridgeClient.statusFlow.value.connected) {
@@ -829,8 +918,9 @@ class BridgeService : Service() {
         )
     }
 
-    private fun startSessionForeground(): Boolean {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+    private fun startSessionForeground(): Boolean = try {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: throw IllegalStateException("NotificationManager unavailable")
         val ch = NotificationChannel(
             CHANNEL_ID,
             "OpalDesk 桌面引擎服务",
@@ -856,16 +946,16 @@ class BridgeService : Service() {
             .setOngoing(true)
             .build()
 
-        return try {
             if (Build.VERSION.SDK_INT >= 34) {
                 startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else {
                 startForeground(NOTIF_ID, notif)
             }
-            true
-        } catch (t: Throwable) {
-            Log.w(TAG, "startForeground warning: ${t.message}")
-            false
-        }
+        OpalLogStore.i("Service", "BridgeService foreground promotion complete")
+        true
+    } catch (e: RuntimeException) {
+        Log.w(TAG, "startForeground warning", e)
+        OpalLogStore.w("Service", "BridgeService foreground promotion failed: ${e.javaClass.simpleName}: ${e.message}")
+        false
     }
 }

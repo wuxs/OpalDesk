@@ -26,6 +26,14 @@ export class OpalDesktopBridge {
     this.pollTimer = null;
   }
 
+  async suspendFileDownload({ sessionId }) {
+    return this.invoke('suspend_file_download', { sessionId: String(sessionId || '') });
+  }
+
+  async fileDownloadCheckpoint({ sessionId }) {
+    return this.invoke('file_download_checkpoint', { sessionId: String(sessionId || '') });
+  }
+
   async invoke(cmd, args = {}, options = undefined) {
     if (!this.invokeFn) {
       throw new Error('当前不处于桌面客户端环境');
@@ -220,6 +228,7 @@ export class OpalDesktopBridge {
     return this.invoke('open_standalone_window', {
       pkg,
       userId: normalizedUid,
+      deviceKey,
       title: label || pkg,
       query,
       width,
@@ -368,10 +377,12 @@ export class OpalDesktopBridge {
     });
   }
 
-  async beginFileDownload({ fileName, subdir = 'downloads' }) {
+  async beginFileDownload({ fileName, subdir = 'downloads', checkpointKey = null, expectedTotal = null }) {
     return this.invoke('begin_file_download', {
       fileName: String(fileName || 'download.bin'),
       subdir: String(subdir || 'downloads'),
+      checkpointKey,
+      expectedTotal,
     });
   }
 

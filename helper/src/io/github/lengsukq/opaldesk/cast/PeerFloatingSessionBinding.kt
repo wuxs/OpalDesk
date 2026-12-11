@@ -89,6 +89,7 @@ internal fun createAndStartFloatingPeerClient(
         host = host,
         port = port,
         savedAuthToken = tokenToUse,
+        pinContext = ctx.applicationContext,
         clientId = AppPrefs.getOrCreatePeerClientId(ctx),
         reqWidth = streamW,
         reqHeight = streamH,
@@ -103,7 +104,6 @@ internal fun createAndStartFloatingPeerClient(
         appActivity = if (isMirrorMode) "" else appActivity,
         appUserId = if (isMirrorMode) 0 else appUserId,
         targetNetwork = boundNet,
-        audioEnabled = isMirrorMode,
         initialDisplayMode = if (isMirrorMode) {
             OpalCastPeerClient.DISPLAY_MODE_MIRROR
         } else {

@@ -59,7 +59,8 @@ object MouseTargetSelectionPolicy {
  *
  * Manual: persists fallback + clears auto, then performs the exact manual switch the two-option UI
  * already performed (same toast callback contract: bound mouse count, 0 when unavailable).
- * Auto: persists only the auto flag; routing is left to [MouseEdgeAutoController].
+ * Auto: persists only the auto flag; routing is left to [MouseEdgeAutoController]. Explicitly
+ * ending a temporary input rescue restores the saved manual fallback before auto routing resumes.
  */
 internal fun applyMouseTargetSelection(
     ctx: Context,
@@ -69,6 +70,8 @@ internal fun applyMouseTargetSelection(
     onManualResult: ((Int) -> Unit)? = null,
 ): MouseTargetSelectionPolicy.Plan {
     val plan = MouseTargetSelectionPolicy.planFor(clickedIndex, currentManualMode)
+    if (clickedIndex !in 0 until MouseTargetSelectionPolicy.OPTION_COUNT) return plan
+    val rescueDisplayId = ExternalInputRescue.session.value?.displayId?.takeIf(ExternalInputRescue::owns)
     // Capture BEFORE writing prefs: the auto flag decides whether this click must reset the tracked
     // side. A manual hover may already have pinned the side to Display 0 while the pointer is really
     // on the external panel, so entering auto must start from a clean slate.
@@ -76,7 +79,13 @@ internal fun applyMouseTargetSelection(
     // One atomic write: the two flows never disagree for an observer in between.
     AppPrefs.setMouseTargetSelection(ctx, plan.autoEnabled, plan.manualMode)
     if (plan.autoEnabled) {
-        if (wasAuto) {
+        // Queue fallback restoration while rescue still suspends auto, then let the observer
+        // enqueue the re-enable after it. Both commands share desktopControlExec.
+        if (rescueDisplayId != null) {
+            BridgeClient.setMouseTargetAsync(plan.manualMode, rescueDisplayId)
+            ExternalInputRescue.clear()
+        }
+        if (wasAuto && rescueDisplayId == null) {
             // Re-selecting auto keeps pending/armed/epoch exactly as they are.
             MouseEdgeAutoController.onAutoOptionSelected(ctx)
         } else {
@@ -85,10 +94,13 @@ internal fun applyMouseTargetSelection(
         }
         return plan
     }
+    // A deliberate manual selection supersedes rescue; auto is already disabled above.
+    ExternalInputRescue.clear()
     MouseEdgeAutoController.onManualTargetSelection(ctx)
 
     val daemonMode = MouseTargetSelectionPolicy.daemonModeFor(clickedIndex) ?: return plan
-    BridgeClient.setMouseTargetAsync(daemonMode, activeExternalDisplayId, onManualResult)
+    val displayId = rescueDisplayId ?: activeExternalDisplayId
+    BridgeClient.setMouseTargetAsync(daemonMode, displayId, onManualResult)
     return plan
 }
 

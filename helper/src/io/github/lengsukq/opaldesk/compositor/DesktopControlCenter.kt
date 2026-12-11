@@ -1,5 +1,7 @@
 package io.github.lengsukq.opaldesk.compositor
 
+import io.github.lengsukq.opaldesk.ui.OpalShapes
+
 import android.content.Context
 import android.media.AudioManager
 import androidx.compose.foundation.background
@@ -20,7 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import io.github.lengsukq.opaldesk.ui.desktopVerticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -104,6 +106,9 @@ fun MacControlCenterPopover(
     dexImeDisplayMode: Int = BridgeProtocol.DexImeDisplayMode.AUTO,
     maxHeight: Dp = 580.dp,
     initialTab: Int = 0,
+    stageEnabled: Boolean = false,
+    stageAvailable: Boolean = true,
+    onToggleStage: () -> Unit = {},
     onToggleTopBarVisible: (Boolean) -> Unit = {},
     onToggleDockVisible: (Boolean) -> Unit = {},
     onSelectDockPosition: (DockPosition) -> Unit = {},
@@ -124,6 +129,9 @@ fun MacControlCenterPopover(
     onSelectWallpaper: (Int) -> Unit = {},
     onPickCustomWallpaper: () -> Unit = {},
     onSelectMouseTarget: (Int) -> Unit = {},
+    canAutoMouseTarget: Boolean = false,
+    inputRescueActive: Boolean = false,
+    onToggleInputRescue: (() -> Unit)? = null,
     onOpenDpiSettings: () -> Unit = {},
     onOpenResolutionSettings: (() -> Unit)? = null,
     onToggleExternalImeSync: (Boolean) -> Unit = {},
@@ -137,6 +145,7 @@ fun MacControlCenterPopover(
     onToggleWidgetEditMode: () -> Unit = {},
     onOpenFeatureGuide: () -> Unit = {},
     onOpenDexSettings: (DexSettingsCategory) -> Unit = {},
+    queueDesktopScreenshot: (() -> Unit) -> Unit,
     onDismissPopover: () -> Unit = {},
     onOpenConsole: () -> Unit,
     onExitDesktop: () -> Unit,
@@ -182,8 +191,8 @@ fun MacControlCenterPopover(
         }
     }
 
-    val shape = RoundedCornerShape(22.dp)
-    val infoCardShape = RoundedCornerShape(14.dp)
+    val shape = OpalShapes.panel
+    val infoCardShape = OpalShapes.card
     Column(
         modifier = modifier
             .widthIn(max = 360.dp)
@@ -191,9 +200,9 @@ fun MacControlCenterPopover(
             .heightIn(max = maxHeight.coerceAtMost(580.dp))
             .liquidGlassSurface(
                 shape = shape,
-                fill = OpalPalette.LiquidPopoverFill,
-                rim = OpalPalette.LiquidGlassRim,
-                elevation = 28.dp,
+                fill = OpalPalette.SolidPopoverFill,
+                rim = OpalPalette.SolidPopoverRim,
+                elevation = 16.dp,
             )
             .pointerInput(Unit) { detectTapGestures {} }
             .padding(12.dp),
@@ -242,7 +251,7 @@ fun MacControlCenterPopover(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                val batLabel = if (tray.charging) "⚡${tray.batteryPct}%" else "${tray.batteryPct}%"
+                val batLabel = if (tray.batteryPct !in 0..100) "—" else if (tray.charging) "⚡${tray.batteryPct}%" else "${tray.batteryPct}%"
                 val summaryText = if (displaySummary.isNotBlank()) "$displaySummary · $batLabel" else "$inputBackendLabel · $batLabel"
                 OpalText(
                     text = summaryText,
@@ -288,12 +297,16 @@ fun MacControlCenterPopover(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f, fill = false)
-                .verticalScroll(rememberScrollState()),
+                .desktopVerticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when (selectedTab) {
                 0 -> ControlCenterQuickTab(
                     tray = tray,
+                    stageEnabled = stageEnabled,
+                    stageAvailable = stageAvailable,
+                    onToggleStage = onToggleStage,
+                    onOpenOverview = onOpenExpose,
                     selectedTabKey = selectedTab,
                     focusedWindowId = focusedWindowId,
                     audioMgr = audioMgr,
@@ -335,11 +348,14 @@ fun MacControlCenterPopover(
                     },
                     onToggleRemoteAdvanced = { showRemoteAdvanced = !showRemoteAdvanced },
                     onToggleAutoPhoneTrackpad = onToggleAutoPhoneTrackpad,
+                    queueDesktopScreenshot = queueDesktopScreenshot,
                     onDismissPopover = onDismissPopover,
                 )
 
                 1 -> ControlCenterWindowsTab(
                     totalWindows = totalWindows,
+                    stageMode = stageEnabled,
+                    stageAvailable = stageAvailable,
                     canvasW = canvasW,
                     canvasH = canvasH,
                     showMoreTiling = showMoreTiling,
@@ -374,9 +390,13 @@ fun MacControlCenterPopover(
                     onToggleAutoBlackout = onToggleAutoBlackout,
                     onSelectUiScale = onSelectUiScale,
                     onSelectMouseTarget = onSelectMouseTarget,
+                    canAutoMouseTarget = canAutoMouseTarget,
+                    inputRescueActive = inputRescueActive,
+                    onToggleInputRescue = onToggleInputRescue,
                 )
 
                 else -> ControlCenterDesktopTab(
+                    stageEnabled = stageEnabled,
                     topBarVisible = topBarVisible,
                     dockVisible = dockVisible,
                     dockCustom = dockCustom,
@@ -440,8 +460,9 @@ internal fun ControlBentoTile(
     iconContent: @Composable (tint: Color) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
-    val tileShape = RoundedCornerShape(14.dp)
+    val tileShape = OpalShapes.control
     Row(
         modifier = modifier
             .clip(tileShape)
@@ -451,7 +472,7 @@ internal fun ControlBentoTile(
                 color = if (active) accent.copy(alpha = 0.44f) else OpalPalette.BorderHairline,
                 shape = tileShape,
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -495,7 +516,7 @@ internal fun ControlCompactSliderRow(
     onActionClick: () -> Unit,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
-    onValueChange: (Float) -> Unit,
+    onCommit: (Float) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
@@ -528,7 +549,7 @@ internal fun ControlCompactSliderRow(
         OpalGlassSlider(
             value = value,
             valueRange = valueRange,
-            onValueChange = onValueChange,
+            onCommit = onCommit,
             modifier = Modifier.fillMaxWidth(),
         )
     }

@@ -18,8 +18,13 @@ import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.BridgeService
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge
+import io.github.lengsukq.opaldesk.external.ExternalInputRescue
+import io.github.lengsukq.opaldesk.external.MouseTargetSelectionPolicy
+import io.github.lengsukq.opaldesk.external.applyMouseTargetSelection
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
+import io.github.lengsukq.opaldesk.prefs.DockPosition
+import io.github.lengsukq.opaldesk.protocol.WindowTilingLayout
 import io.github.lengsukq.opaldesk.prefs.WallpaperStorage
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.CompositorScene
@@ -49,20 +54,30 @@ internal fun WorkspaceControlCenterHost(
     onOpenConsole: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberDesktopCommandScope()
     val status by BridgeClient.statusFlow.collectAsState()
     val scene by BridgeClient.sceneFlow.collectAsState()
     val remote by BridgeClient.remoteStatusFlow.collectAsState()
     val extDisplay by BridgeService.externalDisplayFlow.collectAsState()
     val phoneTrackpadVisible by ExternalTrackpadBridge.phoneTrackpadVisibleFlow.collectAsState()
 
-    val topBarVisible by AppPrefs.topBarVisibleFlow.collectAsState()
-    val dockVisible by AppPrefs.dockVisibleFlow.collectAsState()
-    val dockCustom by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
+    val normalTopBarVisible by AppPrefs.topBarVisibleFlow.collectAsState()
+    val normalDockVisible by AppPrefs.dockVisibleFlow.collectAsState()
+    val stagePrefs by remember(ctx) { io.github.lengsukq.opaldesk.prefs.StageModePrefs.observe(ctx) }.collectAsState(initial = io.github.lengsukq.opaldesk.prefs.StageModePrefs.current(ctx))
+    val topBarVisible = stagePrefs.topVisible(ui.stageRequested, normalTopBarVisible)
+    val dockVisible = stagePrefs.dockVisible(ui.stageRequested, normalDockVisible)
+    val normalDockCustom by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
+    val dockCustom = normalDockCustom.copy(autoHide = stagePrefs.dockAutoHide(ui.stageRequested, normalDockCustom.autoHide),
+        orbMode = stagePrefs.dockOrbMode(ui.stageRequested, normalDockCustom.orbMode))
     val themeMode by AppPrefs.themeModeFlow.collectAsState()
     val wallpaperPreset by AppPrefs.wallpaperPresetFlow.collectAsState()
     val externalUiScale by AppPrefs.externalUiScaleFlow.collectAsState()
     val mouseTargetMode by AppPrefs.mouseTargetFlow.collectAsState()
+    val mouseAutoEdge by AppPrefs.mouseAutoEdgeFlow.collectAsState()
+    val rescueSession by ExternalInputRescue.session.collectAsState()
+    val externalSession by ExternalTrackpadBridge.sessionFlow.collectAsState()
+    val rescueActive = rescueSession?.displayId == externalSession.displayId && ExternalInputRescue.owns(externalSession.displayId)
+    val canAutoMouseTarget = externalSession.isPhysicalActive && !remote.hasActiveDesktopCast
     val autoBlackoutOnCast by AppPrefs.autoBlackoutOnCastFlow.collectAsState()
     val autoShowPhoneTrackpad by AppPrefs.autoShowPhoneTrackpadFlow.collectAsState()
     val dexImeDisplayMode by AppPrefs.dexImeDisplayModeFlow.collectAsState()
@@ -74,9 +89,11 @@ internal fun WorkspaceControlCenterHost(
     val resolutionEditable = isExternalMonitor || extDisplay != null || remote.connected
     val ccMaxH = (maxHeight - verticalReserveDp.dp).coerceAtLeast(240.dp)
 
+    val queueDesktopScreenshot = rememberAfterControlCenterExit { ui.showControlCenter }
     MacControlCenterPopover(
+        queueDesktopScreenshot = queueDesktopScreenshot,
         tray = trayInfo,
-        totalWindows = scene.windows.size,
+        totalWindows = WorkspaceWindowActions.tilingWindowCount(scene, ui),
         focusedWindowId = scene.focusedWindow?.windowId ?: -1,
         canvasW = canvasW,
         canvasH = canvasH,
@@ -90,7 +107,13 @@ internal fun WorkspaceControlCenterHost(
         externalUiScale = externalUiScale,
         themeMode = themeMode,
         wallpaperPreset = wallpaperPreset,
-        mouseTargetMode = mouseTargetMode,
+        mouseTargetMode = if (rescueActive) status.mouseTargetMode
+            else MouseTargetSelectionPolicy.selectedIndex(mouseAutoEdge && canAutoMouseTarget, mouseTargetMode),
+        canAutoMouseTarget = canAutoMouseTarget,
+        inputRescueActive = rescueActive,
+        onToggleInputRescue = if (externalSession.isPhysicalActive && status.connected) {
+            { io.github.lengsukq.opaldesk.external.ExternalInputRescue.toggle(ctx) }
+        } else null,
         isExternalMonitor = isExternalMonitor,
         hostScreenOff = status.hostScreenOff,
         autoBlackoutOnCast = autoBlackoutOnCast,
@@ -108,11 +131,21 @@ internal fun WorkspaceControlCenterHost(
         dexImeDisplayMode = dexImeDisplayMode,
         maxHeight = ccMaxH,
         initialTab = ui.controlCenterInitialTab,
+        stageEnabled = ui.stageRequested,
+        stageAvailable = status.connected && !ui.stage.busy,
+        onToggleStage = {
+            if (status.connected && !ui.stage.busy) {
+                ui.stageRequested = !ui.stageRequested
+                ui.showControlCenter = false
+            }
+        },
         onToggleTopBarVisible = { enabled ->
-            TopMenuBarPolicy.toggleTopBarVisible(ctx, enabled)
+            if (ui.stageRequested) io.github.lengsukq.opaldesk.prefs.StageModePrefs.update(ctx) { it.copy(top = if (enabled) io.github.lengsukq.opaldesk.prefs.StageBarVisibility.SHOW else io.github.lengsukq.opaldesk.prefs.StageBarVisibility.HIDE) }
+            else TopMenuBarPolicy.toggleTopBarVisible(ctx, enabled)
         },
         onToggleDockVisible = { enabled ->
-            AppPrefs.setDockVisible(ctx, enabled)
+            if (ui.stageRequested) io.github.lengsukq.opaldesk.prefs.StageModePrefs.update(ctx) { it.copy(dock = if (enabled) io.github.lengsukq.opaldesk.prefs.StageBarVisibility.SHOW else io.github.lengsukq.opaldesk.prefs.StageBarVisibility.AUTO_HIDE) }
+            else AppPrefs.setDockVisible(ctx, enabled)
         },
         onSelectDockPosition = { pos ->
             if (!DockCustomizationStore.setPositionIfAllowed(ctx, pos, topBarVisible)) {
@@ -124,14 +157,14 @@ internal fun WorkspaceControlCenterHost(
             }
         },
         onToggleDockOrbMode = { enabled ->
-            DockCustomizationStore.update(ctx) { it.copy(orbMode = enabled) }
+            if (!ui.stageRequested) DockCustomizationStore.update(ctx) { it.copy(orbMode = enabled) }
         },
         onToggleDockAutoHide = { enabled ->
-            DockCustomizationStore.update(ctx) { it.copy(autoHide = enabled) }
+            if (ui.stageRequested) io.github.lengsukq.opaldesk.prefs.StageModePrefs.update(ctx) { it.copy(dock = if (enabled) io.github.lengsukq.opaldesk.prefs.StageBarVisibility.AUTO_HIDE else io.github.lengsukq.opaldesk.prefs.StageBarVisibility.SHOW) }
+            else DockCustomizationStore.update(ctx) { it.copy(autoHide = enabled) }
         },
         onSelectDockSizePreset = { preset ->
-            DockCustomizationStore.update(ctx) { it.copy(sizePreset = preset) }
-            AppPrefs.setDockScale(ctx, dockCustom.copy(sizePreset = preset).toDockScale())
+            DockCustomizationStore.selectSizePreset(ctx, preset)
         },
         onSelectDockGlassStyle = { style ->
             DockCustomizationStore.update(ctx) { it.copy(glassStyle = style) }
@@ -140,7 +173,8 @@ internal fun WorkspaceControlCenterHost(
         onResetDockStyle = {
             DockCustomizationStore.reset(ctx)
             AppPrefs.resetDockAppearance(ctx)
-            AppPrefs.setDockVisible(ctx, true)
+            if (ui.stageRequested) io.github.lengsukq.opaldesk.prefs.StageModePrefs.update(ctx) { it.copy(dock = io.github.lengsukq.opaldesk.prefs.StageBarVisibility.FOLLOW) }
+            else AppPrefs.setDockVisible(ctx, true)
         },
         onOpenSystemSettings = { action ->
             ui.showControlCenter = false
@@ -180,11 +214,9 @@ internal fun WorkspaceControlCenterHost(
             onPickCustomWallpaper()
         },
         onSelectMouseTarget = { target ->
-            AppPrefs.setMouseTarget(ctx, target)
-            val extId = extDisplay?.displayId ?: -1
-            if (extId > 0) {
-                BridgeClient.setMouseTargetAsync(target, extId)
-            }
+            val extId = externalSession.displayId.takeIf { externalSession.isPhysicalActive }
+                ?: extDisplay?.displayId ?: -1
+            applyMouseTargetSelection(ctx, target, extId, mouseTargetMode)
         },
         onOpenDpiSettings = {
             ui.dismissAllPopovers()
@@ -234,23 +266,24 @@ internal fun WorkspaceControlCenterHost(
                 density = densityVal,
                 dockInsetDp = effectiveDockInsetDp,
                 topBarDp = effectiveTopWorkInsetDp,
+                workspace = ui,
             )
         },
         onMinimizeAll = {
             ui.showControlCenter = false
-            minimizeAllVisibleWindows(scene)
+            WorkspaceWindowActions.minimizeAll(scene, ui)
         },
         onCloseAll = {
             ui.showControlCenter = false
-            BridgeClient.closeAllWindowsAsync(removeTasks = false)
+            WorkspaceWindowActions.closeAll(scene, ui, removeTasks = false)
         },
         onOpenWidgetStore = {
             ui.showControlCenter = false
-            ui.showWidgetStore = true
+            if (!ui.stageRequested) ui.showWidgetStore = true
         },
         onToggleWidgetEditMode = {
             ui.showControlCenter = false
-            ui.isWidgetEditMode = !ui.isWidgetEditMode
+            if (!ui.stageRequested) ui.isWidgetEditMode = !ui.isWidgetEditMode
         },
         onOpenFeatureGuide = {
             ui.dismissAllPopovers()
@@ -285,10 +318,19 @@ internal fun BoxScope.WorkspaceTopBarPopoversHost(
     canvasH: Int,
     densityVal: Float,
     onOpenConsole: () -> Unit,
+    dockPosition: DockPosition = DockPosition.BOTTOM,
+    dockInsets: DockEdgeInsetsDp? = null,
+    dockPopoverReserveDp: Float = 76f,
 ) {
     val ctx = LocalContext.current
     if (ui.showWorkstationMenu && !hasFullscreenWindow) {
+        val status by BridgeClient.statusFlow.collectAsState()
         WorkstationBrandMenuPopover(
+            stageEnabled = ui.stageRequested,
+            stageAvailable = status.connected && !ui.stage.busy,
+            onToggleStage = {
+                if (status.connected && !ui.stage.busy) ui.stageRequested = !ui.stageRequested
+            },
             isWidgetEditMode = ui.isWidgetEditMode,
             hasWindows = scene.windows.isNotEmpty(),
             onOpenDexSettings = {
@@ -296,22 +338,38 @@ internal fun BoxScope.WorkspaceTopBarPopoversHost(
             },
             onOpenWidgetStore = {
                 ui.dismissAllPopovers()
-                ui.showWidgetStore = true
+                if (!ui.stageRequested) ui.showWidgetStore = true
             },
             onToggleWidgetEditMode = {
                 ui.dismissAllPopovers()
-                ui.isWidgetEditMode = !ui.isWidgetEditMode
+                if (!ui.stageRequested) ui.isWidgetEditMode = !ui.isWidgetEditMode
             },
-            onOpenWindowTiling = {
-                ui.dismissAllPopovers()
-                ui.showTilingPopover = true
-            },
+            onOpenWindowTiling = { ui.toggleTilingPopover(PopoverAnchorSource.TOP_BAR) },
             onOpenExpose = {
                 ui.openExposeOverview(openTools = false)
             },
+            onOpenFileShelf = ui::toggleFileShelf,
+            canUndoStageLayout = ui.stage.linkedUndo != null && !ui.stage.busy,
+            onUndoStageLayout = {
+                ui.dismissAllPopovers()
+                ui.stage.frameRequest = ui.stage.linkedUndo
+                ui.stage.linkedUndo = null
+            },
+            onImportStageTemplate = {
+                ui.dismissAllPopovers()
+                if (!StageTemplateActivity.open(ctx))
+                    Toast.makeText(ctx, R.string.stage_template_failed, Toast.LENGTH_SHORT).show()
+            },
+            onExportStageTemplate = {
+                val snapshot = captureStageSlot(ui, scene, ctx)
+                ui.dismissAllPopovers()
+                if (snapshot == null || !StageTemplateActivity.open(ctx, snapshot))
+                    Toast.makeText(ctx, R.string.stage_template_failed, Toast.LENGTH_SHORT).show()
+            },
             onHideTopBar = {
                 ui.showWorkstationMenu = false
-                TopMenuBarPolicy.toggleTopBarVisible(ctx, false)
+                if (ui.stageRequested) io.github.lengsukq.opaldesk.prefs.StageModePrefs.update(ctx) { it.copy(top = io.github.lengsukq.opaldesk.prefs.StageBarVisibility.HIDE) }
+                else TopMenuBarPolicy.toggleTopBarVisible(ctx, false)
             },
             onOpenGuide = {
                 ui.dismissAllPopovers()
@@ -337,8 +395,25 @@ internal fun BoxScope.WorkspaceTopBarPopoversHost(
     }
 
     if (ui.showTilingPopover && !hasFullscreenWindow) {
+        val fromDock = ui.tilingAnchor == PopoverAnchorSource.DOCK
+        val alignment = if (!fromDock) Alignment.TopStart else when (dockPosition) {
+            DockPosition.BOTTOM -> Alignment.BottomCenter
+            DockPosition.TOP -> Alignment.TopCenter
+            DockPosition.LEFT -> Alignment.CenterStart
+            DockPosition.RIGHT -> Alignment.CenterEnd
+        }
+        val pad = if (!fromDock) Modifier.padding(top = (effectiveTopBarDp + 6f).dp, start = 12.dp, end = 12.dp)
+            else when (dockPosition) {
+                DockPosition.BOTTOM -> Modifier.padding(bottom = maxOf(dockInsets?.bottom ?: 0f, dockPopoverReserveDp).dp)
+                DockPosition.TOP -> Modifier.padding(top = maxOf(effectiveTopWorkInsetDp, effectiveTopBarDp + dockPopoverReserveDp).dp)
+                DockPosition.LEFT -> Modifier.padding(start = maxOf(dockInsets?.left ?: 0f, dockPopoverReserveDp).dp)
+                DockPosition.RIGHT -> Modifier.padding(end = maxOf(dockInsets?.right ?: 0f, dockPopoverReserveDp).dp)
+            }
+        val count = WorkspaceWindowActions.tilingWindowCount(scene, ui)
         WindowTilingPopover(
-            windowCount = scene.windows.size,
+            windowCount = count,
+            stageMode = ui.stageRequested,
+            enabledLayout = { layout -> !ui.stageRequested || (!ui.stage.busy && StageQuickLayoutPolicy.canApplyPreset(layout, count)) },
             onApplyLayout = { layout ->
                 ui.showTilingPopover = false
                 applyWindowTilingLayout(
@@ -349,12 +424,10 @@ internal fun BoxScope.WorkspaceTopBarPopoversHost(
                     density = densityVal,
                     dockInsetDp = effectiveDockInsetDp,
                     topBarDp = effectiveTopWorkInsetDp,
+                    workspace = ui,
                 )
             },
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(top = (effectiveTopBarDp + 6f).dp, start = 12.dp, end = 12.dp)
-                .zIndex(10_024f),
+            modifier = Modifier.align(alignment).then(pad).zIndex(10_024f),
         )
     }
 }

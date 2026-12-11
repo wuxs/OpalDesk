@@ -7,6 +7,18 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import io.github.lengsukq.opaldesk.compositor.FullscreenPillPosition
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +76,7 @@ internal fun PeerCastViewerContent(
     remoteBlackout: Boolean,
     remoteFullscreenTitle: String,
     selectedBitrateKbps: Int,
+    lowFpsMode: Boolean,
     micEnabled: Boolean,
     cameraEnabled: Boolean,
     cameraFacing: String,
@@ -86,14 +99,21 @@ internal fun PeerCastViewerContent(
     onOpenFloatingPicker: () -> Unit,
     onRetryConnect: () -> Unit,
     onExitRemoteFullscreen: () -> Unit,
+    onRemoteBack: () -> Unit,
+    onToolbarDrag: (Boolean) -> Unit,
     onToggleDisplayMode: () -> Unit,
     onPopOutMirrorFloating: () -> Unit,
     onToggleBlackout: () -> Unit,
     onSelectBitrateKbps: (Int) -> Unit,
+    onToggleLowFps: () -> Unit,
     onDisconnect: () -> Unit,
 ) {
     val ratio = (videoW.toFloat() / videoH.coerceAtLeast(1).toFloat()).coerceIn(0.38f, 3.0f)
     var bitrateMenuOpen by remember { mutableStateOf(false) }
+    var relativeX by remember { mutableFloatStateOf(.5f) }
+    var relativeY by remember { mutableFloatStateOf(0f) }
+    var expandedSize by remember { mutableStateOf(IntSize.Zero) }
+    var collapsedSize by remember { mutableStateOf(IntSize.Zero) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -101,6 +121,12 @@ internal fun PeerCastViewerContent(
             .background(Color(0xFF06080D)),
         contentAlignment = Alignment.Center,
     ) {
+        val viewportWidth = constraints.maxWidth
+        val viewportHeight = constraints.maxHeight
+        fun position(child: IntSize) = IntOffset(
+            FullscreenPillPosition.offset(relativeX, viewportWidth, child.width),
+            FullscreenPillPosition.offset(relativeY, viewportHeight, child.height),
+        )
         val containerRatio = (maxWidth.value / maxHeight.value.coerceAtLeast(1f)).coerceAtLeast(0.1f)
         val fitHeightFirst = containerRatio > ratio
 
@@ -212,7 +238,9 @@ internal fun PeerCastViewerContent(
         if (toolbarExpanded) {
             Column(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
+                    .align(Alignment.TopStart)
+                    .offset { position(expandedSize) }
+                    .onSizeChanged { expandedSize = it }
                     .padding(top = 8.dp, start = 12.dp, end = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -230,6 +258,27 @@ internal fun PeerCastViewerContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    val gripLabel = stringResource(R.string.taskbar_fs_drag)
+                    val gripColor = OpalPalette.TextSecondary
+                    Canvas(Modifier.size(26.dp, 30.dp)
+                        .semantics { contentDescription = gripLabel }
+                        .pointerInput(viewportWidth, viewportHeight, expandedSize) {
+                            detectDragGestures(
+                                onDragStart = { onToolbarDrag(true) },
+                                onDragEnd = { onToolbarDrag(false) },
+                                onDragCancel = { onToolbarDrag(false) },
+                            ) { change, amount ->
+                                change.consume()
+                                relativeX = FullscreenPillPosition.move(relativeX, amount.x, viewportWidth, expandedSize.width)
+                                relativeY = FullscreenPillPosition.move(relativeY, amount.y, viewportHeight, expandedSize.height)
+                            }
+                        }) {
+                        for (column in 0..1) for (row in 0..2) {
+                            drawCircle(gripColor, 1.5.dp.toPx(), Offset(size.width / 2 + (column - .5f) * 5.dp.toPx(), size.height / 2 + (row - 1) * 5.dp.toPx()))
+                        }
+                    }
+                    OpalTopPillIconButton(glyph = ChromeGlyph.BACK,
+                        contentDescription = stringResource(R.string.taskbar_fs_back), onClick = onRemoteBack)
                     OpalTopPillIconButton(
                         glyph = ChromeGlyph.KEYBOARD,
                         contentDescription = stringResource(if (imeVisible) R.string.trackpad_hide_ime else R.string.taskbar_cc_ime),
@@ -240,7 +289,7 @@ internal fun PeerCastViewerContent(
                     OpalTopPillDivider()
                     if (remoteFullscreenTitle.isNotEmpty() && !isMirrorMode) {
                         OpalTopPillChip(
-                            label = stringResource(R.string.taskbar_fs_exit),
+                            label = stringResource(R.string.taskbar_fs_exit_app),
                             glyph = ChromeGlyph.EXIT_FULLSCREEN,
                             filled = true,
                             activeColor = OpalPalette.AccentBlue,
@@ -275,6 +324,12 @@ internal fun PeerCastViewerContent(
                         active = bitrateMenuOpen || selectedBitrateKbps > 0,
                         activeColor = OpalPalette.AccentBlue,
                         onClick = { bitrateMenuOpen = !bitrateMenuOpen },
+                    )
+                    OpalTopPillChip(
+                        label = stringResource(R.string.peercast_low_fps),
+                        active = lowFpsMode,
+                        activeColor = OpalPalette.AccentBlue,
+                        onClick = onToggleLowFps,
                     )
                     OpalTopPillChip(
                         label = stringResource(if (remoteBlackout) R.string.peercast_screen_on else R.string.peercast_screen_off),
@@ -331,7 +386,9 @@ internal fun PeerCastViewerContent(
         } else {
             Row(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
+                    .align(Alignment.TopStart)
+                    .offset { position(collapsedSize) }
+                    .onSizeChanged { collapsedSize = it }
                     .padding(top = 3.dp)
                     .pointerInput(Unit) {
                         detectVerticalDragGestures { _, dragAmount ->
@@ -377,7 +434,7 @@ internal fun PeerCastViewerContent(
                 if (remoteFullscreenTitle.isNotEmpty() && !isMirrorMode) {
                     OpalTopPillIconButton(
                         glyph = ChromeGlyph.EXIT_FULLSCREEN,
-                        contentDescription = stringResource(R.string.taskbar_fs_exit),
+                        contentDescription = stringResource(R.string.taskbar_fs_exit_app),
                         active = true,
                         activeColor = OpalPalette.AccentBlue,
                         onClick = onExitRemoteFullscreen,

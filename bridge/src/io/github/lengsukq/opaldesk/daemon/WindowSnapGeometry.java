@@ -1,19 +1,25 @@
 package io.github.lengsukq.opaldesk.daemon;
 
 import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect;
-import io.github.lengsukq.opaldesk.daemon.compositor.WindowProfile;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
+import io.github.lengsukq.opaldesk.input.DisplayGeometryCore;
 
 /**
  * Pure Java 11 window snap-zone, work-area, cascade placement, and external display EDID /
  * anisotropy geometry helper delegated by {@link DisplayGeometryUtil}.
  */
 public final class WindowSnapGeometry {
-    public static final float ANISOTROPY_DPI_RATIO_THRESHOLD = 1.05f;
-    private static final float MIRROR_COLLAPSE_ASPECT_DIFF_THRESHOLD = 0.20f;
-    private static final int MIRROR_COLLAPSE_SIZE_TOLERANCE_PX = 4;
+    public static final float ANISOTROPY_DPI_RATIO_THRESHOLD = DisplayGeometryCore.ANISOTROPY_DPI_RATIO_THRESHOLD;
 
     private WindowSnapGeometry() {}
+
+    public static final int PRESET_PORTRAIT = 0;
+    public static final int PRESET_TABLET = 1;
+    public static final int PRESET_DESKTOP = 2;
+
+    public static int normalizeInitialWindowPreset(int preset) {
+        return preset >= PRESET_PORTRAIT && preset <= PRESET_DESKTOP ? preset : PRESET_PORTRAIT;
+    }
 
     public static int[] alignExternalForcedSize(int width, int height) {
         if (width <= 0 || height <= 0) return null;
@@ -36,14 +42,11 @@ public final class WindowSnapGeometry {
     }
 
     public static boolean matchesDimensionsIgnoringRotation(int w1, int h1, int w2, int h2) {
-        if (w1 <= 0 || h1 <= 0 || w2 <= 0 || h2 <= 0) return false;
-        return (w1 == w2 && h1 == h2) || (w1 == h2 && h1 == w2);
+        return DisplayGeometryCore.matchesDimensionsIgnoringRotation(w1, h1, w2, h2);
     }
 
     public static boolean isAnisotropicPixelDensity(float xDpi, float yDpi) {
-        if (!Float.isFinite(xDpi) || !Float.isFinite(yDpi) || xDpi < 20f || yDpi < 20f) return false;
-        float ratio = (xDpi >= yDpi) ? (xDpi / yDpi) : (yDpi / xDpi);
-        return ratio > ANISOTROPY_DPI_RATIO_THRESHOLD;
+        return DisplayGeometryCore.isAnisotropicPixelDensity(xDpi, yDpi);
     }
 
     public static boolean hasExternalPixelAnisotropy(
@@ -72,25 +75,7 @@ public final class WindowSnapGeometry {
 
     public static boolean isMirroredPrimaryDisplayCollapse(
             int nativeW, int nativeH, int logicalW, int logicalH, int primaryW, int primaryH) {
-        if (nativeW < 320 || nativeH < 320 || logicalW < 320 || logicalH < 320
-                || primaryW < 320 || primaryH < 320) {
-            return false;
-        }
-        boolean logicalMatchesPrimary =
-                Math.abs(logicalW - primaryW) <= MIRROR_COLLAPSE_SIZE_TOLERANCE_PX
-                        && Math.abs(logicalH - primaryH) <= MIRROR_COLLAPSE_SIZE_TOLERANCE_PX;
-        if (!logicalMatchesPrimary) return false;
-        boolean nativeMatchesPrimarySameOrientation =
-                Math.abs(nativeW - primaryW) <= MIRROR_COLLAPSE_SIZE_TOLERANCE_PX
-                        && Math.abs(nativeH - primaryH) <= MIRROR_COLLAPSE_SIZE_TOLERANCE_PX;
-        if (nativeMatchesPrimarySameOrientation) return false;
-        boolean nativeLandscape = nativeW >= nativeH;
-        boolean logicalLandscape = logicalW >= logicalH;
-        if (nativeLandscape != logicalLandscape) return true;
-        float nativeAspect = (float) nativeW / (float) nativeH;
-        float logicalAspect = (float) logicalW / (float) logicalH;
-        return Math.abs(nativeAspect - logicalAspect) / Math.max(nativeAspect, logicalAspect)
-                >= MIRROR_COLLAPSE_ASPECT_DIFF_THRESHOLD;
+        return DisplayGeometryCore.isMirroredPrimaryDisplayCollapse(nativeW, nativeH, logicalW, logicalH, primaryW, primaryH);
     }
 
     public static boolean shouldDisableScalingForNativeAnisotropy(
@@ -178,6 +163,12 @@ public final class WindowSnapGeometry {
 
     public static IntRect computeWorkArea(
             int canvasW, int canvasH, int canvasDpi, int dockInsetDp, int topBarInsetDp) {
+        return computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp, 0, 0);
+    }
+
+    public static IntRect computeWorkArea(
+            int canvasW, int canvasH, int canvasDpi, int dockInsetDp, int topBarInsetDp,
+            int leftDockInsetDp, int rightDockInsetDp) {
         int w = Math.max(360, canvasW);
         int h = Math.max(360, canvasH);
         int safeTopDp = Math.max(0, topBarInsetDp);
@@ -185,58 +176,62 @@ public final class WindowSnapGeometry {
         int effectiveBottomDp = (dockInsetDp <= 0) ? 4 : dockInsetDp;
         int bottomInset = DisplayGeometryUtil.dpToPx(effectiveBottomDp, canvasDpi);
         int padX = DisplayGeometryUtil.dpToPx(6, canvasDpi);
+        int left = Math.min(Math.max(padX, DisplayGeometryUtil.dpToPx(Math.max(0, leftDockInsetDp), canvasDpi)),
+                Math.max(0, w - DisplayGeometryUtil.MIN_WINDOW_EDGE_PX));
+        int right = Math.max(left + DisplayGeometryUtil.MIN_WINDOW_EDGE_PX,
+                w - Math.max(padX, DisplayGeometryUtil.dpToPx(Math.max(0, rightDockInsetDp), canvasDpi)));
         int bottom = Math.max(topInset + DisplayGeometryUtil.MIN_WINDOW_EDGE_PX, h - bottomInset);
-        return new IntRect(padX, topInset, Math.max(padX + DisplayGeometryUtil.MIN_WINDOW_EDGE_PX, w - padX), bottom);
+        return new IntRect(left, topInset, right, bottom);
     }
 
     public static IntRect computeInitialWindowFrame(
-            WindowProfile profile, int cascadeIndex, int canvasW, int canvasH, int canvasDpi) {
+            int cascadeIndex, int canvasW, int canvasH, int canvasDpi) {
         return computeInitialWindowFrame(
-                profile, cascadeIndex, canvasW, canvasH, canvasDpi,
+                cascadeIndex, canvasW, canvasH, canvasDpi,
                 DisplayGeometryUtil.DOCK_RESERVED_BOTTOM_DP, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
     }
 
     public static IntRect computeInitialWindowFrame(
-            WindowProfile profile, int cascadeIndex, int canvasW, int canvasH, int canvasDpi, int dockInsetDp) {
+            int cascadeIndex, int canvasW, int canvasH, int canvasDpi, int dockInsetDp) {
         return computeInitialWindowFrame(
-                profile, cascadeIndex, canvasW, canvasH, canvasDpi, dockInsetDp, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
+                cascadeIndex, canvasW, canvasH, canvasDpi, dockInsetDp, DisplayGeometryUtil.TOP_BAR_HEIGHT_DP);
     }
 
     public static IntRect computeInitialWindowFrame(
-            WindowProfile profile, int cascadeIndex, int canvasW, int canvasH, int canvasDpi,
+            int cascadeIndex, int canvasW, int canvasH, int canvasDpi,
             int dockInsetDp, int topBarInsetDp) {
-        IntRect work = computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp);
+        return computeInitialWindowFrame(cascadeIndex, canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp, 0, 0);
+    }
+
+    public static IntRect computeInitialWindowFrame(
+            int cascadeIndex, int canvasW, int canvasH, int canvasDpi,
+            int dockInsetDp, int topBarInsetDp, int leftDockInsetDp, int rightDockInsetDp) {
+        return computeInitialWindowFrame(cascadeIndex, canvasW, canvasH, canvasDpi,
+                dockInsetDp, topBarInsetDp, leftDockInsetDp, rightDockInsetDp, PRESET_PORTRAIT);
+    }
+
+    public static IntRect computeInitialWindowFrame(
+            int cascadeIndex, int canvasW, int canvasH, int canvasDpi,
+            int dockInsetDp, int topBarInsetDp, int leftDockInsetDp, int rightDockInsetDp, int preset) {
+        IntRect work = computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp,
+                leftDockInsetDp, rightDockInsetDp);
         int workW = work.width();
         int workH = work.height();
         boolean portraitCanvas = workH > workW;
 
-        int targetW, targetH;
-        if (portraitCanvas) {
-            if (profile == WindowProfile.PORTRAIT) {
-                targetW = Math.min(workW - DisplayGeometryUtil.dpToPx(12, canvasDpi), Math.round(workW * 0.90f));
-                targetH = Math.min(workH - DisplayGeometryUtil.dpToPx(16, canvasDpi), Math.round(workH * 0.72f));
-            } else if (profile == WindowProfile.TABLET) {
-                targetW = Math.min(workW - DisplayGeometryUtil.dpToPx(12, canvasDpi), Math.round(workW * 0.94f));
-                targetH = Math.min(workH - DisplayGeometryUtil.dpToPx(20, canvasDpi), Math.round(workH * 0.62f));
-            } else {
-                targetW = Math.min(workW - DisplayGeometryUtil.dpToPx(12, canvasDpi), Math.round(workW * 0.92f));
-                targetH = Math.min(workH - DisplayGeometryUtil.dpToPx(20, canvasDpi), Math.round(workH * 0.54f));
-            }
-        } else if (profile == WindowProfile.PORTRAIT) {
-            targetH = Math.min(workH - DisplayGeometryUtil.dpToPx(16, canvasDpi),
-                    Math.max(DisplayGeometryUtil.dpToPx(420, canvasDpi), Math.round(workH * 0.86f)));
-            int contentH = Math.max(240, targetH - DisplayGeometryUtil.dpToPx(DisplayGeometryUtil.WINDOW_CHROME_HEADER_DP, canvasDpi));
-            targetW = Math.min(workW - DisplayGeometryUtil.dpToPx(24, canvasDpi),
-                    Math.max(DisplayGeometryUtil.dpToPx(280, canvasDpi), Math.round(contentH * 0.486f)));
-        } else if (profile == WindowProfile.TABLET) {
-            targetH = Math.min(workH - DisplayGeometryUtil.dpToPx(24, canvasDpi), Math.round(workH * 0.80f));
-            targetW = Math.min(workW - DisplayGeometryUtil.dpToPx(32, canvasDpi), Math.round(targetH * 1.33f));
-        } else {
-            targetW = Math.min(workW - DisplayGeometryUtil.dpToPx(36, canvasDpi),
-                    Math.max(DisplayGeometryUtil.dpToPx(520, canvasDpi), Math.round(workW * 0.64f)));
-            targetH = Math.min(workH - DisplayGeometryUtil.dpToPx(28, canvasDpi),
-                    Math.max(DisplayGeometryUtil.dpToPx(360, canvasDpi), Math.round(workH * 0.76f)));
-        }
+        // Default to a phone-shaped application buffer, not a landscape buffer with
+        // a portrait app letterboxed inside it. Account for the desktop title bar.
+        int header = DisplayGeometryUtil.dpToPx(DisplayGeometryUtil.WINDOW_CHROME_HEADER_DP, canvasDpi);
+        int min = DisplayGeometryUtil.MIN_WINDOW_EDGE_PX;
+        int maxW = Math.max(min, workW - DisplayGeometryUtil.dpToPx(portraitCanvas ? 12 : 36, canvasDpi));
+        int maxH = Math.max(min, workH - DisplayGeometryUtil.dpToPx(portraitCanvas ? 20 : 28, canvasDpi));
+        int mode = normalizeInitialWindowPreset(preset);
+        float aspect = mode == PRESET_TABLET ? 4f / 3f : mode == PRESET_DESKTOP ? 16f / 10f : 9f / 16f;
+        int targetH = Math.min(maxH, Math.max(min, Math.round(workH * (portraitCanvas ? 0.70f : 0.88f))));
+        int widthBudget = mode == PRESET_DESKTOP && !portraitCanvas
+                ? Math.min(maxW, Math.max(min, Math.round(workW * 0.78f))) : maxW;
+        int targetW = Math.min(widthBudget, Math.max(min, Math.round((targetH - header) * aspect)));
+        targetH = Math.min(maxH, Math.max(min, Math.round(targetW / aspect) + header));
 
         targetW = DisplayGeometryUtil.alignEven(targetW, DisplayGeometryUtil.MIN_WINDOW_EDGE_PX,
                 Math.max(DisplayGeometryUtil.MIN_WINDOW_EDGE_PX, workW));
@@ -250,8 +245,10 @@ public final class WindowSnapGeometry {
                 : work.left + Math.max(0, (workW - targetW) / 2) - DisplayGeometryUtil.dpToPx(40, canvasDpi);
         int baseTop = work.top + Math.max(0, (workH - targetH) / (portraitCanvas ? 4 : 3));
 
-        int left = baseLeft + (portraitCanvas ? 0 : step * offsetStepPx);
-        int top = baseTop + step * offsetStepPx;
+        // Cascaded windows must stay within the actual work area, including side docks.
+        int left = Math.max(work.left, Math.min(work.right - targetW,
+                baseLeft + (portraitCanvas ? 0 : step * offsetStepPx)));
+        int top = Math.max(work.top, Math.min(work.bottom - targetH, baseTop + step * offsetStepPx));
         return clampWindowFrame(
                 new IntRect(left, top, left + targetW, top + targetH), canvasW, canvasH, canvasDpi, topBarInsetDp);
     }
@@ -290,12 +287,19 @@ public final class WindowSnapGeometry {
 
     public static IntRect computeSnapFrame(
             String presentation, int canvasW, int canvasH, int canvasDpi, int dockInsetDp, int topBarInsetDp) {
+        return computeSnapFrame(presentation, canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp, 0, 0);
+    }
+
+    public static IntRect computeSnapFrame(
+            String presentation, int canvasW, int canvasH, int canvasDpi, int dockInsetDp, int topBarInsetDp,
+            int leftDockInsetDp, int rightDockInsetDp) {
         if (BridgeProtocol.PRES_FULLSCREEN.equals(presentation)) {
             int w = DisplayGeometryUtil.alignEven(Math.max(360, canvasW), 360, DisplayGeometryUtil.MAX_WINDOW_EDGE_PX);
             int h = DisplayGeometryUtil.alignEven(Math.max(360, canvasH), 360, DisplayGeometryUtil.MAX_WINDOW_EDGE_PX);
             return new IntRect(0, 0, w, h);
         }
-        IntRect work = computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp);
+        IntRect work = computeWorkArea(canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp,
+                leftDockInsetDp, rightDockInsetDp);
         int gap = DisplayGeometryUtil.dpToPx(DisplayGeometryUtil.SNAP_GAP_DP, canvasDpi);
         int midX = work.left + work.width() / 2;
         int midY = work.top + work.height() / 2;

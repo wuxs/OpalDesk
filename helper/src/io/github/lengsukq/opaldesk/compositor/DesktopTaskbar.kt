@@ -3,7 +3,6 @@ package io.github.lengsukq.opaldesk.compositor
 import androidx.compose.animation.AnimatedVisibility
 import io.github.lengsukq.opaldesk.ui.desktopMotionClick
 import io.github.lengsukq.opaldesk.ui.DesktopMotion
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,30 +11,23 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.runtime.key
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,10 +36,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -55,6 +47,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,19 +66,19 @@ import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.R
+import io.github.lengsukq.opaldesk.bar.*
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
 import io.github.lengsukq.opaldesk.prefs.DockGlassStyle
 import io.github.lengsukq.opaldesk.prefs.DockPosition
-import io.github.lengsukq.opaldesk.prefs.DockSizePreset
 import io.github.lengsukq.opaldesk.protocol.AppProfileKey
-import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.CompositorWindow
 import io.github.lengsukq.opaldesk.ui.ChromeGlyph
 import io.github.lengsukq.opaldesk.widgets.DockWidgetType
@@ -93,7 +86,6 @@ import io.github.lengsukq.opaldesk.widgets.DockWidgetsStripHost
 import io.github.lengsukq.opaldesk.ui.LocalOpalColors
 import io.github.lengsukq.opaldesk.ui.OpalGlyphIcon
 import io.github.lengsukq.opaldesk.ui.OpalPalette
-import io.github.lengsukq.opaldesk.ui.OpalSegmentedRow
 import io.github.lengsukq.opaldesk.ui.OpalText
 import io.github.lengsukq.opaldesk.ui.UnifiedAppItem
 import io.github.lengsukq.opaldesk.ui.UnifiedAppLauncherPanel
@@ -152,19 +144,27 @@ fun DexMacTaskbar(
     dexSettingsActive: Boolean = false,
     onToggleDexSettings: () -> Unit = {},
     topBarVisible: Boolean = false,
+    stageAutoHideOverride: Boolean? = null,
+    stageMode: Boolean = false,
+    showTiling: Boolean = false,
+    onToggleTiling: () -> Unit = {},
+    showFileShelf: Boolean = false,
+    onToggleFileShelf: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
+    val layouts by BarLayoutStore.observe(ctx).collectAsState()
     val dockDrag = LocalDockShortcutDrag.current
     val desktopDrag = io.github.lengsukq.opaldesk.ui.LocalDesktopShortcutDrag.current
     val desktopDragActive by remember(desktopDrag) { androidx.compose.runtime.derivedStateOf { desktopDrag?.isTransferActive == true } }
-    val dockCustom by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
+    val storedDockCustom by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
+    val dockCustom = stageAutoHideOverride?.let { storedDockCustom.copy(autoHide = it) } ?: storedDockCustom
+    val customLayout = layouts[BarKind.DOCK] ?: BarComponentRegistry.default(BarKind.DOCK)
 
     val taskbarEntries = remember(dockPinnedPkgs, windows, allApps, dockCustom.showRunningApps) {
         val installedByKey = allApps.associateBy { it.appKey }
         val combined = LinkedHashSet<String>()
         dockPinnedPkgs
             .filter { installedByKey.containsKey(it) }
-            .take(AppPrefs.MAX_DOCK_PINNED)
             .forEach { combined.add(it) }
         if (dockCustom.showRunningApps) {
             windows.forEach { combined.add(it.appKey) }
@@ -190,8 +190,10 @@ fun DexMacTaskbar(
         }
     }
 
-    val presetScale = DockAppearancePolicy.sizePresetScale(dockCustom.sizePreset)
-    val clampedScale = DockAppearancePolicy.clampScale(dockScale * presetScale)
+    val requestedScale = DockAppearancePolicy.effectiveScale(dockScale, dockCustom.sizePreset)
+    // The lazy dock regions already scroll. Never silently shrink the user's
+    // selected icon size based on the number of pinned/running apps.
+    val clampedScale = requestedScale
     val metrics = remember(clampedScale, isCompactWidth) {
         DockAppearancePolicy.computeMetrics(clampedScale, isCompactWidth)
     }
@@ -221,18 +223,18 @@ fun DexMacTaskbar(
     }
     val tileCorner = ((if (isCompactWidth) 11f else 14f) * clampedScale).coerceIn(8f, 18f).dp
     val iconCorner = ((if (isCompactWidth) 8f else 9f) * clampedScale).coerceIn(6f, 13f).dp
-    val presetPadBonus = when (dockCustom.sizePreset) {
-        DockSizePreset.COMPACT -> -1.5f
-        DockSizePreset.STANDARD -> 0f
-        DockSizePreset.LARGE -> 2f
-    }
-    val hPadDp = (metrics.horizontalPaddingDp + presetPadBonus).coerceAtLeast(5f).dp
-    val vPadDp = (metrics.verticalPaddingDp + presetPadBonus * 0.6f).coerceAtLeast(3.5f).dp
+    val hPadDp = metrics.horizontalPaddingDp.dp
+    val vPadDp = metrics.verticalPaddingDp.dp
     val leadBtnSize = metrics.leadBtnDp.dp
     val searchBtnSize = metrics.searchBtnDp.dp
     val navBtnSize = metrics.navBtnDp.dp
     val appTileSize = metrics.appTileDp.dp
     val appIconSize = metrics.appIconDp.dp
+    var hoveredAppKey by remember { mutableStateOf<String?>(null) }
+    val hoveredAppIndex = taskbarEntries.indexOfFirst { it.appKey == hoveredAppKey }
+    val onAppHover: (String, Boolean) -> Unit = { key, hovered ->
+        if (hovered) hoveredAppKey = key else if (hoveredAppKey == key) hoveredAppKey = null
+    }
     val borderWidthDp = when {
         effectScale <= 0.01f -> 0.dp
         dockCustom.glassStyle == DockGlassStyle.FROSTED -> 1.25.dp
@@ -286,8 +288,9 @@ fun DexMacTaskbar(
         when (dockPos) {
             DockPosition.BOTTOM -> Modifier.padding(start = sideMargin, end = sideMargin, bottom = metrics.bottomMarginDp.dp)
             DockPosition.TOP -> Modifier.padding(start = sideMargin, end = sideMargin, top = 6.dp)
-            DockPosition.LEFT -> Modifier.padding(start = metrics.bottomMarginDp.dp, top = 36.dp, bottom = 14.dp)
-            DockPosition.RIGHT -> Modifier.padding(end = metrics.bottomMarginDp.dp, top = 36.dp, bottom = 14.dp)
+            // The host already excludes the top bar. Keep both ends of the remaining area balanced.
+            DockPosition.LEFT -> Modifier.padding(start = metrics.bottomMarginDp.dp, top = sideMargin, bottom = sideMargin)
+            DockPosition.RIGHT -> Modifier.padding(end = metrics.bottomMarginDp.dp, top = sideMargin, bottom = sideMargin)
         }
     } else {
         Modifier
@@ -354,16 +357,16 @@ fun DexMacTaskbar(
         }
 
         val enterAnim = when (dockPos) {
-            DockPosition.BOTTOM -> fadeIn(tween(170)) + slideInVertically(tween(210, easing = FastOutSlowInEasing)) { it }
-            DockPosition.TOP -> fadeIn(tween(170)) + slideInVertically(tween(210, easing = FastOutSlowInEasing)) { -it }
-            DockPosition.LEFT -> fadeIn(tween(170)) + slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) { -it }
-            DockPosition.RIGHT -> fadeIn(tween(170)) + slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) { it }
+            DockPosition.BOTTOM -> fadeIn(tween(170)) + slideInVertically(tween(DesktopMotion.DOCK_ENTER, easing = DesktopMotion.Ease)) { it }
+            DockPosition.TOP -> fadeIn(tween(170)) + slideInVertically(tween(DesktopMotion.DOCK_ENTER, easing = DesktopMotion.Ease)) { -it }
+            DockPosition.LEFT -> fadeIn(tween(170)) + slideInHorizontally(tween(DesktopMotion.DOCK_ENTER, easing = DesktopMotion.Ease)) { -it }
+            DockPosition.RIGHT -> fadeIn(tween(170)) + slideInHorizontally(tween(DesktopMotion.DOCK_ENTER, easing = DesktopMotion.Ease)) { it }
         }
         val exitAnim = when (dockPos) {
-            DockPosition.BOTTOM -> fadeOut(tween(150)) + slideOutVertically(tween(190, easing = FastOutSlowInEasing)) { it }
-            DockPosition.TOP -> fadeOut(tween(150)) + slideOutVertically(tween(190, easing = FastOutSlowInEasing)) { -it }
-            DockPosition.LEFT -> fadeOut(tween(150)) + slideOutHorizontally(tween(190, easing = FastOutSlowInEasing)) { -it }
-            DockPosition.RIGHT -> fadeOut(tween(150)) + slideOutHorizontally(tween(190, easing = FastOutSlowInEasing)) { it }
+            DockPosition.BOTTOM -> fadeOut(tween(150)) + slideOutVertically(tween(DesktopMotion.DOCK_EXIT, easing = DesktopMotion.Ease)) { it }
+            DockPosition.TOP -> fadeOut(tween(150)) + slideOutVertically(tween(DesktopMotion.DOCK_EXIT, easing = DesktopMotion.Ease)) { -it }
+            DockPosition.LEFT -> fadeOut(tween(150)) + slideOutHorizontally(tween(DesktopMotion.DOCK_EXIT, easing = DesktopMotion.Ease)) { -it }
+            DockPosition.RIGHT -> fadeOut(tween(150)) + slideOutHorizontally(tween(DesktopMotion.DOCK_EXIT, easing = DesktopMotion.Ease)) { it }
         }
 
         AnimatedVisibility(
@@ -425,138 +428,84 @@ fun DexMacTaskbar(
                     }
                 }
 
-            val leadingButtons: @Composable () -> Unit = {
-                if (dockCustom.showSearchButton) {
-                    GlassDockButton(
-                        glyph = ChromeGlyph.SEARCH,
-                        active = showSpotlight,
-                        size = if (isCompactWidth) leadBtnSize else searchBtnSize,
-                        onClick = onOpenSearch,
-                    )
-                }
-                if (dockCustom.showSettingsButton) {
-                    GlassDockSettingButton(
-                        active = showControlCenter,
-                        size = if (isCompactWidth) leadBtnSize else searchBtnSize,
-                        onClick = onToggleControlCenter,
-                    )
-                }
+            // Optional tools share bounded, lazy regions with app entries; keep recovery outside scrolling.
+            val capabilities = DockCapabilities(
+                shelf = onToggleFileShelf != null,
+                keyboard = onToggleSoftKeyboard != null,
+                widgets = activeDockWidgets.isNotEmpty(),
+                canCollapse = onCollapseToOrb != null,
+                stageMode = stageMode,
+            )
+            val componentPlan = remember(customLayout, capabilities) {
+                DockComponentPolicy.resolve(customLayout, capabilities)
             }
-
-            val trailingButtons: @Composable () -> Unit = {
-                if (dexSettingsRunning) {
-                    GlassDockButton(glyph = ChromeGlyph.CONTROL_CENTER, active = dexSettingsActive,
-                        size = navBtnSize, onClick = onToggleDexSettings)
-                }
-                if (onToggleSoftKeyboard != null) {
-                    GlassDockButton(
-                        glyph = ChromeGlyph.KEYBOARD,
-                        active = imeActive,
-                        size = navBtnSize,
-                        onClick = onToggleSoftKeyboard,
-                    )
-                }
-                GlassDockNotificationButton(
-                    active = showNotificationCenter,
-                    unreadCount = unreadNotificationCount,
-                    size = navBtnSize,
-                    onClick = onToggleNotificationCenter,
-                )
-                GlassDockButton(
-                    glyph = ChromeGlyph.HOME_DESKTOP,
-                    active = false,
-                    size = navBtnSize,
-                    onClick = onShowDesktopToggle,
-                )
-                GlassDockButton(
-                    glyph = ChromeGlyph.EXPOSE,
-                    active = showExpose,
-                    size = navBtnSize,
-                    onClick = onToggleExpose,
-                )
-                if (onCollapseToOrb != null) {
-                    GlassDockButton(
-                        glyph = ChromeGlyph.CHEVRON_DOWN,
-                        active = false,
-                        size = navBtnSize,
-                        onClick = onCollapseToOrb,
-                    )
-                }
-            }
-
-            if (isVertical) {
-                Column(
-                    modifier = Modifier
-                        .then(if (isFloating) Modifier.heightIn(max = 560.dp) else Modifier.fillMaxHeight())
-                        .then(dockSurfaceModifier)
-                        .padding(horizontal = vPadDp, vertical = hPadDp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = if (isFloating) {
-                        Arrangement.spacedBy(metrics.itemSpacingDp.dp)
-                    } else {
-                        Arrangement.spacedBy(metrics.itemSpacingDp.dp, Alignment.CenterVertically)
-                    },
-                ) {
-                    leadingButtons()
-                    Box(modifier = Modifier.width(metrics.dividerHeightDp.dp).height(1.dp).background(OpalPalette.BorderHairline))
-                    LazyColumn(
-                        modifier = Modifier.weight(1f, fill = false),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(metrics.itemSpacingDp.dp),
-                    ) {
-                        items(taskbarEntries, key = { it.appKey }) { slot ->
-                            TaskbarAppEntryTile(slot, windows, appTileSize, appIconSize, tileCorner, iconCorner, clampedScale, dockCustom.showRunningDots, onLaunchOrToggleApp, onContextApp)
+            val explicit = BarComponentRegistry.explicitDockApps(customLayout)
+            val pinnedKeys = dockPinnedPkgs.toSet()
+            val appKeys = taskbarEntries.map { it.appKey }
+            val appIndices = appKeys.withIndex().associate { it.value to it.index }
+            val regions = componentPlan.regions.map { ids ->
+                ids.flatMap { id ->
+                    if (id == BarComponentId.PINNED || BarComponentRegistry.dockAppKey(id) != null) {
+                        BarComponentRegistry.dockAppsForItem(id, explicit, pinnedKeys, appKeys).map { key ->
+                            DockLayoutEntry(BarComponentRegistry.dockAppId(key), id, metrics.appTileDp, appIndices.getValue(key))
                         }
-                    }
-                    if (activeDockWidgets.isNotEmpty()) {
-                        Box(modifier = Modifier.width(metrics.dividerHeightDp.dp).height(1.dp).background(OpalPalette.BorderHairline))
-                        DockWidgetsStripHost(
-                            activeWidgets = activeDockWidgets,
-                            vertical = true,
-                            tileSizeDp = metrics.appTileDp,
-                            spacingDp = metrics.itemSpacingDp,
-                            onOpenControlCenter = onToggleControlCenter,
-                        )
-                    }
-                    Box(modifier = Modifier.width(metrics.dividerHeightDp.dp).height(1.dp).background(OpalPalette.BorderHairline))
-                    trailingButtons()
+                    } else listOf(DockLayoutEntry("component:$id", id, when (id) {
+                        BarComponentId.WIDGETS -> if (isVertical) (metrics.appTileDp*2.35f+10f).coerceIn(102f,136f)
+                            else (metrics.appTileDp*2.75f+12f).coerceIn(124f,156f)
+                        BarComponentId.APPS -> metrics.leadBtnDp
+                        BarComponentId.SEARCH, BarComponentId.CONTROL -> metrics.searchBtnDp
+                        else -> metrics.navBtnDp
+                    }))
+                }
+            }
+            val renderTool: @Composable (String) -> Unit = { id ->
+                when (id) {
+                    BarComponentId.APPS -> GlassDockButton(ChromeGlyph.APPS_GRID, showAppDrawer, leadBtnSize, onClick = onToggleAppDrawer)
+                    BarComponentId.SEARCH -> GlassDockButton(ChromeGlyph.SEARCH, showSpotlight, searchBtnSize, onClick = onOpenSearch)
+                    BarComponentId.CONTROL -> GlassDockSettingButton(showControlCenter, searchBtnSize, onClick = onToggleControlCenter)
+                    BarComponentId.SETTINGS -> GlassDockButton(ChromeGlyph.CONSOLE, dexSettingsActive, navBtnSize, onClick = onToggleDexSettings)
+                    BarComponentId.SHELF -> if (onToggleFileShelf != null) GlassDockButton(ChromeGlyph.FILE_SHELF, showFileShelf, navBtnSize, onClick = onToggleFileShelf)
+                    BarComponentId.KEYBOARD -> if (onToggleSoftKeyboard != null) GlassDockButton(ChromeGlyph.KEYBOARD, imeActive, navBtnSize, onClick = onToggleSoftKeyboard)
+                    BarComponentId.NOTIFICATION -> GlassDockNotificationButton(showNotificationCenter, unreadNotificationCount, navBtnSize, onClick = onToggleNotificationCenter)
+                    BarComponentId.TILE -> GlassDockButton(ChromeGlyph.TILE_LEFT, showTiling, navBtnSize, onClick = onToggleTiling)
+                    BarComponentId.DESKTOP -> GlassDockButton(ChromeGlyph.HOME_DESKTOP, false, navBtnSize, onClick = onShowDesktopToggle)
+                    BarComponentId.EXPOSE -> GlassDockButton(if (stageMode) ChromeGlyph.HOME_DESKTOP else ChromeGlyph.EXPOSE, !stageMode && showExpose, navBtnSize, onClick = onToggleExpose)
+                    BarComponentId.COLLAPSE -> if (onCollapseToOrb != null) GlassDockButton(ChromeGlyph.CHEVRON_DOWN, false, navBtnSize, onClick = onCollapseToOrb)
+                    BarComponentId.WIDGETS -> DockWidgetsStripHost(activeDockWidgets, isVertical, metrics.appTileDp, metrics.itemSpacingDp, onToggleControlCenter)
+                }
+            }
+            val renderEntry: @Composable (DockLayoutEntry, Modifier) -> Unit = { entry, animation ->
+                if (entry.appIndex >= 0) {
+                    val slot = taskbarEntries[entry.appIndex]
+                    TaskbarAppEntryTile(slot, windows, appTileSize, appIconSize, tileCorner, iconCorner, clampedScale, dockCustom.showRunningDots,
+                        entry.appIndex, hoveredAppIndex, dockPos, onAppHover, onLaunchOrToggleApp, onContextApp, modifier = animation)
+                } else Box(animation) { renderTool(entry.component) }
+            }
+            // On very narrow screens a fixed recovery cluster can otherwise
+            // consume the entire scrollable viewport at 200%.
+            val recoverySize = componentPlan.recovery.sumOf {
+                (if (it == BarComponentId.APPS) metrics.leadBtnDp else metrics.navBtnDp).toDouble()
+            }.toFloat() + componentPlan.recovery.size * metrics.itemSpacingDp
+            val screen = androidx.compose.ui.platform.LocalConfiguration.current
+            val availableAxis = if (isVertical) minOf(screen.screenHeightDp.toFloat(), if (isFloating) 560f else Float.MAX_VALUE)
+                else minOf(screen.screenWidthDp.toFloat(), if (isFloating) metrics.maxWidthDp else Float.MAX_VALUE)
+            val scrollRecovery = recoverySize + metrics.horizontalPaddingDp * 2 + metrics.appTileDp > availableAxis
+            val renderedRegions = if (scrollRecovery) regions + listOf(componentPlan.recovery.map { id ->
+                DockLayoutEntry("component:$id", id, if (id == BarComponentId.APPS) metrics.leadBtnDp else metrics.navBtnDp)
+            }) else regions
+            if (isVertical) {
+                Column(Modifier.then(if (isFloating) Modifier.heightIn(max = 560.dp) else Modifier.fillMaxHeight())
+                    .then(dockSurfaceModifier).padding(horizontal = vPadDp, vertical = hPadDp),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(metrics.itemSpacingDp.dp, Alignment.CenterVertically)) {
+                    DockLayoutRenderer(renderedRegions, true, metrics.itemSpacingDp.dp, Modifier.weight(1f, fill = false), renderEntry)
+                    if (!scrollRecovery) componentPlan.recovery.forEach { renderTool(it) }
                 }
             } else {
-                Row(
-                    modifier = Modifier
-                        .then(if (isFloating) Modifier.widthIn(max = metrics.maxWidthDp.dp) else Modifier.fillMaxWidth())
-                        .then(dockSurfaceModifier)
-                        .padding(horizontal = hPadDp, vertical = vPadDp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = if (isFloating) {
-                        Arrangement.spacedBy(metrics.itemSpacingDp.dp)
-                    } else {
-                        Arrangement.spacedBy(metrics.itemSpacingDp.dp, Alignment.CenterHorizontally)
-                    },
-                ) {
-                    leadingButtons()
-                    GlassDockDivider(height = metrics.dividerHeightDp.dp)
-                    LazyRow(
-                        modifier = Modifier.weight(1f, fill = false),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(metrics.itemSpacingDp.dp),
-                    ) {
-                        items(taskbarEntries, key = { it.appKey }) { slot ->
-                            TaskbarAppEntryTile(slot, windows, appTileSize, appIconSize, tileCorner, iconCorner, clampedScale, dockCustom.showRunningDots, onLaunchOrToggleApp, onContextApp)
-                        }
-                    }
-                    if (activeDockWidgets.isNotEmpty()) {
-                        GlassDockDivider(height = metrics.dividerHeightDp.dp)
-                        DockWidgetsStripHost(
-                            activeWidgets = activeDockWidgets,
-                            vertical = false,
-                            tileSizeDp = metrics.appTileDp,
-                            spacingDp = metrics.itemSpacingDp,
-                            onOpenControlCenter = onToggleControlCenter,
-                        )
-                    }
-                    GlassDockDivider(height = metrics.dividerHeightDp.dp)
-                    trailingButtons()
+                Row(Modifier.then(if (isFloating) Modifier.widthIn(max = metrics.maxWidthDp.dp) else Modifier.fillMaxWidth())
+                    .then(dockSurfaceModifier).padding(horizontal = hPadDp, vertical = vPadDp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.itemSpacingDp.dp, Alignment.CenterHorizontally)) {
+                    DockLayoutRenderer(renderedRegions, false, metrics.itemSpacingDp.dp, Modifier.weight(1f, fill = false), renderEntry)
+                    if (!scrollRecovery) componentPlan.recovery.forEach { renderTool(it) }
                 }
             }
         }
@@ -573,8 +522,13 @@ private fun TaskbarAppEntryTile(
     iconCorner: Dp,
     clampedScale: Float,
     showRunningDots: Boolean,
+    index: Int,
+    hoveredIndex: Int,
+    dockPosition: DockPosition,
+    onAppHover: (String, Boolean) -> Unit,
     onLaunchOrToggleApp: (String, String, Int, String) -> Unit,
     onContextApp: (String, CompositorWindow?, Offset) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
     val drag = LocalDockShortcutDrag.current
@@ -588,16 +542,42 @@ private fun TaskbarAppEntryTile(
     val runningWin = runningWindows.firstOrNull { it.focused && !it.isMinimized } ?: runningWindows.firstOrNull { !it.isMinimized } ?: runningWindows.firstOrNull()
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val hoverScale by animateFloatAsState(if (hovered) 1.06f else 1f, tween(120), label = "dockIconHover")
+    val latestHoverCallback by rememberUpdatedState(onAppHover)
+    LaunchedEffect(hovered, slot.appKey) { latestHoverCallback(slot.appKey, hovered) }
+    DisposableEffect(slot.appKey) { onDispose { latestHoverCallback(slot.appKey, false) } }
+    val isDragging = drag?.item != null || drag?.settling == true
+    val marker = remember(dockPosition, clampedScale) { dockRunningMarker(dockPosition, clampedScale) }
+    val indicatorSpace = if (showRunningDots) marker.hoverClearance.value else 0f
+    val targetScale = if (isDragging) 1f else DockMotionPolicy.magnification(index, hoveredIndex,
+        appTileSize.value - indicatorSpace, appIconSize.value + 2f)
+    val hoverScale = animateFloatAsState(targetScale, tween(DesktopMotion.FOCUS, easing = DesktopMotion.Ease), label = "dockIconHover")
+    var launchPulse by remember(slot.appKey) { mutableIntStateOf(0) }
+    val pulse = remember(slot.appKey) { Animatable(0f) }
+    LaunchedEffect(launchPulse) {
+        if (launchPulse > 0) {
+            pulse.snapTo(0f)
+            pulse.animateTo(1f, tween(DesktopMotion.DOCK_LAUNCH_LIFT, easing = DesktopMotion.Ease))
+            pulse.animateTo(0f, tween(DesktopMotion.DOCK_LAUNCH_SETTLE, easing = DesktopMotion.Ease))
+        } else pulse.snapTo(0f)
+    }
+    val launch = {
+        if (runningWin == null) launchPulse++
+        onLaunchOrToggleApp(slot.pkg, slot.cls, slot.userId, slot.instanceKey)
+    }
     val isFocused = runningWin != null && runningWin.focused && !runningWin.isMinimized
     val lifted by remember(drag, slot.appKey) { androidx.compose.runtime.derivedStateOf { drag?.item?.appKey == slot.appKey } }
-    val sourceAlpha by animateFloatAsState(if (lifted) .25f else 1f, tween(130), label = "dockLiftAlpha")
+    val sourceAlpha by animateFloatAsState(if (lifted) .25f else 1f, tween(DesktopMotion.EXIT, easing = DesktopMotion.Ease), label = "dockLiftAlpha")
+    val host = LocalView.current
+    val anchorOwner = remember(slot.appKey) { Any() }
+    DisposableEffect(host, slot.appKey, anchorOwner) {
+        onDispose { DockMotionAnchors.remove(host, slot.appKey, anchorOwner) }
+    }
 
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-        modifier = Modifier
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
             .size(width = appTileSize, height = appTileSize)
+            .onGloballyPositioned { DockMotionAnchors.update(host, slot.appKey, anchorOwner, it.boundsInRoot()) }
             .hoverable(interaction)
             .clip(RoundedCornerShape(tileCorner))
             .background(
@@ -614,21 +594,32 @@ private fun TaskbarAppEntryTile(
             )
             .then(if (drag != null) Modifier.spotlightDragGesture(slot.appKey, slot.label, icon, drag,
                 onSecondaryTap = { rootPos -> onContextApp(slot.appKey, runningWin, rootPos) },
-                onTap = { onLaunchOrToggleApp(slot.pkg, slot.cls, slot.userId, slot.instanceKey) },
+                onTap = launch,
             ) else Modifier.onTapOrContextAction(
                 slot.appKey, runningWin?.windowId, runningWin?.state, runningWin?.focused,
-                onPrimaryTap = { onLaunchOrToggleApp(slot.pkg, slot.cls, slot.userId, slot.instanceKey) },
+                onPrimaryTap = launch,
                 onContextAction = { rootPos -> onContextApp(slot.appKey, runningWin, rootPos) },
             )),
     ) {
         Box(
-            modifier = Modifier.size(appIconSize + 2.dp).graphicsLayer { scaleX = hoverScale; scaleY = hoverScale; alpha = sourceAlpha },
+            modifier = Modifier.size(appIconSize + 2.dp).graphicsLayer {
+                val scale = hoverScale.value
+                scaleX = scale; scaleY = scale; alpha = sourceAlpha
+                val lift = pulse.value * 3.dp.toPx()
+                when (dockPosition) {
+                    DockPosition.BOTTOM -> translationY = -lift
+                    DockPosition.TOP -> translationY = lift
+                    DockPosition.LEFT -> translationX = lift
+                    DockPosition.RIGHT -> translationX = -lift
+                }
+            },
             contentAlignment = Alignment.Center,
         ) {
             val loadedIcon = icon
             if (loadedIcon != null) {
-                Image(
+                io.github.lengsukq.opaldesk.ui.DesktopStyledAppIcon(
                     bitmap = loadedIcon,
+                    preserveProfileBadge = slot.userId > 0,
                     contentDescription = slot.label,
                     alpha = if (runningWin?.isMinimized == true) 0.56f else 1f,
                     modifier = Modifier
@@ -652,13 +643,16 @@ private fun TaskbarAppEntryTile(
             }
         }
         if (showRunningDots) {
-            Spacer(Modifier.height((2f * clampedScale).coerceIn(1.5f, 3f).dp))
+            val dotScale = animateFloatAsState(if (isFocused) 1f else .5f,
+                tween(DesktopMotion.FOCUS, easing = DesktopMotion.Ease), label = "dockRunningDot")
             Box(
-                modifier = Modifier
-                    .size(
-                        width = ((if (isFocused) 11f else 4f) * clampedScale).dp,
-                        height = (2.8f * clampedScale).coerceIn(2.2f, 3.8f).dp,
-                    )
+                modifier = Modifier.align(marker.edge)
+                    .padding(horizontal = if (dockPosition.isVertical) marker.inset else 0.dp,
+                        vertical = if (dockPosition.isVertical) 0.dp else marker.inset)
+                    .size(marker.width, marker.height)
+                    .graphicsLayer {
+                        if (dockPosition.isVertical) scaleY = dotScale.value else scaleX = dotScale.value
+                    }
                     .clip(CircleShape)
                     .background(
                         when {
@@ -666,7 +660,7 @@ private fun TaskbarAppEntryTile(
                             runningWin.isMinimized -> OpalPalette.TextMuted
                             runningWin.isHibernated -> OpalPalette.AccentAmber
                             isFocused -> OpalPalette.AccentBlue
-                            else -> OpalPalette.AccentCyan
+                            else -> OpalPalette.TextSecondary
                         },
                     ),
             )
@@ -835,17 +829,6 @@ private fun GlassDockSettingButton(
     }
 }
 
-@Composable
-private fun GlassDockDivider(height: Dp = 26.dp) {
-    Box(
-        modifier = Modifier
-            .padding(horizontal = 3.dp)
-            .width(1.dp)
-            .height(height)
-            .background(OpalPalette.DividerColor),
-    )
-}
-
 /**
  * Floating Rounded Liquid Glass App Launcher (macOS Launchpad × Samsung DeX Search & Profile Picker).
  * Delegates directly to [UnifiedAppLauncherPanel] so Local DeX and Remote Standalone Floating Window
@@ -856,10 +839,13 @@ fun DexAppDrawerPopover(
     apps: List<InstalledAppEntry>,
     desktopPkgs: List<String>,
     dockPinnedPkgs: List<String>,
-    onLaunch: (InstalledAppEntry, Int) -> Unit,
+    onLaunch: (InstalledAppEntry) -> Unit,
     onContextApp: (InstalledAppEntry, Offset) -> Unit,
     maxHeight: Dp = 460.dp,
     modifier: Modifier = Modifier,
+    stageAddMode: Boolean = false,
+    stageDragEnabled: Boolean = false,
+    stageNewGroupMode: Boolean = false,
 ) {
     val launchCounts by AppPrefs.appLaunchCountsFlow.collectAsState()
 
@@ -890,13 +876,18 @@ fun DexAppDrawerPopover(
         onSelectApp = { item ->
             val entry = byKey[item.appKey]
                 ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType, item.instanceKey)
-            onLaunch(entry, BridgeProtocol.Profile.AUTO)
+            onLaunch(entry)
         },
-        onContextApp = { item, rootPos ->
+        headerContent = if (stageAddMode || stageDragEnabled) ({
+            if (stageAddMode) OpalText(stringResource(if (stageNewGroupMode) R.string.stage_new_group_title else R.string.stage_add_app_title), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            OpalText(stringResource(if (stageNewGroupMode) R.string.stage_new_group_hint else if (stageDragEnabled) R.string.stage_catalog_drag_hint else R.string.stage_add_app_hint),
+                fontSize = 12.sp, color = OpalPalette.TextSecondary)
+        }) else null,
+        onContextApp = if (stageAddMode) null else ({ item, rootPos ->
             val entry = byKey[item.appKey]
                 ?: InstalledAppEntry(item.pkg, item.activityClass, item.label, item.userId, item.profileType, item.instanceKey)
             onContextApp(entry, rootPos)
-        },
+        }),
         modifier = modifier,
     )
 }

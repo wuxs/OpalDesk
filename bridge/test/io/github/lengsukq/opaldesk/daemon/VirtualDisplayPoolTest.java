@@ -2,7 +2,6 @@ package io.github.lengsukq.opaldesk.daemon;
 
 import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect;
 import io.github.lengsukq.opaldesk.daemon.compositor.VirtualDisplayPool;
-import io.github.lengsukq.opaldesk.daemon.compositor.WindowProfile;
 import io.github.lengsukq.opaldesk.daemon.compositor.WindowSession;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
 
@@ -22,13 +21,49 @@ import static org.junit.Assert.assertTrue;
 
 public class VirtualDisplayPoolTest {
 
+    @Test
+    public void proactivePressureReclaimProtectsVisibleRecentAndActiveBusiness() {
+        FakeDisplayDriver driver = new FakeDisplayDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 4, false);
+        WindowSession visible = makeSession(1, 501, 1L, BridgeProtocol.STATE_LIVE, true);
+        WindowSession old = makeSession(2, 502, 2L, BridgeProtocol.STATE_MINIMIZED, false);
+        WindowSession recent = makeSession(3, 503, 3L, BridgeProtocol.STATE_MINIMIZED, false);
+        old.minimizedAtMs = System.currentTimeMillis() - 60_000;
+        recent.minimizedAtMs = System.currentTimeMillis();
+        List<WindowSession> all = Arrays.asList(visible, old, recent);
+        for (WindowSession w : all)
+            assertNotNull(pool.acquireOrBind(w, "surface", 800, 600, 200, 60f, all, null));
+        pool.updateMemoryPressure(100000, 4000000);
+        pool.setProtectedActivity(true);
+        assertTrue(!pool.reclaimUnderPressure(all, null));
+        assertEquals(3, pool.getActiveCount());
+        pool.setProtectedActivity(false);
+        assertTrue(pool.reclaimUnderPressure(all, null));
+        assertNull(pool.getLease(old.windowId));
+        assertNotNull(pool.getLease(visible.windowId));
+        assertNotNull(pool.getLease(recent.windowId));
+        assertEquals(1L, pool.getReclaimedCount());
+        assertTrue(!pool.reclaimUnderPressure(all, null));
+    }
+
+    @Test
+    public void temporaryBusinessLeaseBlocksExtraReclaim() {
+        VirtualDisplayPool pool = new VirtualDisplayPool(new FakeDisplayDriver(), 4, false);
+        pool.holdProtectedActivity(20000);
+        assertTrue(pool.isProtectedActivity());
+        pool.setProtectedActivity(false);
+        assertTrue(pool.isProtectedActivity());
+    }
+
     private static final class FakeDisplayDriver implements VirtualDisplayPool.DisplayDriver {
         final AtomicInteger nextDisplayId = new AtomicInteger(100);
         final List<Integer> releasedDisplayIds = new ArrayList<>();
         final List<String> surfaceEvents = new ArrayList<>();
+        final List<String> resizeEvents = new ArrayList<>();
         int hardOemLimit = Integer.MAX_VALUE;
         int activeCreated = 0;
         boolean failNextCreate = false;
+        int remainingResizeFailures = 0;
 
         @Override
         public CreatedDisplay createVirtualDisplay(
@@ -46,7 +81,16 @@ public class VirtualDisplayPoolTest {
         }
 
         @Override
-        public void resizeVirtualDisplay(Object handle, int width, int height, int dpi) {}
+        public void resizeVirtualDisplay(Object handle, int width, int height, int dpi) {
+            resizeEvents.add(handle + ":" + width + "x" + height + "@" + dpi);
+        }
+
+        @Override
+        public boolean resizeAndVerify(Object handle, int width, int height, int dpi) {
+            resizeVirtualDisplay(handle, width, height, dpi);
+            if (remainingResizeFailures > 0) { remainingResizeFailures--; return false; }
+            return true;
+        }
 
         @Override
         public void setVirtualDisplaySurface(Object handle, Object surface) {
@@ -71,7 +115,6 @@ public class VirtualDisplayPoolTest {
                 "com.example.app" + id,
                 "",
                 "App " + id,
-                WindowProfile.DESKTOP,
                 new IntRect(100, 100, 900, 700),
                 800,
                 560,
@@ -81,6 +124,73 @@ public class VirtualDisplayPoolTest {
         ws.state = state;
         ws.focused = focused;
         return ws;
+    }
+
+    @Test
+    public void supersededResizeAndReleasedLeaseAreIgnored() {
+        FakeDisplayDriver driver = new FakeDisplayDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 4, false);
+        WindowSession window = makeSession(1, 501, 1000L, BridgeProtocol.STATE_LIVE, true);
+        List<WindowSession> all = Arrays.asList(window);
+        assertNotNull(pool.acquireOrBind(window, "surface", 800, 600, 200, 60f, all, null));
+
+        VirtualDisplayPool.ResizeRequest old = pool.reserveResize(1, 840, 600, 200);
+        VirtualDisplayPool.ResizeRequest latest = pool.reserveResize(1, 900, 640, 220);
+        pool.applyResize(old);
+        pool.applyResize(latest);
+        assertEquals(Arrays.asList("vd-100:900x640@220"), driver.resizeEvents);
+
+        VirtualDisplayPool.ResizeRequest retired = pool.reserveResize(1, 940, 640, 220);
+        pool.releaseLease(1);
+        assertNotNull(pool.acquireOrBind(window, "new", 900, 640, 220, 60f, all, null));
+        pool.applyResize(retired);
+        assertEquals(1, driver.resizeEvents.size());
+    }
+
+    @Test
+    public void unconfirmedResizeRemainsRetryableAndRetryIsBounded() {
+        FakeDisplayDriver driver = new FakeDisplayDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 4, false);
+        WindowSession window = makeSession(1, 501, 1000L, BridgeProtocol.STATE_LIVE, true);
+        pool.acquireOrBind(window, "surface", 800, 600, 200, 60f, Arrays.asList(window), null);
+        driver.remainingResizeFailures = 2;
+        pool.applyResize(pool.reserveResize(1, 900, 640, 220));
+        assertEquals(2, driver.resizeEvents.size());
+        assertTrue(pool.hasUnconfirmedResize(1));
+        pool.applyResize(pool.reserveResize(1, 900, 640, 220));
+        assertEquals(3, driver.resizeEvents.size());
+        assertTrue(!pool.hasUnconfirmedResize(1));
+    }
+
+    @Test
+    public void surfaceRebindInvalidatesPendingResize() {
+        FakeDisplayDriver driver = new FakeDisplayDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 4, false);
+        WindowSession window = makeSession(1, 501, 1000L, BridgeProtocol.STATE_LIVE, true);
+        List<WindowSession> all = Arrays.asList(window);
+        pool.acquireOrBind(window, "old", 800, 600, 200, 60f, all, null);
+        VirtualDisplayPool.ResizeRequest old = pool.reserveResize(1, 840, 600, 200);
+        pool.acquireOrBind(window, "new", 900, 640, 220, 60f, all, null);
+        pool.applyResize(old);
+        assertEquals(Arrays.asList("vd-100:900x640@220"), driver.resizeEvents);
+    }
+
+    @Test
+    public void stageMembersAreNotEvictedAtCapacity() {
+        FakeDisplayDriver driver = new FakeDisplayDriver();
+        VirtualDisplayPool pool = new VirtualDisplayPool(driver, 2, false);
+        WindowSession parked = makeSession(1, 501, 1000L, BridgeProtocol.STATE_LIVE, false);
+        parked.stageParked = true;
+        WindowSession active = makeSession(2, 502, 2000L, BridgeProtocol.STATE_LIVE, true);
+        active.preStageFrame = active.frame;
+        WindowSession incoming = makeSession(3, 503, 3000L, BridgeProtocol.STATE_LIVE, false);
+        List<WindowSession> all = Arrays.asList(parked, active, incoming);
+        assertNotNull(pool.acquireOrBind(parked, "s1", 800, 560, 200, 60f, all, null));
+        assertNotNull(pool.acquireOrBind(active, "s2", 800, 560, 200, 60f, all, null));
+        assertNull(pool.acquireOrBind(incoming, "s3", 800, 560, 200, 60f, all, null));
+        assertNotNull(pool.getLease(1));
+        assertNotNull(pool.getLease(2));
+        assertEquals(2, pool.getActiveCount());
     }
 
     @Test

@@ -51,6 +51,7 @@ import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.external.WorkspaceEdgeHintPolicy
 import io.github.lengsukq.opaldesk.external.WorkspaceEdgeSide
 import io.github.lengsukq.opaldesk.external.WorkspaceEdgeTarget
+import io.github.lengsukq.opaldesk.external.ExternalInputRescue
 import io.github.lengsukq.opaldesk.external.applyMouseTargetSelection
 import io.github.lengsukq.opaldesk.external.rememberDisplayArrangementLayout
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
@@ -116,9 +117,11 @@ internal class WorkspaceEdgeHintState(
 internal fun rememberWorkspaceEdgeHint(activeDisplayId: Int): WorkspaceEdgeHintState {
     val enabled by AppPrefs.workspaceEdgeHintEnabledFlow.collectAsState()
     val autoEdge by AppPrefs.mouseAutoEdgeFlow.collectAsState()
-    // Automatic edge switching replaces this opt-in hint: keeping both would show a "click to
-    // switch" badge while the pointer is already crossing by itself.
-    if (!enabled || autoEdge) return WorkspaceEdgeHintState.Disabled
+    val rescue by ExternalInputRescue.session.collectAsState()
+    val rescueActive = rescue?.displayId?.let(ExternalInputRescue::owns) == true
+    // Automatic edge switching replaces this opt-in hint; the hint must also not interrupt a
+    // temporary input-rescue session.
+    if (!enabled || autoEdge || rescueActive) return WorkspaceEdgeHintState.Disabled
 
     val layout = rememberDisplayArrangementLayout()
     val density = LocalDensity.current

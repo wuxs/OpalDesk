@@ -8,6 +8,8 @@ package io.github.lengsukq.opaldesk.daemon.input;
 public final class MouseRoutingPolicy {
     /** Matches {@code android.view.InputDevice.SOURCE_MOUSE} (0x00002002). */
     public static final int SOURCE_MOUSE = 0x00002002;
+    /** Matches android.view.InputDevice.SOURCE_MOUSE_RELATIVE. */
+    public static final int SOURCE_MOUSE_RELATIVE = 0x00020004;
     /** Matches {@code android.view.InputDevice.SOURCE_KEYBOARD} (0x00000101). */
     public static final int SOURCE_KEYBOARD = 0x00000101;
     /** Matches {@code android.view.InputDevice.SOURCE_TOUCHSCREEN} (0x00001002). */
@@ -43,19 +45,10 @@ public final class MouseRoutingPolicy {
 
     /** 触摸兼容模式仅转发 hover/scroll；原生鼠标模式必须保留真实按钮事件。 */
     public static boolean isInjectableGenericMotionAction(int actionMasked) {
-        return isInjectableGenericMotionAction(actionMasked, false);
-    }
-
-    public static boolean isInjectableGenericMotionAction(int actionMasked, boolean nativeMouse) {
         return actionMasked == ACTION_HOVER_MOVE
                 || actionMasked == ACTION_HOVER_ENTER
                 || actionMasked == ACTION_HOVER_EXIT
-                || actionMasked == ACTION_SCROLL
-                || (nativeMouse && (actionMasked == ACTION_BUTTON_PRESS || actionMasked == ACTION_BUTTON_RELEASE));
-    }
-
-    public static boolean shouldDeliverNativeButton(int actionButton) {
-        return actionButton == BUTTON_PRIMARY || actionButton == BUTTON_SECONDARY || actionButton == BUTTON_TERTIARY;
+                || actionMasked == ACTION_SCROLL;
     }
 
     /**
@@ -96,13 +89,7 @@ public final class MouseRoutingPolicy {
             boolean isMouseSource,
             int rawButtonState,
             boolean activePrimaryClick) {
-        return shouldMapPrimaryMouseClickToTouch(actionMasked, isMouseSource, rawButtonState, activePrimaryClick, false);
-    }
-
-    public static boolean shouldMapPrimaryMouseClickToTouch(
-            int actionMasked, boolean isMouseSource, int rawButtonState,
-            boolean activePrimaryClick, boolean nativeMouse) {
-        if (!isMouseSource || nativeMouse) return false;
+        if (!isMouseSource) return false;
         if (actionMasked == ACTION_DOWN) {
             return rawButtonState == 0 || rawButtonState == BUTTON_PRIMARY;
         }
@@ -110,6 +97,23 @@ public final class MouseRoutingPolicy {
             return activePrimaryClick && (rawButtonState == 0 || rawButtonState == BUTTON_PRIMARY);
         }
         return activePrimaryClick && (actionMasked == ACTION_UP || actionMasked == ACTION_CANCEL);
+    }
+
+    /** Choose the gesture's source on DOWN only; a settings change must not split a contact. */
+    public static boolean useTouchCompatibility(int action, boolean isMouse, int buttons,
+            boolean activeTouch, boolean compatibilityEnabled, boolean uhid) {
+        if (!isMouse) return false;
+        if (action == ACTION_DOWN) {
+            return (compatibilityEnabled || uhid)
+                    && shouldMapPrimaryMouseClickToTouch(action, true, buttons, false);
+        }
+        return activeTouch && (action == ACTION_MOVE || action == ACTION_UP || action == ACTION_CANCEL);
+    }
+
+    /** A single native contact owns exactly one primary/secondary/middle edge pair. */
+    public static int nativeContactButton(int buttons) {
+        int valid = buttons & (BUTTON_PRIMARY | BUTTON_SECONDARY | BUTTON_TERTIARY);
+        return Integer.bitCount(valid) == 1 ? valid : 0;
     }
 
     /**
@@ -221,14 +225,16 @@ public final class MouseRoutingPolicy {
         if (name != null && name.startsWith("OpalDesk Virtual")) return false;
         if (isAuxiliaryKeyboardMediaSubDevice(name)) return false;
         if (isStylusCompanionMouseDevice(name)) return false;
-        boolean hasMouse = (sources & SOURCE_MOUSE) == SOURCE_MOUSE;
-        if (!hasMouse) return false;
-        if (isExternal) return true;
-        // Built-in / Pogo-Pin / folio hardware touchpads (e.g. "Xiaomi Touch") report
-        // isExternal == false alongside SOURCE_MOUSE | SOURCE_TOUCHPAD (never SOURCE_TOUCHSCREEN).
-        boolean hasTouchpad = (sources & SOURCE_TOUCHPAD) == SOURCE_TOUCHPAD;
-        boolean hasTouchscreen = (sources & SOURCE_TOUCHSCREEN) == SOURCE_TOUCHSCREEN;
-        return hasTouchpad && !hasTouchscreen;
+        boolean touchpad = (sources & SOURCE_TOUCHPAD) == SOURCE_TOUCHPAD;
+        if (!isExternal) {
+            // Pogo-pin and built-in trackpads may report isExternal=false. Keep
+            // actual host touchscreens out of physical pointer reassociation.
+            return touchpad && (sources & SOURCE_MOUSE) == SOURCE_MOUSE
+                    && (sources & SOURCE_TOUCHSCREEN) != SOURCE_TOUCHSCREEN;
+        }
+        return (sources & SOURCE_MOUSE) == SOURCE_MOUSE
+                || (sources & SOURCE_MOUSE_RELATIVE) == SOURCE_MOUSE_RELATIVE
+                || touchpad;
     }
 
     /**

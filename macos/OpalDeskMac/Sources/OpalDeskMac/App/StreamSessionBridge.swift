@@ -74,6 +74,7 @@ public final class StreamSessionBridge {
                     if let config = decodePayload("VIDEO_CONFIG", logger: OpalDeskLog.video, {
                         try VideoConfigPayload.decode(from: frame.payload)
                     }) {
+                        OpalDeskLog.info("video", "Received video config: codec=\(config.codec), size=\(config.width)x\(config.height), rotation=\(config.rotation)")
                         videoRenderer.configure(config)
                         if let onVideoDisplayMode {
                             let mode = config.displayMode

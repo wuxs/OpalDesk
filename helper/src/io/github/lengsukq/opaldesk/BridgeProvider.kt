@@ -20,7 +20,7 @@ import io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher
 class BridgeProvider : ContentProvider() {
     companion object {
         private const val TAG = "OpalDeskProvider"
-        private val procToken = Binder()
+        internal val procToken = Binder()
     }
 
     override fun onCreate(): Boolean = true
@@ -46,6 +46,7 @@ class BridgeProvider : ContentProvider() {
             BridgeProtocol.PROVIDER_METHOD_CALL_ACTION -> handleCallAction(extras)
             BridgeProtocol.PROVIDER_METHOD_INPUT_ACTION -> handleInputAction(extras)
             BridgeProtocol.PROVIDER_METHOD_TRACKPAD_GESTURE -> handleTrackpadGesture(extras)
+            BridgeProtocol.PROVIDER_METHOD_HOST_BLACKOUT -> HostBlackoutSession.handle(extras)
             else -> Bundle()
         }
     }

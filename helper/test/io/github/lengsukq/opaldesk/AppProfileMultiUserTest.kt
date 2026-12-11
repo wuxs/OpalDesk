@@ -115,8 +115,6 @@ class AppProfileMultiUserTest {
             pkg = "com.kasm.shell",
             activityClass = "com.kasm.shell.WebEntryActivity",
             title = "VS Code",
-            profileName = "DESKTOP",
-            profileCode = 1,
             state = "LIVE",
             presentation = "FLOATING",
             frame = io.github.lengsukq.opaldesk.protocol.WindowRect(0, 0, 900, 600),

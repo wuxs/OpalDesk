@@ -25,6 +25,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -185,6 +189,7 @@ fun OpalSpotlightOverlay(
     modifier: Modifier = Modifier,
     extraTopInsetDp: Float = 0f,
     onContextItem: ((SpotlightItem, Offset) -> Unit)? = null,
+    autoShowKeyboard: Boolean = true,
 ) {
     val drag = LocalSpotlightDrag.current
     val dragAlpha by androidx.compose.animation.core.animateFloatAsState(if (drag?.item != null || drag?.settling == true) 0.12f else 1f, androidx.compose.animation.core.tween(160), label = "spotlightDragFade")
@@ -193,7 +198,8 @@ fun OpalSpotlightOverlay(
     val hostView = LocalView.current
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
-    var query by remember { mutableStateOf("") }
+    val searchState = rememberTextFieldState()
+    val query = searchState.text.toString()
     var fieldFocused by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
@@ -209,6 +215,7 @@ fun OpalSpotlightOverlay(
         delay(40L)
         runCatching { focusRequester.requestFocus() }
     }
+    LaunchedEffect(query) { controller.resetSelection() }
 
     val trimmedQuery = query.trim()
     val showFusedAppGrid = appDrawerContent != null && trimmedQuery.isEmpty()
@@ -285,7 +292,7 @@ fun OpalSpotlightOverlay(
             safeTopInsetDp = safeTopInsetDp.value,
         ).dp
         val panelMaxH = (maxHeight - topOffset - 20.dp).coerceIn(240.dp, 600.dp)
-        val panelShape = RoundedCornerShape(26.dp)
+        val panelShape = OpalShapes.panel
 
         Column(
             modifier = Modifier
@@ -297,23 +304,20 @@ fun OpalSpotlightOverlay(
                 .heightIn(max = panelMaxH)
                 .liquidGlassSurface(
                     shape = panelShape,
-                    fill = OpalPalette.LiquidPopoverFill,
-                    rim = OpalPalette.LiquidGlassRim,
-                    elevation = 28.dp,
+                    fill = OpalPalette.SolidPopoverFill,
+                    rim = OpalPalette.SolidPopoverRim,
+                    elevation = 16.dp,
                 )
                 .pointerInput(Unit) { detectTapGestures {} }
                 .padding(bottom = if (showFusedAppGrid) 10.dp else 0.dp),
         ) {
             SpotlightSearchHeader(
-                query = query,
+                searchState = searchState,
+                autoShowKeyboard = autoShowKeyboard,
                 placeholder = resolvedPlaceholder,
                 isCompact = isCompact,
                 focusRequester = focusRequester,
                 controller = controller,
-                onQueryChange = { next ->
-                    query = next
-                    controller.resetSelection()
-                },
                 onFocusChanged = { focused ->
                     fieldFocused = focused
                     val dispId = hostView.display?.displayId ?: Display.DEFAULT_DISPLAY
@@ -322,7 +326,7 @@ fun OpalSpotlightOverlay(
                 onDismiss = onDismiss,
             )
 
-            if (showFusedAppGrid && appDrawerContent != null) {
+            if (showFusedAppGrid) {
                 appDrawerContent(
                     trimmedQuery,
                     Modifier
@@ -334,7 +338,7 @@ fun OpalSpotlightOverlay(
                     SpotlightQuickChipsBar(
                         quickChips = quickChips,
                         onSelectChip = { fillQuery ->
-                            query = fillQuery
+                            searchState.edit { replace(0, length, fillQuery) }
                             controller.resetSelection()
                         },
                     )
@@ -369,16 +373,17 @@ fun OpalSpotlightOverlay(
 
 @Composable
 private fun SpotlightSearchHeader(
-    query: String,
+    searchState: TextFieldState,
+    autoShowKeyboard: Boolean,
     placeholder: String,
     isCompact: Boolean,
     focusRequester: FocusRequester,
     controller: OpalSpotlightController,
-    onQueryChange: (String) -> Unit,
     onFocusChanged: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val capsuleShape = RoundedCornerShape(16.dp)
+    val query = searchState.text.toString()
+    val capsuleShape = OpalShapes.capsule
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -408,9 +413,9 @@ private fun SpotlightSearchHeader(
                 )
             }
             BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
+                state = searchState,
+                lineLimits = TextFieldLineLimits.SingleLine,
+                keyboardOptions = KeyboardOptions(showKeyboardOnFocus = autoShowKeyboard),
                 textStyle = TextStyle(
                     color = OpalPalette.TextPrimary,
                     fontSize = 15.sp,
@@ -431,7 +436,7 @@ private fun SpotlightSearchHeader(
                     .size(22.dp)
                     .clip(CircleShape)
                     .background(OpalPalette.ChipFill)
-                    .clickable { onQueryChange("") },
+                    .clickable { searchState.edit { replace(0, length, "") } },
                 contentAlignment = Alignment.Center,
             ) {
                 OpalGlyphIcon(

@@ -224,7 +224,7 @@ public enum OpalLogFilter {
     ) -> String {
         var lines: [String] = []
         lines.reserveCapacity(entries.count + 16)
-        lines.append("=== OpalDesk macOS 诊断日志报告 ===")
+        lines.append("=== OpalCast macOS 诊断日志报告 ===")
         lines.append("生成时间: \(generatedAtText)")
         lines.append("应用版本: v\(appVersion)")
         lines.append("设备信息: \(deviceSummary)")

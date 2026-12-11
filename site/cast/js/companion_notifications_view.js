@@ -90,7 +90,7 @@ export function renderNotificationsList({
     const card = createEl('div', 'companion-notif-item');
     const head = createEl('div', 'companion-notif-head');
     head.append(
-      createEl('span', 'companion-notif-app', item.appLabel || item.pkg),
+      createEl('span', 'companion-notif-app', [item.sourceLabel, item.appLabel || item.pkg].filter(Boolean).join(' · ')),
       createEl('span', 'companion-notif-title', item.title)
     );
     if (item.clearable) {
@@ -119,10 +119,10 @@ export function renderNotificationsList({
         actBtn.addEventListener('click', () => onInvokeAction(item.key, act.index));
         footer.appendChild(actBtn);
       }
-      if (item.pkg) {
+      if (item.pkg && item.canPopout !== false) {
         const popBtn = createEl('button', 'btn-pill small ghost', t('companion.notifPopout'));
         popBtn.type = 'button';
-        popBtn.addEventListener('click', () => onPopoutApp(item.pkg, item.appLabel || item.pkg));
+        popBtn.addEventListener('click', () => onPopoutApp(item.pkg, item.appLabel || item.pkg, item.key));
         footer.appendChild(popBtn);
       }
       card.appendChild(footer);

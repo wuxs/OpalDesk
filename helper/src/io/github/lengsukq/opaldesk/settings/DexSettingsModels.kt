@@ -7,12 +7,15 @@ import java.util.Locale
 
 enum class DexSettingsCategory {
     APPEARANCE,
+    THEME,
     DOCK,
     DISPLAY_CAST,
     AUDIO,
     INPUT_IME,
     WINDOWS,
     SYSTEM_DIAG,
+    PLUGINS,
+    ABOUT,
 }
 
 enum class DexSettingsLayoutMode {
@@ -60,6 +63,16 @@ object DexSettingsCatalog {
                 "appearance", "theme", "light", "dark", "wallpaper", "slot", "profile", "widget", "language", "locale",
             ),
             badgeColor = Color(0xFF0A84FF),
+            glyph = ChromeGlyph.HOME_DESKTOP,
+        ),
+        DexSettingsCategoryMeta(
+            category = DexSettingsCategory.THEME,
+            titleZh = "主题中心",
+            titleEn = "Theme Center",
+            subtitleZh = "配色、图标风格与主题方案",
+            subtitleEn = "Accent colors, icon styles & theme schemes",
+            keywords = listOf("强调色", "颜色", "图标风格", "主题中心", "theme center", "accent", "icon style", "theme scheme"),
+            badgeColor = Color(0xFFAF52DE),
             glyph = ChromeGlyph.HOME_DESKTOP,
         ),
         DexSettingsCategoryMeta(
@@ -112,6 +125,7 @@ object DexSettingsCatalog {
             keywords = listOf(
                 "输入法", "键盘", "锁定", "键鼠", "映射", "鼠标", "触控板", "灵敏度", "快捷键",
                 "ime", "keyboard", "lock", "binding", "mouse", "pointer", "trackpad", "sensitivity", "shortcut",
+                "数位板", "数位屏", "触控笔", "手柄", "tablet", "stylus", "gamepad",
             ),
             badgeColor = Color(0xFFFF9F0A),
             glyph = ChromeGlyph.KEYBOARD,
@@ -123,24 +137,44 @@ object DexSettingsCatalog {
             subtitleZh = "布局记忆、虚拟屏配额、输入后端与分屏辅助",
             subtitleEn = "Layout restore, VD quota, input backend & multitasking",
             keywords = listOf(
-                "窗口", "多任务", "分屏", "缩放", "布局", "恢复", "虚拟屏", "配额", "uhid", "应用列表", "按钮", "互换", "红绿灯", "标题栏",
+                "窗口", "多任务", "分屏", "缩放", "布局", "恢复", "虚拟屏", "配额", "uhid", "应用列表", "按钮", "互换", "红绿灯", "标题栏", "台前调度", "任务组", "stage manager", "task groups",
                 "window", "multitask", "snap", "layout", "restore", "quota", "vd", "backend", "drawer", "swap", "header", "traffic",
             ),
             badgeColor = Color(0xFF30D158),
             glyph = ChromeGlyph.EXPOSE,
         ),
         DexSettingsCategoryMeta(
+            category = DexSettingsCategory.PLUGINS,
+            titleZh = "插件中心",
+            titleEn = "Plugins",
+            subtitleZh = "按需安装、更新与插件配置",
+            subtitleEn = "Install, update & configure extensions",
+            keywords = listOf("插件", "扩展", "moonlight", "ipv6", "ddns", "plugin", "extension"),
+            badgeColor = Color(0xFFAF52DE),
+            glyph = ChromeGlyph.APPS_GRID,
+        ),
+        DexSettingsCategoryMeta(
             category = DexSettingsCategory.SYSTEM_DIAG,
             titleZh = "主机引擎与诊断",
             titleEn = "Engine & Diagnostics",
-            subtitleZh = "Shizuku/守护进程状态、日志上传、FAQ 与版本",
-            subtitleEn = "Shizuku/daemon status, log upload, FAQ & version",
+            subtitleZh = "Shizuku/守护进程状态、日志上传与常见问题",
+            subtitleEn = "Shizuku/daemon status, logs & troubleshooting",
             keywords = listOf(
-                "引擎", "守护进程", "shizuku", "root", "诊断", "日志", "上传", "faq", "帮助", "版本", "关于",
-                "engine", "daemon", "diagnostics", "logs", "upload", "help", "version", "about",
+                "引擎", "守护进程", "shizuku", "root", "诊断", "日志", "上传", "faq", "帮助", "协议",
+                "engine", "daemon", "diagnostics", "logs", "upload", "help", "protocol",
             ),
             badgeColor = Color(0xFF64748B),
             glyph = ChromeGlyph.CONTROL_CENTER,
+        ),
+        DexSettingsCategoryMeta(
+            category = DexSettingsCategory.ABOUT,
+            titleZh = "关于 OpalDesk",
+            titleEn = "About OpalDesk",
+            subtitleZh = "应用版本、构建号与 GitHub 仓库",
+            subtitleEn = "Version, build number & GitHub repository",
+            keywords = listOf("软件信息", "源码", "开源", "software", "source code", "release"),
+            badgeColor = Color(0xFF526AA3),
+            glyph = ChromeGlyph.EXTERNAL_MONITOR,
         ),
     )
 

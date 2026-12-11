@@ -1,4 +1,4 @@
-//! Deterministic locale resolution and localized system tray labels for OpalDesk Windows.
+//! Deterministic locale resolution and localized system tray labels for OpalCast Windows.
 //! Follows `docs/I18N_SPEC.md`:
 //! - Supported locales: English (`en`, canonical default/fallback) and Simplified Chinese (`zh-CN`).
 //! - Default preference: `"system"` (any OS tag starting with `zh`, case-insensitive -> `zh-CN`; all others -> `en`).
@@ -25,23 +25,23 @@ pub struct TrayMenuLabels {
 }
 
 const TRAY_LABELS_EN: TrayMenuLabels = TrayMenuLabels {
-    show_main: "Show OpalDesk Console",
+    show_main: "Show OpalCast Console",
     connect_companion: "Connect Companion Mode",
     open_files: "Phone Files",
     open_storage: "Storage Analyzer",
     open_dialer: "Quick Dialer",
-    quit_app: "Quit OpalDesk",
-    idle_tooltip: "OpalDesk · Idle",
+    quit_app: "Quit OpalCast",
+    idle_tooltip: "OpalCast · Idle",
 };
 
 const TRAY_LABELS_ZH_CN: TrayMenuLabels = TrayMenuLabels {
-    show_main: "显示 OpalDesk 控制台",
+    show_main: "显示 OpalCast 控制台",
     connect_companion: "连接后台随行",
     open_files: "手机文件管理",
     open_storage: "存储空间分析",
     open_dialer: "快捷拨号",
-    quit_app: "退出 OpalDesk",
-    idle_tooltip: "OpalDesk · 待机",
+    quit_app: "退出 OpalCast",
+    idle_tooltip: "OpalCast · 待机",
 };
 
 /// Sanitizes a persisted or incoming language preference into `"system" | "zh-CN" | "en"`.
@@ -169,10 +169,10 @@ mod tests {
     fn provides_localized_tray_labels() {
         let en = tray_labels(Locale::En);
         assert_eq!(en.open_files, "Phone Files");
-        assert_eq!(en.quit_app, "Quit OpalDesk");
+        assert_eq!(en.quit_app, "Quit OpalCast");
 
         let zh = tray_labels(Locale::ZhCn);
         assert_eq!(zh.open_files, "手机文件管理");
-        assert_eq!(zh.quit_app, "退出 OpalDesk");
+        assert_eq!(zh.quit_app, "退出 OpalCast");
     }
 }

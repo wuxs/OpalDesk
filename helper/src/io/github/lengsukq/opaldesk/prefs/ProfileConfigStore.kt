@@ -23,9 +23,10 @@ data class SavedAppWindowBounds(
     val rightRatio: Float,
     val bottomRatio: Float,
     val presentation: String = BridgeProtocol.Presentation.FLOATING,
+    val userAdjusted: Boolean = true,
 ) {
     fun toDaemonLine(pkg: String): String =
-        "$pkg=${String.format(Locale.US, "%.4f,%.4f,%.4f,%.4f,%s", leftRatio, topRatio, rightRatio, bottomRatio, presentation)}"
+        "$pkg=${String.format(Locale.US, "%.4f,%.4f,%.4f,%.4f,%s,%d", leftRatio, topRatio, rightRatio, bottomRatio, presentation, if (userAdjusted) 1 else 0)}"
 }
 
 /**
@@ -34,7 +35,6 @@ data class SavedAppWindowBounds(
 data class SavedLayoutWindow(
     val pkg: String,
     val activityClass: String = "",
-    val profileCode: Int = BridgeProtocol.Profile.AUTO,
     val leftRatio: Float = 0.1f,
     val topRatio: Float = 0.1f,
     val rightRatio: Float = 0.7f,
@@ -64,8 +64,11 @@ object AppMouseMode {
     const val NATIVE = 1
     const val NATIVE_APP_CURSOR = 2
 
-    fun defaultForPackage(pkg: String): Int =
-        if (pkg == "com.kasm.shell") NATIVE_APP_CURSOR else TOUCH_COMPAT
+    fun defaultForPackage(pkg: String, mouseTouchCompatibility: Boolean = false): Int = when {
+        pkg == "com.kasm.shell" -> NATIVE_APP_CURSOR
+        mouseTouchCompatibility -> TOUCH_COMPAT
+        else -> NATIVE
+    }
 
     fun isValid(mode: Int): Boolean = mode in TOUCH_COMPAT..NATIVE_APP_CURSOR
     fun isNative(mode: Int): Boolean = mode == NATIVE || mode == NATIVE_APP_CURSOR
@@ -75,10 +78,8 @@ data class WorkspaceProfileConfig(
     val id: Int,
     val name: String,
     val globalCustomDpi: Int = 0, // 0 = auto, 120..560 = fixed global custom DPI
-    val windowDpiScalePct: Int = 100, // 70..160 when globalCustomDpi == 0
+    val windowDpiScalePct: Int = 100, // 50..200 when globalCustomDpi == 0
     val targetFps: Int = 0, // 0 = auto, 60/90/100/120
-    // Retained for v1 JSON compatibility; live UI scale is persisted globally in AppPrefs.
-    val externalUiScale: Float = 1.25f,
     val maxVdCount: Int = 6,
     val inputBackendMode: Int = BridgeProtocol.InputBackend.AUTO,
     val keepLayoutOnExit: Boolean = true,
@@ -91,6 +92,7 @@ data class WorkspaceProfileConfig(
     val appTopCropDps: Map<String, Int> = emptyMap(),
     val appWindowBounds: Map<String, SavedAppWindowBounds> = emptyMap(),
     val savedLayout: List<SavedLayoutWindow> = emptyList(),
+    val stageWorkspace: SavedStageWorkspace? = null,
     val appMouseModes: Map<String, Int> = emptyMap(),
     val remoteTrackpadGestureApps: Set<String> = emptySet(),
     val remoteTrackpadGestureShortcuts: Map<String, Map<String, String>> = emptyMap(),
@@ -100,8 +102,9 @@ data class WorkspaceProfileConfig(
     internal fun remoteTrackpadShortcutFor(pkg: String, gesture: RemoteTrackpadGesture) =
         gesture.resolveShortcut(remoteTrackpadGestureShortcuts[pkg]?.get(gesture.name))
 
-    fun mouseModeFor(pkg: String): Int = appMouseModes[pkg]?.takeIf(AppMouseMode::isValid)
-        ?: AppMouseMode.defaultForPackage(pkg)
+    fun mouseModeFor(pkg: String, mouseTouchCompatibility: Boolean = false): Int =
+        appMouseModes[pkg]?.takeIf(AppMouseMode::isValid)
+            ?: AppMouseMode.defaultForPackage(pkg, mouseTouchCompatibility)
 
     val isLocalOnlySlot: Boolean
         get() = id == 0
@@ -111,7 +114,7 @@ data class WorkspaceProfileConfig(
 
     fun formatAppDpisForDaemon(): String =
         appCustomDpis.entries
-            .filter { it.key.isNotBlank() && it.value in ProfileConfigStore.MIN_DPI..ProfileConfigStore.MAX_DPI }
+            .filter { it.key.isNotBlank() && ProfileConfigStore.normalizeAppDisplayPreference(it.value) > 0 }
             .joinToString("\n") { "${it.key}=${it.value}" }
 
     fun formatAppBoundsForDaemon(): String =
@@ -126,7 +129,9 @@ data class ProfileStoreState(
     val workingConfig: WorkspaceProfileConfig = ProfileConfigStore.defaultSlots().first(),
     val hasUnsavedChanges: Boolean = false,
     val autoMatchTargetSlot: Boolean = true,
-    val migratedLegacyResolution: Boolean = false,
+    val loadRevision: Long = 0L, // in-memory load event; saving is not a load
+    val stageRestoreRequested: Boolean = false,
+    val pendingStageTemplate: SavedStageWorkspace? = null,
 ) {
     val activeSavedSlot: WorkspaceProfileConfig
         get() = slots.firstOrNull { it.id == activeSlotId } ?: slots.first()
@@ -172,6 +177,26 @@ object ProfileConfigStore {
 
     fun clampDpiOrAuto(dpi: Int): Int =
         if (dpi <= 0) 0 else dpi.coerceIn(MIN_DPI, MAX_DPI)
+
+    fun normalizeAppDisplayPreference(value: Int): Int =
+        io.github.lengsukq.opaldesk.input.DisplayTuningBounds.normalizeAppDisplayPreference(value)
+
+    fun encodeAppScalePercent(percent: Int): Int =
+        io.github.lengsukq.opaldesk.input.DisplayTuningBounds.encodeAppScalePercent(percent)
+
+    fun appScalePercent(value: Int, baseDpi: Int, defaultPercent: Int = 100): Int =
+        when {
+            io.github.lengsukq.opaldesk.input.DisplayTuningBounds.isAppScalePercent(value) ->
+                io.github.lengsukq.opaldesk.input.DisplayTuningBounds.decodeAppScalePercent(value)
+            value in MIN_DPI..MAX_DPI ->
+                io.github.lengsukq.opaldesk.input.DisplayTuningBounds.clampDpiScalePercent((value * 100f / baseDpi.coerceAtLeast(MIN_DPI)).toInt())
+            else -> defaultPercent
+        }
+
+    fun appDisplayPreferenceLabel(value: Int): String =
+        if (io.github.lengsukq.opaldesk.input.DisplayTuningBounds.isAppScalePercent(value))
+            "${io.github.lengsukq.opaldesk.input.DisplayTuningBounds.decodeAppScalePercent(value)}%"
+        else "$value DPI"
 
     /**
      * Builds a deterministic target key from the active output channel (Local DeX,
@@ -224,24 +249,33 @@ object ProfileConfigStore {
         return DisplayTargetIdentity(key = "local", label = "本机桌面", defaultSlotId = 0)
     }
 
+    /** Persist only this display preference, not unrelated unsaved workspace changes. */
+    fun persistWorkingAppDisplayPreference(ctx: Context?, pkg: String, preference: Int): WorkspaceProfileConfig {
+        hydrate(ctx)
+        val key = pkg.trim()
+        if (key.isEmpty()) return workingConfig
+        val value = normalizeAppDisplayPreference(preference)
+        fun updated(profile: WorkspaceProfileConfig): WorkspaceProfileConfig {
+            val map = LinkedHashMap(profile.appCustomDpis)
+            if (value == 0) map.remove(key) else map[key] = value
+            return profile.copy(appCustomDpis = map)
+        }
+        return synchronized(lock) {
+            val cur = _stateFlow.value
+            val working = updated(cur.workingConfig)
+            val slots = cur.slots.map { if (it.id == cur.activeSlotId) updated(it) else it }
+            persistSlotsLocked(ctx, cur.copy(slots = slots, workingConfig = working))
+            working
+        }
+    }
+
     /**
      * Resolves which slot (`0..4`) matches [target]: prefers any slot explicitly bound to
-     * [DisplayTargetIdentity.key], falls back to same-monitor prefix match for legacy
-     * logical-dimension bindings, and finally falls back to [DisplayTargetIdentity.defaultSlotId].
+     * [DisplayTargetIdentity.key], then uses [DisplayTargetIdentity.defaultSlotId].
      */
     fun resolveSlotIdForTarget(target: DisplayTargetIdentity, state: ProfileStoreState = _stateFlow.value): Int {
         val exact = state.slots.firstOrNull { slot -> slot.boundTargets.contains(target.key) }
         if (exact != null) return exact.id.coerceIn(0, SLOT_COUNT - 1)
-        if (target.key.startsWith("ext:")) {
-            val namePart = target.key.substringBefore('@')
-            if (namePart != "ext:external" && namePart.length > "ext:".length) {
-                val prefix = "$namePart@"
-                val legacyMatched = state.slots.firstOrNull { slot ->
-                    slot.boundTargets.any { it == namePart || it.startsWith(prefix) }
-                }
-                if (legacyMatched != null) return legacyMatched.id.coerceIn(0, SLOT_COUNT - 1)
-            }
-        }
         return target.defaultSlotId.coerceIn(0, SLOT_COUNT - 1)
     }
 
@@ -262,7 +296,7 @@ object ProfileConfigStore {
         val cur = _stateFlow.value
         if (!cur.autoMatchTargetSlot) return cur.workingConfig to false
         val targetSlotId = resolveSlotIdForTarget(target, cur)
-        if (targetSlotId == cur.activeSlotId && !cur.hasUnsavedChanges) {
+        if (targetSlotId == cur.activeSlotId) {
             return cur.workingConfig to false
         }
         val loaded = loadSlot(ctx, targetSlotId)
@@ -286,65 +320,10 @@ object ProfileConfigStore {
             if (loaded != null) {
                 _stateFlow.value = loaded
             }
-            if (!_stateFlow.value.migratedLegacyResolution) {
-                val legacy = DisplayAndInputPrefs.readLegacyResolutionSnapshot(ctx)
-                val migratedState = migrateLegacyResolutionState(
-                    state = _stateFlow.value,
-                    autoCustomEnabled = legacy?.autoCustomEnabled == true,
-                    native1To1Enabled = legacy?.native1To1Enabled == true,
-                    spec = legacy?.spec,
-                    hasCustomizedSpec = legacy?.hasCustomizedSpec == true,
-                )
-                persistSlotsLocked(ctx, migratedState)
-            }
+            _stateFlow.value = _stateFlow.value.copy(loadRevision = _stateFlow.value.loadRevision + 1)
             hydrated = true
             DesktopWidgetStore.switchSlot(ctx, _stateFlow.value.activeSlotId)
         }
-    }
-
-    internal fun migrateLegacyResolutionState(
-        state: ProfileStoreState,
-        autoCustomEnabled: Boolean,
-        native1To1Enabled: Boolean,
-        spec: CustomResolutionSpec?,
-        hasCustomizedSpec: Boolean,
-    ): ProfileStoreState {
-        if (state.migratedLegacyResolution) return state
-        val shouldMigrate = autoCustomEnabled || native1To1Enabled || hasCustomizedSpec
-        if (!shouldMigrate) {
-            return state.copy(migratedLegacyResolution = true)
-        }
-        val targetSlotId = if (state.activeSlotId in 1 until SLOT_COUNT) state.activeSlotId else 1
-        val sanitizedSpec = spec?.let {
-            CustomResolutionPolicy.sanitize(it.width, it.height, it.fps, it.label)
-        }
-        val nextSlots = state.slots.map { slot ->
-            if (slot.id != targetSlotId) {
-                slot
-            } else {
-                slot.copy(
-                    autoCustomResolutionEnabled = slot.autoCustomResolutionEnabled || autoCustomEnabled,
-                    externalNative1To1 = slot.externalNative1To1 || native1To1Enabled,
-                    customResolution = slot.customResolution
-                        ?: if (autoCustomEnabled || hasCustomizedSpec) sanitizedSpec else null,
-                )
-            }
-        }
-        val nextWorking = if (state.activeSlotId == targetSlotId) {
-            state.workingConfig.copy(
-                autoCustomResolutionEnabled = state.workingConfig.autoCustomResolutionEnabled || autoCustomEnabled,
-                externalNative1To1 = state.workingConfig.externalNative1To1 || native1To1Enabled,
-                customResolution = state.workingConfig.customResolution
-                    ?: if (autoCustomEnabled || hasCustomizedSpec) sanitizedSpec else null,
-            )
-        } else {
-            state.workingConfig
-        }
-        return state.copy(
-            slots = nextSlots,
-            workingConfig = nextWorking,
-            migratedLegacyResolution = true,
-        )
     }
 
     private fun persistSlotsLocked(ctx: Context?, next: ProfileStoreState) {
@@ -378,6 +357,9 @@ object ProfileConfigStore {
                 activeSlotId = clamped,
                 workingConfig = target,
                 hasUnsavedChanges = false,
+                loadRevision = cur.loadRevision + 1,
+                stageRestoreRequested = false,
+                pendingStageTemplate = null,
             )
             persistSlotsLocked(ctx, next)
             if (ctx != null) DesktopWidgetStore.switchSlot(ctx, clamped)
@@ -400,6 +382,45 @@ object ProfileConfigStore {
         }
     }
 
+    /** Publish a settled workspace without writing disk or replacing a different loaded slot. */
+    fun updateWorkingStageWorkspace(revision: Long, snapshot: SavedStageWorkspace) = synchronized(lock) {
+        val cur = _stateFlow.value
+        if (cur.loadRevision != revision || cur.stageRestoreRequested || cur.workingConfig.stageWorkspace == snapshot) return@synchronized
+        _stateFlow.value = cur.copy(workingConfig = cur.workingConfig.copy(stageWorkspace = snapshot), hasUnsavedChanges = true)
+    }
+
+    fun requestStageRestore(slotId: Int): Boolean = synchronized(lock) {
+        val cur = _stateFlow.value
+        if (cur.activeSlotId != slotId || cur.activeSavedSlot.stageWorkspace?.groups.isNullOrEmpty()) return@synchronized false
+        _stateFlow.value = cur.copy(loadRevision = cur.loadRevision + 1, stageRestoreRequested = true, pendingStageTemplate = null)
+        true
+    }
+
+    /** An imported layout is an unsaved working revision, never a saved-slot overwrite. */
+    fun requestStageTemplateRestore(snapshot: SavedStageWorkspace): Boolean = synchronized(lock) {
+        val layout = StageWorkspaceCodec.sanitize(snapshot).copy(enabled = true)
+        if (layout.groups.isEmpty()) return@synchronized false
+        val cur = _stateFlow.value
+        _stateFlow.value = cur.copy(loadRevision = cur.loadRevision + 1,
+            stageRestoreRequested = true, pendingStageTemplate = layout)
+        true
+    }
+
+    fun finishStageTemplateRestore(revision: Long?, success: Boolean) = synchronized(lock) {
+        val cur = _stateFlow.value
+        val template = cur.pendingStageTemplate ?: return@synchronized
+        if (revision != cur.loadRevision) return@synchronized
+        _stateFlow.value = cur.copy(pendingStageTemplate = null, stageRestoreRequested = false,
+            workingConfig = if (success) cur.workingConfig.copy(stageWorkspace = template) else cur.workingConfig,
+            hasUnsavedChanges = cur.hasUnsavedChanges || success)
+    }
+
+    fun consumeStageRestore(revision: Long) = synchronized(lock) {
+        val cur = _stateFlow.value
+        if (cur.loadRevision == revision && cur.stageRestoreRequested)
+            _stateFlow.value = cur.copy(stageRestoreRequested = false)
+    }
+
     fun renameSlot(ctx: Context?, slotId: Int, newName: String): WorkspaceProfileConfig {
         hydrate(ctx)
         val clamped = slotId.coerceIn(0, SLOT_COUNT - 1)
@@ -420,7 +441,7 @@ object ProfileConfigStore {
         updateWorkingConfig { it.copy(globalCustomDpi = clampDpiOrAuto(dpi)) }
 
     fun setWorkingWindowDpiScalePct(pct: Int): WorkspaceProfileConfig =
-        updateWorkingConfig { it.copy(windowDpiScalePct = pct.coerceIn(70, 160)) }
+        updateWorkingConfig { it.copy(windowDpiScalePct = io.github.lengsukq.opaldesk.input.DisplayTuningBounds.clampDpiScalePercent(pct)) }
 
     fun setWorkingTargetFps(fps: Int): WorkspaceProfileConfig =
         updateWorkingConfig {
@@ -440,7 +461,7 @@ object ProfileConfigStore {
     ): WorkspaceProfileConfig {
         hydrate(ctx)
         val validFps = if (targetFps == 0 || targetFps in 30..165) targetFps else 0
-        val validDpiPct = windowDpiScalePct.coerceIn(70, 160)
+        val validDpiPct = io.github.lengsukq.opaldesk.input.DisplayTuningBounds.clampDpiScalePercent(windowDpiScalePct)
         return synchronized(lock) {
             val cur = _stateFlow.value
             val updatedWorking = cur.workingConfig.copy(
@@ -559,7 +580,7 @@ object ProfileConfigStore {
     fun setWorkingAppCustomDpi(pkg: String, dpi: Int): WorkspaceProfileConfig {
         val cleanPkg = pkg.trim()
         if (cleanPkg.isEmpty()) return workingConfig
-        val cleanDpi = clampDpiOrAuto(dpi)
+        val cleanDpi = normalizeAppDisplayPreference(dpi)
         return updateWorkingConfig { prof ->
             val nextMap = LinkedHashMap(prof.appCustomDpis)
             if (cleanDpi <= 0) nextMap.remove(cleanPkg) else nextMap[cleanPkg] = cleanDpi
@@ -593,11 +614,11 @@ object ProfileConfigStore {
         }
     }
 
-    fun setWorkingAppMouseMode(pkg: String, mode: Int): WorkspaceProfileConfig {
-        if (pkg.isBlank() || !AppMouseMode.isValid(mode)) return workingConfig
+    fun setWorkingAppMouseMode(pkg: String, mode: Int?): WorkspaceProfileConfig {
+        if (pkg.isBlank() || (mode != null && !AppMouseMode.isValid(mode))) return workingConfig
         return updateWorkingConfig { prof ->
             val next = LinkedHashMap(prof.appMouseModes)
-            if (mode == AppMouseMode.defaultForPackage(pkg)) next.remove(pkg) else next[pkg] = mode
+            if (mode == null) next.remove(pkg) else next[pkg] = mode
             prof.copy(appMouseModes = next)
         }
     }
@@ -639,6 +660,7 @@ object ProfileConfigStore {
         saveCurrentLayout: Boolean = true,
         customSlotName: String? = null,
         bindTargetKey: String? = null,
+        stageSnapshot: SavedStageWorkspace? = null,
     ): WorkspaceProfileConfig {
         hydrate(ctx)
         val clamped = targetSlotId.coerceIn(0, SLOT_COUNT - 1)
@@ -648,8 +670,13 @@ object ProfileConfigStore {
             val existingTarget = cur.slots.firstOrNull { it.id == clamped } ?: defaultSlots()[clamped]
             val resolvedName = customSlotName?.trim()?.take(24)?.takeIf { it.isNotEmpty() } ?: existingTarget.name
 
+            val stage = stageSnapshot ?: cur.workingConfig.stageWorkspace
+            val nextStage = StageWorkspaceCodec.forSave(stage, existingTarget.stageWorkspace, saveCurrentLayout)
             val mergedBounds = LinkedHashMap(cur.workingConfig.appWindowBounds)
-            val nextLayout: List<SavedLayoutWindow> = if (saveCurrentLayout && scene != null && scene.windows.isNotEmpty()) {
+            val nextLayout: List<SavedLayoutWindow> = if (stage?.enabled == true) {
+                // Stage frames must not overwrite ordinary saved bounds.
+                existingTarget.savedLayout
+            } else if (saveCurrentLayout && scene != null && scene.windows.isNotEmpty()) {
                 ProfileConfigCodec.captureSceneLayoutWindows(scene).onEach { entry ->
                     mergedBounds[entry.pkg] = SavedAppWindowBounds(
                         leftRatio = entry.leftRatio,
@@ -679,6 +706,7 @@ object ProfileConfigStore {
                 boundTargets = nextTargetBindings.toList(),
                 appWindowBounds = mergedBounds,
                 savedLayout = nextLayout,
+                stageWorkspace = nextStage,
             )
             val nextSlots = cur.slots.map { p ->
                 when {

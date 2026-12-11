@@ -21,7 +21,7 @@ import java.util.function.Function;
  * privileges to {@code uid=2000}, and restores them cleanly on daemon shutdown or next startup.
  */
 public final class RootEnhancer {
-    public static final String DEFAULT_BACKUP_PATH = "/data/local/tmp/opaldesk_root_enhance_backup.conf";
+    public static final String DEFAULT_BACKUP_PATH = io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.BACKUP + "/opaldesk_root_enhance_backup.conf";
     static final String KEY_FORCE_RESIZABLE = "force_resizable_activities";
     static final String KEY_ENABLE_NON_RESIZABLE = "enable_non_resizable_multi_window";
     static final String UNSET_SENTINEL = "__UNSET__";
@@ -44,7 +44,10 @@ public final class RootEnhancer {
      * Safe to invoke under both {@code uid=0} and {@code uid=2000}.
      */
     public static EnhancementReport maybeApplyPreDropEnhancements(String[] args) {
-        return maybeApplyPreDropEnhancements(args, new File(DEFAULT_BACKUP_PATH), ShellCommand::runOutput);
+        if (args == null || !java.util.Arrays.asList(args).contains("--root-enhance")) {
+            return new EnhancementReport(false, true);
+        }
+        return maybeApplyPreDropEnhancements(args, io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.preDropRootBackup(), ShellCommand::runOutput);
     }
 
     static EnhancementReport maybeApplyPreDropEnhancements(

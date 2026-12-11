@@ -2,6 +2,7 @@ package io.github.lengsukq.opaldesk
 
 import android.content.Context
 import android.os.IBinder
+import android.widget.Toast
 import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
 import io.github.lengsukq.opaldesk.external.ResolutionOutputChannel
 import io.github.lengsukq.opaldesk.external.SlotResolutionEvalInput
@@ -15,7 +16,7 @@ import io.github.lengsukq.opaldesk.protocol.RemoteStreamStatus
 import io.github.lengsukq.opaldesk.protocol.TrustedPeerEntry
 import kotlin.math.roundToInt
 
-internal fun BridgeClient.refreshRemoteStatusImpl(): RemoteStreamStatus {
+internal fun BridgeClient.refreshRemoteStatusImpl(requireFresh: Boolean = false): RemoteStreamStatus {
     val svc = getService()
     if (svc == null) {
         val empty = RemoteStreamStatus()
@@ -52,12 +53,83 @@ internal fun BridgeClient.refreshRemoteStatusImpl(): RemoteStreamStatus {
             } else {
                 emptySet()
             },
+            publicIpv6Address = if (r.dataAvail() > 0) r.readString().orEmpty() else "",
+            publicIpv6Invite = if (r.dataAvail() > 0) r.readString().orEmpty() else "",
+            moonlightEnabled = if (r.dataAvail() >= 4) r.readInt() != 0 else false,
+            moonlightActive = if (r.dataAvail() >= 4) r.readInt() != 0 else false,
+            publicIpv6PluginAvailable = if (r.dataAvail() >= 4) r.readInt() != 0 else true,
         )
     }?.also { st ->
         _remoteStatusFlow.value = st
-        maybeAutoApplyCustomResolutionToRemote(st)
-        io.github.lengsukq.opaldesk.cast.BleNearbyService.onRemoteStatusUpdated(st)
-    } ?: _remoteStatusFlow.value
+        if (!requireFresh) {
+            maybeAutoApplyCustomResolutionToRemote(st)
+            io.github.lengsukq.opaldesk.cast.BleNearbyService.onRemoteStatusUpdated(st)
+        }
+    } ?: if (requireFresh) RemoteStreamStatus() else _remoteStatusFlow.value
+}
+
+internal fun BridgeClient.usbReverseState(secret: String): Int {
+    val svc = getService() ?: return -1
+    return transact(svc, BridgeProtocol.Tx.USB_REVERSE_STATE, oneway = false,
+        writeArgs = { it.writeString(secret) }) { r -> r.readInt() } ?: -1
+}
+
+internal class UsbReverseEndpoint(val port: Int, val fingerprint: String, val secret: String)
+
+internal fun BridgeClient.openUsbReverse(owner: IBinder): UsbReverseEndpoint? {
+    val svc = getService() ?: return null
+    return transact(svc, BridgeProtocol.Tx.OPEN_USB_REVERSE, oneway = false,
+        writeArgs = { it.writeStrongBinder(owner) }) { r ->
+        val port = r.readInt()
+        val fingerprint = r.readString().orEmpty()
+        val secret = r.readString().orEmpty()
+        if (port in 1024..65535 &&
+            io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.validFingerprint(fingerprint) &&
+            io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.validSecret(secret)) {
+            UsbReverseEndpoint(port, fingerprint, secret)
+        } else null
+    }
+}
+
+internal fun BridgeClient.closeUsbReverse(secret: String) {
+    val svc = getService() ?: return
+    transact(svc, BridgeProtocol.Tx.CLOSE_USB_REVERSE, oneway = false,
+        writeArgs = { it.writeString(secret) }) { r -> r.readInt() }
+    refreshRemoteStatus()
+}
+
+internal fun BridgeClient.notifyHostBlackoutDismissedAsyncImpl(token: String) {
+    ioExec.execute {
+        val svc = getService() ?: return@execute
+        transact(svc, BridgeProtocol.Tx.HOST_BLACKOUT_DISMISSED, oneway = false, writeArgs = { d ->
+            d.writeString(token)
+        }) { it.readInt() }
+        refreshStatus()
+    }
+}
+
+internal fun BridgeClient.setPseudoBlackoutModeAsyncImpl(ctx: Context?, enabled: Boolean) {
+    bindAppContext(ctx)
+    io.github.lengsukq.opaldesk.prefs.CastAndCompanionPrefs.setPseudoBlackoutMode(ctx, enabled)
+    ioExec.execute {
+        val svc = getService() ?: return@execute
+        transact(svc, BridgeProtocol.Tx.SET_PSEUDO_BLACKOUT_MODE, oneway = false, writeArgs = { d ->
+            d.writeInt(if (enabled) 1 else 0)
+        }) { it.readInt() }
+    }
+}
+
+internal fun BridgeClient.setCastAudioBitrateAsyncImpl(ctx: Context?, bitrate: Int) {
+    bindAppContext(ctx)
+    val prefs = io.github.lengsukq.opaldesk.prefs.CastAndCompanionPrefs
+    prefs.setCastAudioBitrate(ctx, bitrate)
+    val normalized = prefs.castAudioBitrateFlow.value
+    ioExec.execute {
+        val svc = getService() ?: return@execute
+        transact(svc, BridgeProtocol.Tx.SET_CAST_AUDIO_BITRATE, oneway = false, writeArgs = { d ->
+            d.writeInt(normalized)
+        }) { it.readInt() }
+    }
 }
 
 private fun BridgeClient.maybeAutoApplyCustomResolutionToRemote(st: RemoteStreamStatus) {
@@ -116,8 +188,9 @@ internal fun BridgeClient.setWifiStreamEnabledAsyncImpl(
 ) {
     ioExec.execute {
         val svc = getService()
+        var failure: String? = if (enabled) "engine_unavailable" else null
         if (svc != null) {
-            transact(
+            val result = transact(
                 svc,
                 BridgeProtocol.Tx.SET_WIFI_STREAM_ENABLED,
                 oneway = false,
@@ -127,15 +200,36 @@ internal fun BridgeClient.setWifiStreamEnabledAsyncImpl(
                     d.writeInt(bindScope)
                 },
             ) { r ->
-                r.readInt()
+                val active = r.readInt() != 0
                 r.readInt()
                 r.readString()
                 if (r.dataAvail() >= 4) r.readInt()
+                val error = if (r.dataAvail() > 0) r.readString().orEmpty() else ""
+                active to error
             }
+            failure = if (enabled && result?.first != true) {
+                result?.second?.takeIf { it.isNotEmpty() } ?: "listener_failed"
+            } else null
             refreshRemoteStatus()
             refreshPendingPairing()
         }
-        if (onDone != null) mainHandler.post(onDone)
+        val error = failure
+        mainHandler.post {
+            if (error != null) {
+                OpalLogStore.w("WifiShare", "enable_failed reason=$error")
+                appContext?.let { ctx ->
+                    val message = when (error) {
+                        "permission_denied" -> R.string.wifi_share_error_permission
+                        "port_in_use" -> R.string.wifi_share_error_port
+                        "usb_tether_missing" -> R.string.wifi_share_error_usb
+                        "engine_unavailable" -> R.string.wifi_share_error_engine
+                        else -> R.string.wifi_share_error_generic
+                    }
+                    Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
+                }
+            }
+            onDone?.invoke()
+        }
     }
 }
 
@@ -163,10 +257,19 @@ internal fun BridgeClient.refreshPendingPairingImpl(): PendingPairingRequest? {
     return PairingJsonParser.parsePending(json).also { _pendingPairingFlow.value = it }
 }
 
+internal fun BridgeClient.findReversePairingImpl(proof: String): PendingPairingRequest? {
+    if (!proof.matches(Regex("[0-9a-f]{32}"))) return null
+    val svc = getService() ?: return null
+    val json = transact(svc, BridgeProtocol.Tx.GET_PENDING_PAIRING, oneway = false,
+        writeArgs = { it.writeString(proof) }) { it.readString().orEmpty() } ?: return null
+    return PairingJsonParser.parsePending(json)?.takeIf { it.requiresQrProof }
+}
+
 internal fun BridgeClient.respondToPairingAsyncImpl(
     requestId: String,
     decision: Int,
     ctx: Context?,
+    qrProof: String,
     onDone: ((Boolean) -> Unit)?,
 ) {
     if (ctx != null) {
@@ -182,6 +285,7 @@ internal fun BridgeClient.respondToPairingAsyncImpl(
                 writeArgs = { d ->
                     d.writeString(requestId)
                     d.writeInt(decision)
+                    if (qrProof.isNotEmpty()) d.writeString(qrProof)
                 },
             ) { it.readInt() != 0 } ?: false
         } else {
@@ -297,6 +401,13 @@ internal fun BridgeClient.setAudioRouteModeAsyncImpl(
 }
 
 internal fun BridgeClient.syncAudioPrefsOnConnectSync(svc: IBinder, ctx: Context) {
+    AppPrefs.hydrateFlows(ctx)
+    transact(svc, BridgeProtocol.Tx.SET_CAST_AUDIO_BITRATE, oneway = false, writeArgs = { d ->
+        d.writeInt(io.github.lengsukq.opaldesk.prefs.CastAndCompanionPrefs.castAudioBitrateFlow.value)
+    }) { it.readInt() }
+    transact(svc, BridgeProtocol.Tx.SET_PSEUDO_BLACKOUT_MODE, oneway = false, writeArgs = { d ->
+        d.writeInt(if (io.github.lengsukq.opaldesk.prefs.CastAndCompanionPrefs.pseudoBlackoutFlow.value) 1 else 0)
+    }) { it.readInt() }
     val audioMode = AppPrefs.getAudioRouteMode(ctx)
     transact(svc, BridgeProtocol.Tx.SET_AUDIO_ROUTE_MODE, oneway = false, writeArgs = { d ->
         d.writeInt(audioMode)
@@ -320,8 +431,10 @@ internal fun BridgeClient.setForcePhoneSpeakerAsyncImpl(
         AppPrefs.setForcePhoneSpeakerEnabled(ctx, enabled)
     }
     val preferLocal = AppPrefs.preferLocalAudioFlow.value
-    ioExec.execute {
-        val svc = getService()
+    val requestedBinder = currentBinderFast()
+    val originGrant = DesktopSessionCoordinator.commandGrant()
+    desktopControlExec.execute {
+        val svc = requestedBinder?.takeIf { currentBinderFast() === it && DesktopSessionCoordinator.isControlOriginCurrent(originGrant) }
         val ok = if (svc != null) {
             transact(
                 svc,

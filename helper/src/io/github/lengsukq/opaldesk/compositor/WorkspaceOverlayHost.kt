@@ -3,16 +3,17 @@ package io.github.lengsukq.opaldesk.compositor
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.slideIn
+import androidx.compose.animation.slideOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,6 +23,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import io.github.lengsukq.opaldesk.ui.LocalSpotlightDrag
+import io.github.lengsukq.opaldesk.ui.SpotlightDragController
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -31,23 +41,35 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import io.github.lengsukq.opaldesk.BridgeClient
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.external.ExternalTrackpadBridge
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
+import io.github.lengsukq.opaldesk.prefs.DockPosition
 import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.CompositorGeometry
 import io.github.lengsukq.opaldesk.settings.DexSettingsCategory
 import io.github.lengsukq.opaldesk.settings.DexSettingsOverlay
 import io.github.lengsukq.opaldesk.ui.ConsoleSectionKeys
+import io.github.lengsukq.opaldesk.ui.DesktopMotion
 import io.github.lengsukq.opaldesk.ui.OpalFaqModal
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.PairingConsentModal
@@ -56,6 +78,67 @@ import io.github.lengsukq.opaldesk.widgets.DesktopWidgetStoreModal
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+// Retain the live composition only until its exit ends. A rapid re-open reverses
+// from the current opacity; the shared launcher keeps its single original entrance.
+@Composable
+internal fun KeepPanelForExit(visible: Boolean, content: @Composable (() -> Float) -> Unit) {
+    var retained by remember { mutableStateOf(false) }
+    if (!visible && !retained) return
+    val motion = remember { WorkspacePanelExitMotion() }
+    SideEffect { if (visible) retained = true }
+    LaunchedEffect(visible) {
+        motion.settle(visible)
+        if (!visible) retained = false
+    }
+    content { motion.opacity }
+}
+
+internal class WorkspacePanelExitMotion {
+    private val alpha = Animatable(1f)
+    val opacity: Float get() = alpha.value
+
+    suspend fun settle(visible: Boolean) {
+        val target = if (visible) 1f else 0f
+        if (alpha.value != target) alpha.animateTo(target, tween(DesktopMotion.EXIT, easing = DesktopMotion.Ease))
+    }
+}
+
+// Record only this panel's display list (never a bitmap or the desktop). On
+// retirement don't place, hit-test or focus its children; replay the last layer.
+@Composable
+internal fun PanelExitLayer(
+    visible: Boolean,
+    opacity: () -> Float,
+    modifier: Modifier,
+    content: @Composable () -> Unit,
+) {
+    val layer = rememberGraphicsLayer()
+    val focusManager = LocalFocusManager.current
+    var ownsFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (!visible && ownsFocus) focusManager.clearFocus(force = true)
+    }
+    Layout(
+        content = { Box { content() } },
+        modifier = modifier
+            .then(if (visible) Modifier else Modifier.clearAndSetSemantics {})
+            .onFocusChanged { ownsFocus = it.hasFocus }
+            .focusGroup()
+            .drawWithContent {
+                if (visible) layer.record { this@drawWithContent.drawContent() }
+                layer.alpha = opacity()
+                drawLayer(layer)
+            },
+    ) { children, constraints ->
+        if (visible) {
+            val panel = children.single().measure(constraints)
+            layout(panel.width, panel.height) { panel.place(0, 0) }
+        } else {
+            layout(constraints.constrainWidth(layer.size.width), constraints.constrainHeight(layer.size.height)) {}
+        }
+    }
+}
 
 @Composable
 internal fun BoxScope.WorkspaceOverlayHost(
@@ -84,14 +167,17 @@ internal fun BoxScope.WorkspaceOverlayHost(
     onExitDesktop: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberDesktopCommandScope()
     val status by BridgeClient.statusFlow.collectAsState()
     val scene by BridgeClient.sceneFlow.collectAsState()
     val desktopPkgs by AppPrefs.desktopShortcutsFlow.collectAsState()
     val dockPinnedPkgs by AppPrefs.dockPinnedFlow.collectAsState()
-    val dockVisible by AppPrefs.dockVisibleFlow.collectAsState()
+    val normalDockVisible by AppPrefs.dockVisibleFlow.collectAsState()
+    val stagePrefs by remember(ctx) { io.github.lengsukq.opaldesk.prefs.StageModePrefs.observe(ctx) }.collectAsState(initial = io.github.lengsukq.opaldesk.prefs.StageModePrefs.current(ctx))
+    val dockVisible = stagePrefs.dockVisible(ui.stageRequested, normalDockVisible)
     val dockScale by AppPrefs.dockScaleFlow.collectAsState()
-    val dockCustom by remember(ctx) { io.github.lengsukq.opaldesk.prefs.DockCustomizationStore.observe(ctx) }.collectAsState()
+    val storedDockCustom by remember(ctx) { io.github.lengsukq.opaldesk.prefs.DockCustomizationStore.observe(ctx) }.collectAsState()
+    val dockCustom = storedDockCustom.copy(orbMode = stagePrefs.dockOrbMode(ui.stageRequested, storedDockCustom.orbMode))
     val effectiveDockPos = io.github.lengsukq.opaldesk.prefs.DockCustomizationStore.resolveEffectivePosition(
         position = dockCustom.position,
         orbMode = dockCustom.orbMode,
@@ -103,7 +189,7 @@ internal fun BoxScope.WorkspaceOverlayHost(
         isCompactWidth = isCompactWidth,
         sizePreset = dockCustom.sizePreset,
         floatingStyle = dockCustom.floatingStyle,
-        autoHide = dockCustom.autoHide,
+        autoHide = stagePrefs.dockAutoHide(ui.stageRequested, dockCustom.autoHide),
         orbMode = dockCustom.orbMode,
         position = effectiveDockPos,
     )
@@ -134,7 +220,9 @@ internal fun BoxScope.WorkspaceOverlayHost(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
-                        ui.dismissAllPopovers()
+                        // A catalog cancellation must not discard the split transaction.
+                        if (ui.showAppDrawer && ui.stageRequested) ui.showAppDrawer = false
+                        else ui.dismissAllPopovers()
                     }
                 },
         )
@@ -152,13 +240,83 @@ internal fun BoxScope.WorkspaceOverlayHost(
         canvasH = canvasH,
         densityVal = densityVal,
         onOpenConsole = onOpenConsole,
+        dockPosition = effectiveDockPos,
+        dockInsets = dockEdgeInsets,
+        dockPopoverReserveDp = DockAppearancePolicy.computeMetrics(
+            DockAppearancePolicy.effectiveScale(dockScale, dockCustom.sizePreset),
+            isCompactWidth,
+        ).estimatedTotalHeightDp + 8f,
     )
 
+    val catalogDrag = remember { SpotlightDragController() }
+    if (ui.showFileShelf && !hasFullscreenWindow) {
+        val groupIds = if (ui.stageRequested) ui.stage.groups?.active?.windows?.toSet().orEmpty() else null
+        io.github.lengsukq.opaldesk.fileshelf.FileShelfOverlay(
+            windows = scene.visibleWindows.filter { groupIds == null || it.windowId in groupIds },
+            onDismiss = { ui.showFileShelf = false },
+            panelModifier = Modifier.padding(
+                start = (dockEdgeInsets.left + 10f).dp,
+                end = (dockEdgeInsets.right + 10f).dp,
+                bottom = (dockEdgeInsets.bottom + 10f).dp,
+                top = (effectiveTopBarDp + dockEdgeInsets.top + 10f).dp,
+            ),
+        )
+    }
+    val stageDragEnabled = ui.showAppDrawer && StageOverlayPolicy.from(ui, status.connected, hasFullscreenWindow).catalogDrag
+    var catalogOrigin by remember { mutableStateOf(Offset.Zero) }
+    Box(Modifier.fillMaxSize().onGloballyPositioned { catalogOrigin = it.positionInRoot() })
+    fun targetAt(point: Offset): StageCatalogTarget? {
+        if (!ui.showAppDrawer) return null
+        val group = ui.stage.groups ?: return null
+        if (!StageOverlayPolicy.from(ui, BridgeClient.statusFlow.value.connected, hasFullscreenWindow).catalogDrag) return null
+        fun rootRect(frame: io.github.lengsukq.opaldesk.protocol.WindowRect) =
+            androidx.compose.ui.geometry.Rect(frame.left + catalogOrigin.x, frame.top + catalogOrigin.y,
+                frame.right + catalogOrigin.x, frame.bottom + catalogOrigin.y)
+        val area = ui.stage.workArea?.let(::rootRect)
+        val assist = ui.stage.pickerSplitAssist ?: ui.stage.splitAssist
+        val frames = BridgeClient.sceneFlow.value.visibleWindows.filter { it.windowId in group.active.windows && !it.isFullscreen }.associate { it.windowId to it.frame }
+        val vacancies = assist?.takeIf { snapshot -> ui.stage.workArea?.let { StageVacancyPolicy.matches(snapshot, group.activeId, it, frames) } == true }
+            ?.vacancies.orEmpty().map { it to rootRect(it) }
+        return StageCatalogDropPolicy.resolve(point, area, ui.stage.dropTargets.toMap(), group, vacancies)
+    }
+    SideEffect {
+        catalogDrag.onDrop = { item ->
+            val target = targetAt(item.position)
+            if (target != null && (item.position - item.start).getDistance() >= 12f * densityVal &&
+                ui.allApps.any { it.appKey == item.appKey }) {
+                val assist = ui.stage.pickerSplitAssist ?: ui.stage.splitAssist
+                ui.showAppDrawer = false
+                if (target.vacancy != null && assist != null) ui.stage.splitAssist = assist
+                if (target.vacancy == null || !WorkspaceWindowActions.selectSplitCompanion(ui, item.appKey, scene, target.vacancy)) {
+                    ui.stage.catalogDrop = StageCatalogDrop(item.appKey, target.groupId, target.vacancy)
+                }
+            }
+        }
+    }
+    LaunchedEffect(stageDragEnabled) {
+        if (!stageDragEnabled) catalogDrag.cancel()
+    }
+    val catalogActive by remember(catalogDrag) { derivedStateOf { catalogDrag.item != null } }
+    LaunchedEffect(catalogActive) {
+        ui.stage.catalogDragging = catalogActive
+        if (catalogActive) ui.stage.menuGroupId = null
+        else ui.stage.hoverId = null
+    }
+    DisposableEffect(catalogDrag) {
+        onDispose { catalogDrag.cancel(); catalogDrag.onDrop = {}; ui.stage.catalogDragging = false; ui.stage.hoverId = null }
+    }
+    StageCatalogDragFeedback(catalogDrag, catalogOrigin, ui, ::targetAt)
+
     // Floating Rounded Glass App Launcher Popover above Dock or below Top Menu Bar
-    if (ui.showAppDrawer) {
+    KeepPanelForExit(ui.showAppDrawer) { exitOpacity ->
         val drawerBottomPadDp = if (dockVisible && dockEdgeInsets.bottom > 0f) dockEdgeInsets.bottom + 8f else 16f
-        val drawerTopPadDp = effectiveTopBarDp + (if (dockVisible && dockEdgeInsets.top > 0f) dockEdgeInsets.top + 8f else 10f)
-        val drawerStartPadDp = if (dockVisible && dockEdgeInsets.left > 0f) dockEdgeInsets.left + 10f else 12f
+        val stageRailOpen = StageOverlayPolicy.from(ui, status.connected, hasFullscreenWindow).visible
+        val topRail = StageWorkspaceLayout.usesTopRail(canvasW, canvasH)
+        val railWidthDp = StageWorkspaceLayout.railWidthDp(canvasW, densityVal, isCompactWidth, dockEdgeInsets.left, dockEdgeInsets.right)
+        val drawerTopPadDp = effectiveTopBarDp + (if (dockVisible && dockEdgeInsets.top > 0f) dockEdgeInsets.top + 8f else 10f) +
+            (if (stageRailOpen && topRail) StageWorkspaceLayout.TOP_RAIL_HEIGHT_DP else 0f)
+        val drawerStartPadDp = (if (dockVisible && dockEdgeInsets.left > 0f) dockEdgeInsets.left + 10f else 12f) +
+            (if (stageRailOpen && !topRail) railWidthDp else 0f)
         val drawerEndPadDp = if (dockVisible && dockEdgeInsets.right > 0f) dockEdgeInsets.right + 10f else 12f
         val drawerAlignment = when {
             topBarVisible && (!dockVisible || dockCustom.orbMode) -> Alignment.TopStart
@@ -169,37 +327,59 @@ internal fun BoxScope.WorkspaceOverlayHost(
             else -> Alignment.BottomCenter
         }
         val drawerMaxH = (maxHeight - (drawerTopPadDp + drawerBottomPadDp + 16f).dp)
-            .coerceIn(220.dp, 480.dp)
-        DexAppDrawerPopover(
-            apps = ui.allApps,
-            desktopPkgs = desktopPkgs,
-            dockPinnedPkgs = dockPinnedPkgs,
-            maxHeight = drawerMaxH,
-            onLaunch = { entry, profileCode ->
-                ui.showAppDrawer = false
-                AppPrefs.recordAppLaunch(ctx, entry.appKey)
-                scope.launch(Dispatchers.IO) {
-                    BridgeClient.openWindow(
-                        pkg = entry.pkg,
-                        activityClass = entry.activityClass,
-                        profileCode = profileCode,
-                        userId = entry.userId,
-                        instanceKey = entry.instanceKey,
-                        intentAction = entry.intentAction,
-                        intentDataUri = entry.intentDataUri,
-                        customTitle = if (entry.isShortcutInstance) entry.label else "",
-                    )
-                }
-            },
-            onContextApp = { entry, rootPos ->
-                val running = scene.windows.firstOrNull { it.appKey == entry.appKey }
-                ui.contextMenuTarget = Triple(entry.appKey, running, rootPos)
-            },
-            modifier = Modifier
-                .align(drawerAlignment)
-                .padding(start = drawerStartPadDp.dp, end = drawerEndPadDp.dp, top = drawerTopPadDp.dp, bottom = drawerBottomPadDp.dp)
-                .zIndex(10_020f),
-        )
+            .coerceIn(1.dp, 480.dp)
+        PanelExitLayer(
+            visible = ui.showAppDrawer,
+            opacity = exitOpacity,
+            modifier = Modifier.align(drawerAlignment).zIndex(10_020f)
+                .padding(start = drawerStartPadDp.dp, end = drawerEndPadDp.dp, top = drawerTopPadDp.dp, bottom = drawerBottomPadDp.dp),
+        ) {
+            CompositionLocalProvider(LocalSpotlightDrag provides catalogDrag.takeIf { stageDragEnabled }) {
+                DexAppDrawerPopover(
+                    apps = ui.allApps,
+                    desktopPkgs = if (ui.stageRequested) emptyList() else desktopPkgs,
+                    dockPinnedPkgs = dockPinnedPkgs,
+                    maxHeight = drawerMaxH,
+                    stageAddMode = ui.stageRequested && ui.stage.addAppPicker,
+                    stageNewGroupMode = ui.stageRequested && ui.stage.newGroupPicker,
+                    stageDragEnabled = stageDragEnabled,
+                    onLaunch = { entry ->
+                        if (!ui.showAppDrawer) return@DexAppDrawerPopover
+                        val stageGroup = ui.stage.pickerTargetGroupId()?.takeIf { ui.stageRequested }
+                        val assist = ui.stage.pickerSplitAssist ?: ui.stage.splitAssist
+                        if (ui.stageRequested) {
+                            if (stageGroup == null || !StageOverlayPolicy.from(ui, status.connected, hasFullscreenWindow).catalogDrag) return@DexAppDrawerPopover
+                            ui.showAppDrawer = false
+                            if (stageGroup != StageTaskGroups.NEW_GROUP_TARGET && assist != null && assist.groupId == stageGroup) {
+                                ui.stage.splitAssist = assist
+                                if (WorkspaceWindowActions.selectSplitCompanion(ui, entry.appKey, scene)) return@DexAppDrawerPopover
+                            }
+                            ui.stage.catalogDrop = StageCatalogDrop(entry.appKey, stageGroup)
+                        } else {
+                            ui.showAppDrawer = false
+                            AppPrefs.recordAppLaunch(ctx, entry.appKey)
+                            scope.launch(Dispatchers.IO) {
+                                BridgeClient.openWindow(
+                                    pkg = entry.pkg,
+                                    activityClass = entry.activityClass,
+                                    userId = entry.userId,
+                                    instanceKey = entry.instanceKey,
+                                    intentAction = entry.intentAction,
+                                    intentDataUri = entry.intentDataUri,
+                                    customTitle = if (entry.isShortcutInstance) entry.label else "",
+                                )
+                            }
+                        }
+                    },
+                    onContextApp = { entry, rootPos ->
+                        if (!ui.showAppDrawer) return@DexAppDrawerPopover
+                        val running = scene.windows.firstOrNull { it.appKey == entry.appKey }
+                        ui.contextMenuTarget = Triple(entry.appKey, running, rootPos)
+                    },
+                    modifier = Modifier.graphicsLayer { alpha = if (catalogDrag.item != null) 0f else 1f },
+                )
+            }
+        }
     }
 
     // Notification Center & Heads-Up Banner (anchors to Top Bar or active Dock edge)
@@ -270,26 +450,14 @@ internal fun BoxScope.WorkspaceOverlayHost(
         ccFromTopBar -> (if (topBarVisible) effectiveTopBarDp else 12f) + ccBottomPadDp + 16f
         else -> effectiveTopBarDp + ccBottomPadDp + 18f
     }
+    val ccMotion = AnchoredPanelMotion(
+        if (ccOpenFromTop) DockPosition.TOP else if (dockVisible && !dockCustom.orbMode) effectiveDockPos else DockPosition.BOTTOM,
+        ccFromTopBar,
+    )
     AnimatedVisibility(
         visible = ui.showControlCenter,
-        enter = fadeIn(tween(180)) +
-            slideInVertically(tween(220, easing = FastOutSlowInEasing)) {
-                if (ccOpenFromTop) -it / 8 else it / 6
-            } +
-            scaleIn(
-                tween(220, easing = FastOutSlowInEasing),
-                initialScale = 0.94f,
-                transformOrigin = TransformOrigin(if (ccFromTopBar) 0.9f else 0.5f, if (ccOpenFromTop) 0f else 1f),
-            ),
-        exit = fadeOut(tween(140)) +
-            slideOutVertically(tween(160, easing = FastOutSlowInEasing)) {
-                if (ccOpenFromTop) -it / 10 else it / 8
-            } +
-            scaleOut(
-                tween(160, easing = FastOutSlowInEasing),
-                targetScale = 0.95f,
-                transformOrigin = TransformOrigin(if (ccFromTopBar) 0.9f else 0.5f, if (ccOpenFromTop) 0f else 1f),
-            ),
+        enter = ccMotion.enter(),
+        exit = ccMotion.exit(),
         modifier = ccAnchorModifier,
     ) {
         WorkspaceControlCenterHost(
@@ -324,7 +492,7 @@ internal fun BoxScope.WorkspaceOverlayHost(
     )
 
     // Desktop Liquid Glass Widget / Plugin Store Modal
-    if (ui.showWidgetStore) {
+    if (ui.showWidgetStore && !ui.stageRequested) {
         val widgetInstances by DesktopWidgetStore.instancesFlow.collectAsState()
         val storeMaxH = (maxHeight - (effectiveTopBarDp + effectiveDockInsetDp + 28f).dp)
             .coerceAtLeast(320.dp)
@@ -357,13 +525,18 @@ internal fun BoxScope.WorkspaceOverlayHost(
                 bridge = BridgeClient,
                 uiState = ui,
                 initialCategory = ui.dexSettingsInitialCategory,
+                onPickCustomWallpaper = onPickCustomWallpaper,
                 onOpenWidgetStore = {
-                    ui.closeDexSettings()
-                    ui.showWidgetStore = true
+                    if (!ui.stageRequested) {
+                        ui.closeDexSettings()
+                        ui.showWidgetStore = true
+                    }
                 },
                 onToggleWidgetEdit = {
-                    ui.closeDexSettings()
-                    ui.isWidgetEditMode = !ui.isWidgetEditMode
+                    if (!ui.stageRequested) {
+                        ui.closeDexSettings()
+                        ui.isWidgetEditMode = !ui.isWidgetEditMode
+                    }
                 },
                 onOpenKeyBindings = {
                     ui.closeDexSettings()
@@ -394,20 +567,23 @@ internal fun BoxScope.WorkspaceOverlayHost(
         }
     }
 
-    // Mission Control / Exposé Multi-Window Overview Overlay
-    if (ui.showExposeOverview) {
-        Box(modifier = Modifier.fillMaxSize().zIndex(10_030f)) {
-            WorkspaceExposeHost(
-                ui = ui,
-                canvasW = canvasW,
-                canvasH = canvasH,
-                densityVal = densityVal,
-                effectiveDockInsetDp = effectiveDockInsetDp,
-                effectiveTopBarDp = effectiveTopWorkInsetDp,
-                isCompactWidth = isCompactWidth,
-                onOpenConsole = onOpenConsole,
-            )
-        }
+    // Keep the presentation clock outside the conditional host: the first open starts at zero.
+    ExposeOverviewFrame(
+        isOpen = ui.showExposeOverview,
+        hasReturning = ui.exposeMotion.hasReturning,
+        modifier = Modifier.fillMaxSize().zIndex(10_030f),
+    ) { presentation ->
+        WorkspaceExposeHost(
+            ui = ui,
+            canvasW = canvasW,
+            canvasH = canvasH,
+            densityVal = densityVal,
+            effectiveDockInsetDp = effectiveDockInsetDp,
+            effectiveTopBarDp = effectiveTopWorkInsetDp,
+            isCompactWidth = isCompactWidth,
+            onOpenConsole = onOpenConsole,
+            presentation = presentation,
+        )
     }
 
     // Offline guard if daemon disconnected
@@ -458,7 +634,7 @@ private fun BoxScope.WorkspaceNotificationsHost(
     hasFullscreenWindow: Boolean,
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberDesktopCommandScope()
     val scene by BridgeClient.sceneFlow.collectAsState()
     val notifications by io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.notificationsFlow.collectAsState()
     val liveNotificationBanner by io.github.lengsukq.opaldesk.notifications.OpalNotificationStore.bannerFlow.collectAsState()
@@ -503,26 +679,14 @@ private fun BoxScope.WorkspaceNotificationsHost(
     val ncVerticalReserveDp = if (ncOpenFromTop) ncTopPadDp + 24f else effectiveTopBarDp + ncBottomPadDp + 20f
     val ncMaxH = (maxHeight - ncVerticalReserveDp.dp).coerceAtLeast(240.dp)
 
+    val ncMotion = AnchoredPanelMotion(
+        if (ncOpenFromTop) DockPosition.TOP else if (dockVisible && !dockCustom.orbMode) effectiveDockPos else DockPosition.BOTTOM,
+        ncFromTopBar,
+    )
     AnimatedVisibility(
         visible = ui.showNotificationCenter && !hasFullscreenWindow,
-        enter = fadeIn(tween(180)) +
-            slideInVertically(tween(220, easing = FastOutSlowInEasing)) {
-                if (ncOpenFromTop) -it / 8 else it / 6
-            } +
-            scaleIn(
-                tween(220, easing = FastOutSlowInEasing),
-                initialScale = 0.94f,
-                transformOrigin = TransformOrigin(if (ncFromTopBar) 0.9f else 0.5f, if (ncOpenFromTop) 0f else 1f),
-            ),
-        exit = fadeOut(tween(140)) +
-            slideOutVertically(tween(160, easing = FastOutSlowInEasing)) {
-                if (ncOpenFromTop) -it / 10 else it / 8
-            } +
-            scaleOut(
-                tween(160, easing = FastOutSlowInEasing),
-                targetScale = 0.95f,
-                transformOrigin = TransformOrigin(if (ncFromTopBar) 0.9f else 0.5f, if (ncOpenFromTop) 0f else 1f),
-            ),
+        enter = ncMotion.enter(),
+        exit = ncMotion.exit(),
         modifier = ncAnchorModifier,
     ) {
         DesktopNotificationCenterPopover(
@@ -572,7 +736,7 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
     onExitDesktop: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val scope = rememberDesktopCommandScope()
     val status by BridgeClient.statusFlow.collectAsState()
     val scene by BridgeClient.sceneFlow.collectAsState()
     val remote by BridgeClient.remoteStatusFlow.collectAsState()
@@ -688,28 +852,15 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
                 pkg = pkg,
                 appLabel = appLabel,
                 currentCustomDpi = working.appCustomDpis[pkg] ?: 0,
-                globalCustomDpi = working.globalCustomDpi,
-                effectiveWindowDpi = scene.windows.firstOrNull { it.pkg == pkg && it.focused }?.contentDpi
-                    ?: scene.windows.firstOrNull { it.pkg == pkg }?.contentDpi ?: 0,
-                currentTopCropDp = working.appTopCropDps[pkg] ?: 0,
-                onPreviewTopCrop = { dp -> ui.previewAppTopCrop(pkg, dp) },
-                onApply = { nextDpi, nextCropDp ->
-                    if (ui.editingAppDpiTarget == dpiTarget && dpiTarget != null &&
-                        nextCropDp != (io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.stateFlow.value.workingConfig.appTopCropDps[pkg] ?: 0)
-                    ) {
-                        io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.setWorkingAppTopCropDp(pkg, nextCropDp)
-                    }
-                    // Re-applying the same override is a dismissal, not a display resize.
+                baseDpi = scene.canvasDpi,
+                globalScalePercent = if (working.globalCustomDpi > 0)
+                    io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.appScalePercent(working.globalCustomDpi, scene.canvasDpi)
+                    else working.windowDpiScalePct,
+                onChange = { nextDpi ->
                     if (ui.editingAppDpiTarget == dpiTarget && dpiTarget != null &&
                         nextDpi != (io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.stateFlow.value.workingConfig.appCustomDpis[pkg] ?: 0)
                     ) {
                         BridgeClient.setAppCustomDpiAsync(ctx, pkg, nextDpi)
-                        val tip = if (nextDpi > 0) {
-                            ctx.getString(R.string.workspace_app_dpi_applied, nextDpi, appLabel)
-                        } else {
-                            ctx.getString(R.string.display_dpi_reset_toast, appLabel)
-                        }
-                        Toast.makeText(ctx, tip, Toast.LENGTH_SHORT).show()
                     }
                 },
                 onDismiss = {
@@ -730,8 +881,8 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
             title = stringResource(R.string.workspace_exit_dex_title),
             subtitle = stringResource(R.string.workspace_exit_dex_sub),
             confirmLabel = stringResource(R.string.exit_app_save_and_exit),
-            openWindowCount = scene.windows.size,
-            busy = ui.savingOnExit,
+            openWindowCount = scene.windows.size + ui.stage.groups?.groups.orEmpty().sumOf { it.deferred.size },
+            busy = ui.savingOnExit || ui.stage.busy,
             onDismiss = { if (!ui.savingOnExit) ui.showExitSlotModal = false },
             onExitWithoutSaving = {
                 if (!ui.savingOnExit) {
@@ -742,6 +893,7 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
             onSaveToSlotAndExit = { slotId, saveLayout ->
                 if (!ui.savingOnExit) {
                     ui.savingOnExit = true
+                    val stageSnapshot = captureStageSlot(ui, scene, ctx)
                     scope.launch(Dispatchers.IO) {
                         BridgeClient.pullDaemonWindowBoundsSync()
                         val saved = io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.saveWorkingToSlot(
@@ -750,6 +902,7 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
                             scene = scene,
                             saveCurrentLayout = saveLayout,
                             bindTargetKey = currentTargetKey,
+                            stageSnapshot = stageSnapshot,
                         )
                         withContext(Dispatchers.Main) {
                             ui.savingOnExit = false
@@ -771,4 +924,30 @@ private fun BoxScope.WorkspaceUtilityModalsHost(
             modifier = Modifier.zIndex(10_060f),
         )
     }
+}
+
+
+/** Menu-bar and Dock popovers travel toward their actual anchor, including vertical Docks. */
+private class AnchoredPanelMotion(private val edge: DockPosition, private val topBar: Boolean) {
+    private val origin = when (edge) {
+        DockPosition.TOP -> TransformOrigin(if (topBar) .9f else .5f, 0f)
+        DockPosition.BOTTOM -> TransformOrigin(.5f, 1f)
+        DockPosition.LEFT -> TransformOrigin(0f, .5f)
+        DockPosition.RIGHT -> TransformOrigin(1f, .5f)
+    }
+    private fun offset(width: Int, height: Int, divisor: Int): IntOffset = when (edge) {
+        DockPosition.TOP -> IntOffset(0, -height / divisor)
+        DockPosition.BOTTOM -> IntOffset(0, height / divisor)
+        DockPosition.LEFT -> IntOffset(-width / divisor, 0)
+        DockPosition.RIGHT -> IntOffset(width / divisor, 0)
+    }
+    fun enter(): EnterTransition =
+        fadeIn(tween(DesktopMotion.ENTER, easing = DesktopMotion.Ease)) +
+            slideIn(tween(DesktopMotion.ENTER, easing = DesktopMotion.Ease)) { offset(it.width, it.height, 18) } +
+            scaleIn(tween(DesktopMotion.ENTER, easing = DesktopMotion.Ease), initialScale = .98f, transformOrigin = origin)
+
+    fun exit(): ExitTransition =
+        fadeOut(tween(DesktopMotion.EXIT, easing = DesktopMotion.Ease)) +
+            slideOut(tween(DesktopMotion.EXIT, easing = DesktopMotion.Ease)) { offset(it.width, it.height, 24) } +
+            scaleOut(tween(DesktopMotion.EXIT, easing = DesktopMotion.Ease), targetScale = .98f, transformOrigin = origin)
 }

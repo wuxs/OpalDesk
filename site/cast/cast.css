@@ -832,6 +832,28 @@ body.desktop-app .hero-copy p {
   pointer-events: auto;
   transform: translateX(-50%) translateY(0);
 }
+.stage-toolbar.toolbar-moved,
+.stage-toolbar.toolbar-moved:hover,
+.stage-toolbar.toolbar-moved:focus-within,
+.stage-toolbar.toolbar-moved.dimmed,
+.stage-reveal-handle.toolbar-moved {
+  transform: none;
+}
+.tb-drag-grip {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 25px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: #cbd5e1;
+  cursor: grab;
+  touch-action: none;
+}
+.tb-drag-grip:active { cursor: grabbing; }
+.tb-drag-grip svg { width: 15px; height: 15px; fill: currentColor; }
+.stage-popover.toolbar-moved { transform: none; max-height: calc(100dvh - 16px); overflow-y: auto; }
 
 .tb-left {
   display: flex;
@@ -2026,6 +2048,38 @@ body.desktop-app .hero-copy p {
 }
 
 /* File Manager, 3-Tab Storage Analyzer & APK Installer Modal */
+.fm-device-workspace {
+  position: fixed;
+  width: min(860px, calc(100vw - 16px));
+  max-height: calc(100vh - 60px);
+  z-index: 42;
+}
+.fm-device-workspace.fm-workspace-front { z-index: 43; }
+.fm-device-workspace:has([data-file-control="fileManagerOverlay"][hidden]) { display: none; }
+.fm-device-workspace > .stage-overlay {
+  position: relative;
+  inset: auto;
+  background: transparent;
+  backdrop-filter: none;
+  display: block;
+}
+.fm-device-workspace .fm-modal-card {
+  width: 100%;
+  max-width: none;
+  max-height: calc(100vh - 96px);
+  box-sizing: border-box;
+  box-shadow: 0 10px 48px rgba(0,0,0,.35);
+}
+.fm-device-workspace .fm-modal-card > .pop-head { cursor: move; touch-action: none; }
+.fm-device-workspace > [data-file-control="fmPreviewOverlay"] {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0,0,0,.55);
+  z-index: 1;
+}
+.fm-device-workspace > .stage-overlay[hidden] { display: none; }
 .fm-modal-card {
   width: min(860px, 94vw);
   max-height: 88vh;
@@ -2045,6 +2099,20 @@ body.desktop-app .hero-copy p {
 .fm-status-banner.tone-ok { background: var(--emerald-soft); color: var(--emerald); }
 .fm-status-banner.tone-warn { background: var(--amber-soft); color: var(--amber); }
 .fm-status-banner.tone-error { background: var(--danger-soft); color: var(--danger); }
+.fm-transfer-dialog {
+  width: min(620px, 92vw);
+  max-height: 85vh;
+  box-sizing: border-box;
+  border-radius: 18px;
+  padding: 18px;
+  color: var(--text-primary);
+  border: 1px solid var(--glass-rim);
+}
+.fm-transfer-dialog::backdrop { background: rgba(0,0,0,.5); }
+.fm-transfer-list { display: grid; gap: 8px; max-height: 62vh; overflow: auto; }
+.fm-transfer-row { display: grid; gap: 6px; padding: 10px; border: 1px solid var(--glass-rim); border-radius: 12px; overflow-wrap: anywhere; }
+.fm-transfer-row progress { width: 100%; accent-color: var(--accent); }
+.fm-transfer-row small { color: var(--text-secondary); }
 .fm-pane {
   display: flex;
   flex-direction: column;

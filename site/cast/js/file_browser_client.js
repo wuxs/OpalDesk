@@ -203,10 +203,11 @@ export function getStorageCategoryMeta(name) {
  * Pure protocol RPC + streaming pull/upload/APK install client.
  */
 export class OpalFileBrowserClient {
-  constructor({ sendFrame, getBufferedAmount = null, timeoutMs = DEFAULT_RPC_TIMEOUT_MS } = {}) {
+  constructor({ sendFrame, getBufferedAmount = null, timeoutMs = DEFAULT_RPC_TIMEOUT_MS, uploadIdleMs = 60000 } = {}) {
     this.sendFrame = sendFrame;
     this.getBufferedAmount = typeof getBufferedAmount === 'function' ? getBufferedAmount : null;
     this.timeoutMs = timeoutMs;
+    this.uploadIdleMs = uploadIdleMs;
     this.nextRequestId = 1;
     this.nextTransferId = 10_000;
     this.nextInstallId = 1;
@@ -235,7 +236,7 @@ export class OpalFileBrowserClient {
         this.pendingRpc.delete(requestId);
         reject(new Error(`文件操作超时 (${payloadObj.op})`));
       }, timeoutMs);
-      this.pendingRpc.set(requestId, { resolve, reject, timer, op: payloadObj.op });
+      this.pendingRpc.set(requestId, { resolve, reject, timer, op: payloadObj.op, transferId: payloadObj.transferId });
       const sent = this.sendFrame(TYPE_FILE_OP_REQUEST, 0, payload);
       if (sent === false) {
         clearTimeout(timer);
@@ -299,18 +300,26 @@ export class OpalFileBrowserClient {
    * Callers can supply `onChunk(uint8Array, meta)` to stream straight to disk (Windows Tauri),
    * or omit `onChunk` to collect chunks in memory and receive `{ name, totalSize, bytes }`.
    */
-  async pullFile(remotePath, { onStart, onChunk, onProgress } = {}) {
+  async pullFile(remotePath, { onStart, onChunk, onProgress, resume = null } = {}) {
     this._requireSender();
     const normPath = normalizeRemotePath(remotePath);
     const transferId = this.nextTransferId++;
+    if (resume && (!onChunk || !Number.isSafeInteger(resume.offset) || resume.offset <= 0 ||
+        !Number.isSafeInteger(resume.total) || resume.total < resume.offset ||
+        resume.total > 4 * 1024 ** 3 || !/^[a-f0-9]{64}$/.test(resume.prefix || ''))) {
+      throw new Error('Invalid download checkpoint');
+    }
 
     const pullPromise = new Promise((resolve, reject) => {
       const state = {
         transferId,
         remotePath: normPath,
         fileName: normPath.split('/').pop() || 'download.bin',
-        totalSize: 0,
-        receivedBytes: 0,
+        totalSize: resume?.total || 0,
+        receivedBytes: resume?.offset || 0,
+        resume,
+        confirmed: false,
+        timer: null,
         chunks: onChunk ? null : [],
         started: false,
         onStart,
@@ -322,22 +331,48 @@ export class OpalFileBrowserClient {
         sinkChain: Promise.resolve(),
       };
       this.activePulls.set(transferId, state);
+      this._touchPull(state);
     });
     // Prevent unhandledRejection if reset() rejects pullPromise while awaiting _sendFileOp.
     pullPromise.catch(() => {});
 
     try {
-      const resp = await this._sendFileOp({ op: 'pull', path: normPath, transferId });
-      if (!resp.ok) {
-        this.activePulls.delete(transferId);
-        throw new Error(resp.error || '发起文件下载失败');
-      }
+      const resp = await this._sendFileOp({
+        op: resume ? 'pull_resume' : 'pull', path: normPath, transferId,
+        ...(resume ? { newPath: `${resume.offset}:${resume.total}:${resume.prefix}` } : {}),
+      }, resume ? Math.max(this.timeoutMs, 120000) : this.timeoutMs);
+      if (!resp.ok) throw new Error(resp.error || '发起文件下载失败');
     } catch (err) {
-      this.activePulls.delete(transferId);
+      const state = this.activePulls.get(transferId);
+      if (state) {
+        this._failPull(state, err);
+      }
+      await pullPromise.catch(() => {});
       throw err;
     }
 
     return pullPromise;
+  }
+
+  _touchPull(state) {
+    clearTimeout(state.timer);
+    state.timer = setTimeout(() => this._failPull(state, new Error('Download interrupted (timeout)')),
+      state.resume && !state.confirmed ? Math.max(this.timeoutMs, 120000) : this.timeoutMs);
+  }
+
+  _failPull(state, error) {
+    if (this.activePulls.get(state.transferId) !== state) return;
+    this.activePulls.delete(state.transferId);
+    clearTimeout(state.timer);
+    // Do not let the retry race disk writes already enqueued by the old socket.
+    state.sinkChain.then(() => state.reject(error), () => state.reject(error));
+  }
+
+  _observePullSink(state) {
+    state.sinkChain.catch(error => {
+      error.resumeRejected = true;
+      this._failPull(state, error);
+    });
   }
 
   async _waitForUploadBackpressure(transferId) {
@@ -351,7 +386,7 @@ export class OpalFileBrowserClient {
    * Uploads a browser `File` (or `{ name, size, arrayBuffer }`) via `0x28` chunk frames,
    * streaming slices from disk when `file.slice` is available and applying socket backpressure.
    */
-  async uploadFile(file, { remoteName = '', onProgress } = {}) {
+  async uploadFile(file, { remoteName = '', onProgress, resume = null } = {}) {
     this._requireSender();
     const transferId = this.nextTransferId++;
     const fileName = String(remoteName || file.name || `upload_${transferId}.bin`);
@@ -359,12 +394,46 @@ export class OpalFileBrowserClient {
     const fallbackBuf = canSlice ? null : new Uint8Array(await file.arrayBuffer());
     const totalSize = canSlice ? Math.max(0, Math.round(Number(file.size))) : fallbackBuf.byteLength;
 
-    const ackPromise = new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+    let offset = 0;
+    let prepared = false;
+    if (resume) {
+      if (!/^[a-f0-9]{64}$/.test(resume.token || '') || !/^[a-f0-9]{64}$/.test(resume.hash || '')) {
+        throw new Error('Invalid upload checkpoint');
+      }
+      try {
+        const response = await this._sendFileOp({
+          op: 'upload_prepare', path: fileName, transferId,
+          newPath: `${resume.token}:${totalSize}:${resume.hash}`,
+        }, 120000);
+        if (!response.ok) throw new Error(response.error || 'Upload preparation failed');
+        if (response.op === 'upload_complete' && response.totalSize === totalSize) {
+          onProgress?.(totalSize, totalSize);
+          return { transferId, remotePath: response.path, fileName };
+        }
+        if (response.op !== 'upload_prepare' || !Number.isSafeInteger(response.totalSize) ||
+            response.totalSize < 0 || response.totalSize > totalSize) throw new Error('Invalid upload offset');
+        offset = response.totalSize;
+        prepared = true;
+      } catch (error) {
+        // Only an explicitly unsupported first request can use the legacy
+        // protocol. Never restart silently after a resumable job was created.
+        if (!resume.allowLegacy || !String(error?.message || '').includes('Unsupported file op: upload_prepare')) throw error;
+      }
+    }
+    const touchUpload = () => {
+      const entry = this.activeUploads.get(transferId);
+      if (!entry) return;
+      clearTimeout(entry.timer);
+      entry.timer = setTimeout(() => {
         this.activeUploads.delete(transferId);
-        reject(new Error(`文件上传确认超时 (${fileName})`));
-      }, 60_000);
-      this.activeUploads.set(transferId, { resolve, reject, timer, fileName });
+        const error = new Error(`文件上传确认超时 (${fileName})`);
+        error.uploadOutcomeUnknown = true;
+        entry.reject(error);
+      }, this.uploadIdleMs);
+    };
+    const ackPromise = new Promise((resolve, reject) => {
+      this.activeUploads.set(transferId, { resolve, reject, timer: null, fileName });
+      touchUpload();
     });
     // Prevent unhandledRejection if reset() or send failure aborts before returning ackPromise.
     ackPromise.catch(() => {});
@@ -375,20 +444,23 @@ export class OpalFileBrowserClient {
         clearTimeout(entry.timer);
         this.activeUploads.delete(transferId);
       }
-      throw new Error(msg);
+      const error = new Error(msg);
+      error.uploadOutcomeUnknown = true;
+      throw error;
     };
 
-    const sentStart = this.sendFrame(
-      TYPE_FILE_TRANSFER_CHUNK,
-      0,
-      encodeFileTransferChunk(transferId, FILE_FLAG_START, { fileName, totalSize })
-    );
-    if (sentStart === false) {
-      cancelUpload('当前连接不可用，无法上传文件');
+    if (!prepared) {
+      const sentStart = this.sendFrame(
+        TYPE_FILE_TRANSFER_CHUNK,
+        0,
+        encodeFileTransferChunk(transferId, FILE_FLAG_START, { fileName, totalSize })
+      );
+      if (sentStart === false) cancelUpload('当前连接不可用，无法上传文件');
     }
+    onProgress?.(offset, totalSize);
 
     try {
-      for (let offset = 0; offset < totalSize; offset += UPLOAD_CHUNK_BYTES) {
+      for (; offset < totalSize; offset += UPLOAD_CHUNK_BYTES) {
         if (!this.activeUploads.has(transferId)) {
           return ackPromise;
         }
@@ -407,6 +479,7 @@ export class OpalFileBrowserClient {
         if (sentData === false) {
           cancelUpload(`连接已中断，上传 ${fileName} 失败`);
         }
+        touchUpload();
         if (onProgress) onProgress(end, totalSize);
         await this._waitForUploadBackpressure(transferId);
         if (offset % (UPLOAD_CHUNK_BYTES * 4) === 0) {
@@ -417,6 +490,7 @@ export class OpalFileBrowserClient {
       if (!this.activeUploads.has(transferId)) {
         return ackPromise;
       }
+      touchUpload();
       const sentEnd = this.sendFrame(TYPE_FILE_TRANSFER_CHUNK, 0, encodeFileTransferChunk(transferId, FILE_FLAG_END));
       if (sentEnd === false) {
         cancelUpload(`连接已中断，无法完成上传 ${fileName}`);
@@ -502,6 +576,19 @@ export class OpalFileBrowserClient {
     if (!pending) return;
     clearTimeout(pending.timer);
     this.pendingRpc.delete(resp.requestId);
+    const pull = this.activePulls.get(pending.transferId);
+    if (pull && (pending.op === 'pull' || pending.op === 'pull_resume')) {
+      if (!resp.ok || (pull.resume && (resp.op !== 'pull_resume' || resp.totalSize !== pull.resume.total))) {
+        const error = new Error(resp.error || 'Resume not confirmed; restart download');
+        error.resumeRejected = Boolean(pull.resume);
+        this._failPull(pull, error);
+        pending.reject(error);
+        return;
+      }
+      pull.confirmed = true;
+      pull.totalSize = resp.totalSize;
+      this._touchPull(pull);
+    }
     pending.resolve(resp);
   }
 
@@ -514,12 +601,23 @@ export class OpalFileBrowserClient {
     }
     const state = this.activePulls.get(chunk.transferId);
     if (!state) return;
+    this._touchPull(state);
 
     const flags = chunk.chunkFlags;
     if ((flags & FILE_FLAG_ABORT) !== 0) {
-      this.activePulls.delete(chunk.transferId);
       const err = new Error(chunk.abortErrorMessage || '手机端中断了文件下载');
-      state.sinkChain = state.sinkChain.then(() => state.reject(err), () => state.reject(err));
+      err.resumeRejected = true;
+      this._failPull(state, err);
+      return;
+    }
+
+    if (!state.confirmed || chunk.totalSize !== state.totalSize ||
+        (!state.started && (flags & FILE_FLAG_START) === 0) ||
+        (state.started && (flags & FILE_FLAG_START) !== 0) ||
+        state.receivedBytes + (chunk.data?.byteLength || 0) > state.totalSize) {
+      const error = new Error('Invalid download chunk or missing confirmation');
+      error.resumeRejected = true;
+      this._failPull(state, error);
       return;
     }
 
@@ -554,8 +652,16 @@ export class OpalFileBrowserClient {
       }
     }
 
+    this._observePullSink(state);
     if ((flags & FILE_FLAG_END) !== 0) {
+      if (state.receivedBytes !== state.totalSize) {
+        const error = new Error('Download size mismatch');
+        error.resumeRejected = true;
+        this._failPull(state, error);
+        return;
+      }
       this.activePulls.delete(chunk.transferId);
+      clearTimeout(state.timer);
       state.sinkChain
         .then(() => {
           let bytes = null;
@@ -638,10 +744,7 @@ export class OpalFileBrowserClient {
       p.reject(err);
     }
     this.pendingRpc.clear();
-    for (const [, p] of this.activePulls) {
-      p.reject(err);
-    }
-    this.activePulls.clear();
+    for (const p of this.activePulls.values()) this._failPull(p, err);
     for (const [, p] of this.activeUploads) {
       clearTimeout(p.timer);
       p.reject(err);

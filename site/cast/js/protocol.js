@@ -3,7 +3,7 @@
  * Byte-for-byte compatible with bridge `OpalCastProtocol.java` and macOS `OpalCastFrame.swift`.
  */
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 export const HEADER_SIZE = 18;
 export const MAGIC_BYTES = new Uint8Array([0x4f, 0x50, 0x44, 0x31]); // "OPD1"
 export const MAX_PAYLOAD_LEN = 16 * 1024 * 1024;
@@ -93,6 +93,7 @@ export const TEXT_MODE_COMMIT_PASTE = 0;
 export const TEXT_MODE_SET_CLIPBOARD_ONLY = 1;
 
 export const SYS_HOME = 1;
+export const SYS_HOME_EXIT_FULLSCREEN_ONLY = 1;
 export const SYS_BACK = 2;
 export const SYS_RECENTS = 3;
 export const SYS_TOGGLE_DISPLAY_MODE = 4;
@@ -253,7 +254,7 @@ export function resolveAutoCodecPreference({ hevcSupported = false, savedCodec =
 }
 
 export function encodeHello({
-  clientName = 'OpalDesk Web',
+  clientName = 'OpalCast Web',
   clientId = '',
   preferredCodec = 'h264',
   width = 1920,
@@ -264,6 +265,7 @@ export function encodeHello({
   displayMode = DISPLAY_MODE_DEX,
   audioEnabled = true,
   authToken = '',
+  pinCode = '',
   transportHint = 'wifi_tls',
   clientPlatform = 'web',
   sessionRole = SESSION_ROLE_DESKTOP,
@@ -288,7 +290,7 @@ export function encodeHello({
     displayMode,
     audioEnabled: Boolean(audioEnabled),
     authToken,
-    pinCode: '',
+    pinCode,
     transportHint,
     clientPlatform,
     sessionRole,

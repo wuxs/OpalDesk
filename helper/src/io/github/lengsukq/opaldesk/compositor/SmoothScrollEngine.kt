@@ -220,8 +220,6 @@ internal object WindowSmoothScrollDispatcher {
             xs = floatArrayOf(mappedX),
             ys = floatArrayOf(mappedY),
             pressures = floatArrayOf(0f),
-            nativeMouse = BridgeClient.sceneFlow.value.windows.firstOrNull { it.windowId == windowId }
-                ?.let { prefersNativeMouse(it.pkg) } == true,
         )
     }
 }

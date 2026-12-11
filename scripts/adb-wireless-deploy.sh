@@ -42,6 +42,16 @@ case "$MODE" in
     "$ADB" devices -l
     "$ADB" mdns services
     ;;
+  screenshot)
+    ensure_connected
+    OUT="$PWD/build/device-screenshot.png"
+    mkdir -p "$(dirname "$OUT")"
+    TMP="${OUT}.tmp"
+    "$ADB" -s "$TARGET" exec-out screencap -p > "$TMP"
+    test -s "$TMP"
+    mv "$TMP" "$OUT"
+    echo "WROTE $OUT"
+    ;;
   status)
     ensure_connected
     echo "=== PACKAGES ==="
@@ -69,6 +79,20 @@ case "$MODE" in
     echo "=== DAEMON ==="
     "$ADB" -s "$TARGET" shell "pgrep -af 'app_process.*OpalDeskDaemon' || ps -ef | grep -i OpalDeskDaemon | grep -v grep" || true
     ;;
+  diag-window)
+    ensure_connected
+    OUT="$PWD/build/diag-window.txt"
+    mkdir -p "$(dirname "$OUT")"
+    {
+      echo "=== DISPLAYS ==="
+      "$ADB" -s "$TARGET" shell dumpsys display
+      echo "=== ACTIVITIES ==="
+      "$ADB" -s "$TARGET" shell dumpsys activity activities
+      echo "=== WINDOW DISPLAYS ==="
+      "$ADB" -s "$TARGET" shell dumpsys window displays
+    } > "$OUT" 2>&1
+    echo "WROTE $OUT ($(wc -l < "$OUT") lines)"
+    ;;
   diag-ime)
     ensure_connected
     OUT="/Volumes/Su-SSD/Code/OpalDesk/build/diag-ime.txt"
@@ -77,7 +101,7 @@ case "$MODE" in
       echo "=== SETTINGS IME ==="
       "$ADB" -s "$TARGET" shell "echo default=\$(settings get secure default_input_method); echo enabled=\$(settings get secure enabled_input_methods); echo show_hard_kbd=\$(settings get secure show_ime_with_hard_keyboard)" || true
       echo "=== DAEMON LOG (tail 120) ==="
-      "$ADB" -s "$TARGET" shell "tail -n 120 /data/local/tmp/opaldesk.log 2>/dev/null || true"
+      "$ADB" -s "$TARGET" shell "tail -n 120 /data/local/tmp/opaldesk/logs/opaldesk.log 2>/dev/null || true"
       echo "=== DUMPSYS INPUT_METHOD (key fields) ==="
       "$ADB" -s "$TARGET" shell "dumpsys input_method | grep -E 'mCurMethodId|mCurClient|mCurFocusedWindow|mCurFocusedWindowClient|mInputShown|mImeWindowVis|mDisplayId|mCurrentUserId|OpalYuyan|opaldesk|mCurFocusedWindowSoftInputMode|mShowRequested|mShowForced' | head -n 60" || true
       echo "=== DUMPSYS INPUT (focused + keyboards) ==="
@@ -90,7 +114,7 @@ case "$MODE" in
     echo "WROTE $OUT ($(wc -l < "$OUT") lines)"
     ;;
   *)
-    echo "Usage: $0 {pair|status|install-main|install-ime|start-daemon|diag-ime} [target]" >&2
+    echo "Usage: $0 {pair|status|screenshot|install-main|install-ime|start-daemon|diag-window|diag-ime} [target]" >&2
     exit 1
     ;;
 esac

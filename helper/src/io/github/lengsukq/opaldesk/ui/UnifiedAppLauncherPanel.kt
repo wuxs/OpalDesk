@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -52,9 +53,9 @@ import java.text.Collator
 import java.util.Locale
 import kotlin.math.abs
 
-private val APP_TILE_SHAPE = RoundedCornerShape(16.dp)
+private val APP_TILE_SHAPE = OpalShapes.card
 private val APP_ICON_SHAPE = RoundedCornerShape(14.dp)
-private val LAUNCHER_PANEL_SHAPE = RoundedCornerShape(24.dp)
+private val LAUNCHER_PANEL_SHAPE = OpalShapes.panel
 
 /**
  * Unified app entry shared identically by both Local/External DeX App Drawer
@@ -313,11 +314,14 @@ fun UnifiedAppLauncherPanel(
                 }
             }
             else -> {
+                val gridState = rememberLazyGridState()
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Adaptive(minSize = 84.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false),
+                        .weight(1f, fill = false)
+                        .desktopMouseWheel(gridState),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -364,8 +368,9 @@ fun UnifiedAppLauncherPanel(
                             Box(contentAlignment = Alignment.Center) {
                                 val resolvedIcon = icon
                                 if (resolvedIcon != null) {
-                                    Image(
+                                    io.github.lengsukq.opaldesk.ui.DesktopStyledAppIcon(
                                         bitmap = resolvedIcon,
+                                        preserveProfileBadge = app.userId > 0,
                                         contentDescription = app.label,
                                         filterQuality = FilterQuality.Medium,
                                         modifier = Modifier

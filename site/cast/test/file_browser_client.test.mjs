@@ -28,6 +28,86 @@ import {
 const te = new TextEncoder();
 const td = new TextDecoder();
 
+test('upload prepare honors an existing completion without transmitting file chunks', async () => {
+  const sent = [];
+  const client = new OpalFileBrowserClient({ sendFrame: (type, flags, payload) => {
+    sent.push({ type, flags, payload }); return true;
+  } });
+  const file = new Blob(['abcdef']);
+  const result = client.uploadFile(file, { remoteName: '/sdcard/Download/data.txt', resume: { token: 'a'.repeat(64), hash: 'b'.repeat(64) } });
+  const request = JSON.parse(td.decode(sent[0].payload));
+  assert.equal(request.op, 'upload_prepare');
+  client.handleFrame({ type: TYPE_FILE_OP_RESPONSE, payload: te.encode(JSON.stringify({ requestId: request.requestId, op: 'upload_complete', ok: true, totalSize: 6, path: request.path })) });
+  assert.equal((await result).remotePath, request.path);
+  assert.equal(sent.length, 1);
+});
+
+test('download resume confirms the operation before accepting suffix bytes', async () => {
+  let request;
+  const client = new OpalFileBrowserClient({ sendFrame: (_, __, payload) => {
+    request = JSON.parse(td.decode(payload)); return true;
+  }, timeoutMs: 500 });
+  const chunks = [];
+  const resume = { offset: 3, total: 6, prefix: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' };
+  const pull = client.pullFile('/sdcard/data.txt', { resume, onChunk: bytes => chunks.push(bytes) });
+  assert.equal(request.op, 'pull_resume');
+  assert.equal(request.newPath, '3:6:' + resume.prefix);
+  client.handleFrame({ type: TYPE_FILE_OP_RESPONSE, payload: te.encode(JSON.stringify({
+    requestId: request.requestId, op: 'pull_resume', ok: true, totalSize: 6
+  })) });
+  client.handleFrame({ type: TYPE_FILE_PULL_CHUNK, payload: encodeFilePullChunk({
+    transferId: request.transferId, chunkFlags: FILE_FLAG_START | FILE_FLAG_DATA | FILE_FLAG_END,
+    totalSize: 6, data: te.encode('def')
+  }) });
+  assert.equal((await pull).receivedBytes, 6);
+  assert.equal(td.decode(Buffer.concat(chunks)), 'def');
+  const oldPeer = client.pullFile('/sdcard/data.txt', { resume, onChunk: () => assert.fail('Unexpected write') });
+  client.handleFrame({ type: TYPE_FILE_OP_RESPONSE, payload: te.encode(JSON.stringify({
+    requestId: request.requestId, op: 'pull', ok: true, totalSize: 6
+  })) });
+  await assert.rejects(oldPeer, /Resume not confirmed/);
+});
+
+test('disconnect does not settle a download until its old disk writes finish', async () => {
+  let request;
+  const client = new OpalFileBrowserClient({ sendFrame: (_, __, payload) => {
+    request = JSON.parse(td.decode(payload)); return true;
+  }, timeoutMs: 500 });
+  let release;
+  const writing = new Promise(resolve => { release = resolve; });
+  let settled = false;
+  const pull = client.pullFile('/sdcard/data.txt', { onChunk: () => writing });
+  pull.catch(() => { settled = true; });
+  client.handleFrame({ type: TYPE_FILE_OP_RESPONSE, payload: te.encode(JSON.stringify({
+    requestId: request.requestId, op: 'pull', ok: true, totalSize: 6
+  })) });
+  client.handleFrame({ type: TYPE_FILE_PULL_CHUNK, payload: encodeFilePullChunk({
+    transferId: request.transferId, chunkFlags: FILE_FLAG_START | FILE_FLAG_DATA,
+    totalSize: 6, data: te.encode('abc')
+  }) });
+  client.reset('Disconnected');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(settled, false);
+  release();
+  await assert.rejects(pull, /Disconnected/);
+});
+
+test('truncated downloads never complete successfully', async () => {
+  let request;
+  const client = new OpalFileBrowserClient({ sendFrame: (_, __, payload) => {
+    request = JSON.parse(td.decode(payload)); return true;
+  }, timeoutMs: 500 });
+  const pull = client.pullFile('/sdcard/data.txt');
+  client.handleFrame({ type: TYPE_FILE_OP_RESPONSE, payload: te.encode(JSON.stringify({
+    requestId: request.requestId, op: 'pull', ok: true, totalSize: 6
+  })) });
+  client.handleFrame({ type: TYPE_FILE_PULL_CHUNK, payload: encodeFilePullChunk({
+    transferId: request.transferId, chunkFlags: FILE_FLAG_START | FILE_FLAG_DATA | FILE_FLAG_END,
+    totalSize: 6, data: te.encode('abc')
+  }) });
+  await assert.rejects(pull, /size mismatch/);
+});
+
 test('file path helpers normalize, guard /sdcard root, classify & sort folders first', () => {
   assert.equal(normalizeRemotePath('/sdcard//Download/../DCIM/'), '/sdcard/DCIM');
   assert.equal(getParentRemotePath('/sdcard/DCIM/Camera'), '/sdcard/DCIM');

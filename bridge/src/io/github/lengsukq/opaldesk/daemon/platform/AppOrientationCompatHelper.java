@@ -88,9 +88,11 @@ public final class AppOrientationCompatHelper {
 
     public static String[] buildApplyCommand(int sdkInt, String pkg) {
         StringBuilder script = new StringBuilder();
-        script.append("am compat enable --no-kill ")
+        // Preserve app requests so the compositor can handle them. The per-display
+        // ignoreOrientationRequest remains enabled to protect other displays.
+        script.append("am compat disable --no-kill ")
                 .append(CHANGE_OVERRIDE_ANY_ORIENTATION_TO_USER).append(" \"$1\"; ");
-        script.append("am compat enable --no-kill ")
+        script.append("am compat disable --no-kill ")
                 .append(CHANGE_IGNORE_REQUESTED_ORIENTATION).append(" \"$1\"; ");
         script.append("am compat disable --no-kill ")
                 .append(CHANGE_OVERRIDE_UNDEFINED_ORIENTATION_TO_PORTRAIT).append(" \"$1\"");

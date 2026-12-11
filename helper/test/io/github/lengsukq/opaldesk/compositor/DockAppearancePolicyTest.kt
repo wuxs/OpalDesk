@@ -11,6 +11,20 @@ import org.junit.Test
 class DockAppearancePolicyTest {
 
     @Test
+    fun namedPresetsDoNotDoubleApplyLegacyStoredScale() {
+        val compact = io.github.lengsukq.opaldesk.prefs.DockSizePreset.COMPACT
+        val large = io.github.lengsukq.opaldesk.prefs.DockSizePreset.LARGE
+        val standard = io.github.lengsukq.opaldesk.prefs.DockSizePreset.STANDARD
+        assertEquals(0.85f, DockAppearancePolicy.effectiveScale(0.84f, compact), 0.0001f)
+        assertEquals(1.18f, DockAppearancePolicy.effectiveScale(1.20f, large), 0.0001f)
+        assertEquals(1.12f, DockAppearancePolicy.effectiveScale(1.12f, standard), 0.0001f)
+        assertEquals(
+            DockAppearancePolicy.computeEdgeInsetsDp(true, 1f, false, sizePreset = compact),
+            DockAppearancePolicy.computeEdgeInsetsDp(true, 0.84f, false, sizePreset = compact)
+        )
+    }
+
+    @Test
     fun sanitizeClampsOutOfRangeAndNonFiniteValues() {
         val sanitized = DockAppearancePolicy.sanitize(
             DockStyleConfig(visible = false, opacity = Float.NaN, scale = Float.POSITIVE_INFINITY),

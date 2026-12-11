@@ -276,6 +276,7 @@ export function domButtonsToAndroidMask(buttons) {
  */
 export function mapClientPointToRemote(rect, rw, rh, clientX, clientY) {
   if (!rect || rect.width <= 0 || rect.height <= 0 || rw <= 0 || rh <= 0) return null;
+  if (![rect.left, rect.top, rect.width, rect.height, rw, rh, clientX, clientY].every(Number.isFinite)) return null;
   const elemRatio = rect.width / rect.height;
   const videoRatio = rw / rh;
   let drawW = rect.width;

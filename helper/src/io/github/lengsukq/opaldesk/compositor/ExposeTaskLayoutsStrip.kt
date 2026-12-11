@@ -1,5 +1,7 @@
 package io.github.lengsukq.opaldesk.compositor
 
+import io.github.lengsukq.opaldesk.ui.OpalShapes
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -78,7 +80,7 @@ internal fun ExposeTaskLayoutsStrip(
 ) {
     var editingSave by remember { mutableStateOf(false) }
     var draftName by remember(suggestedSaveName) { mutableStateOf(suggestedSaveName) }
-    val panelShape = RoundedCornerShape(18.dp)
+    val panelShape = OpalShapes.panel
 
     Column(
         modifier = modifier
@@ -174,7 +176,7 @@ internal fun ExposeTaskLayoutsStrip(
         }
 
         if (presets.isEmpty()) {
-            val cardShape = RoundedCornerShape(14.dp)
+            val cardShape = OpalShapes.card
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -292,7 +294,7 @@ private fun PinCurrentTaskActionCard(
     openWindowCount: Int,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = OpalShapes.control
     Row(
         modifier = Modifier
             .widthIn(min = 148.dp, max = 184.dp)
@@ -331,7 +333,7 @@ private fun SavedTaskLayoutCard(
     onDelete: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val shape = RoundedCornerShape(14.dp)
+    val shape = OpalShapes.control
     Row(
         modifier = Modifier
             .width(236.dp)

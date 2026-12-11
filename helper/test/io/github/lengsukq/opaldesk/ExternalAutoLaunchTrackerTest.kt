@@ -8,6 +8,26 @@ import org.junit.Test
 
 class ExternalAutoLaunchTrackerTest {
     @Test
+    fun failedLaunchRetriesAreBoundedAndStaleCallbacksCannotCancelNewLaunch() {
+        val tracker = ExternalAutoLaunchTracker()
+        repeat(3) {
+            val token = tracker.beginLaunch(22, false)
+            assertTrue(token > 0)
+            assertTrue(tracker.failLaunch(22, token))
+            assertFalse(tracker.failLaunch(22, token))
+        }
+        assertFalse(tracker.shouldAutoProject(22, true))
+        val manual = tracker.beginLaunch(22, true)
+        assertTrue(tracker.markReady(22, manual))
+        assertFalse(tracker.failLaunch(22, manual))
+        val fallback = tracker.beginFallback(22, manual)
+        assertTrue(fallback > manual)
+        assertFalse(tracker.failLaunch(22, manual))
+        assertTrue(tracker.failLaunch(22, fallback))
+        assertTrue(tracker.shouldAutoProject(22, true))
+    }
+
+    @Test
     fun unrelatedVirtualDisplayRemovalDoesNotInvalidatePhysicalLaunch() {
         val tracker = ExternalAutoLaunchTracker()
         val token = tracker.beginLaunch(22, false)

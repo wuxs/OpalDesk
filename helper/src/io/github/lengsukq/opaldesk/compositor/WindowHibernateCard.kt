@@ -3,8 +3,6 @@ package io.github.lengsukq.opaldesk.compositor
 import android.content.Context
 import android.graphics.Bitmap
 import android.provider.Settings
-import android.util.LruCache
-import android.view.TextureView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,116 +31,7 @@ import io.github.lengsukq.opaldesk.protocol.BridgeProtocol
 import io.github.lengsukq.opaldesk.protocol.CompositorWindow
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalText
-import java.lang.ref.WeakReference
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
-
-/**
- * Lightweight registry of mounted live [TextureView]s so Mission Control / Exposé can capture
- * crisp real-time window previews in <5ms directly on the UI thread without daemon snapshot IPC.
- */
-object LiveWindowPreviewRegistry {
-    private const val MAX_PREVIEW_CACHE_KB = 12 * 1024 // 12 MiB cap for Android 17 MemoryLimiter safety
-    const val RESIZE_BRIDGE_MAX_LONG_EDGE = 768
-    private val liveViews = ConcurrentHashMap<Int, WeakReference<TextureView>>()
-    private val liveContainers = ConcurrentHashMap<Int, WeakReference<WindowSurfaceContainerView>>()
-    private val cachedPreviews = object : LruCache<Int, Bitmap>(MAX_PREVIEW_CACHE_KB) {
-        override fun sizeOf(key: Int, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
-    }
-
-    fun register(windowId: Int, view: TextureView) {
-        liveViews[windowId] = WeakReference(view)
-    }
-
-    fun unregister(windowId: Int, view: TextureView) {
-        val current = liveViews[windowId]?.get()
-        if (current == null || current === view) {
-            liveViews.remove(windowId)
-        }
-    }
-
-    internal fun registerContainer(windowId: Int, container: WindowSurfaceContainerView) {
-        liveContainers[windowId] = WeakReference(container)
-    }
-
-    internal fun unregisterContainer(windowId: Int, container: WindowSurfaceContainerView) {
-        val current = liveContainers[windowId]?.get()
-        if (current == null || current === container) {
-            liveContainers.remove(windowId)
-        }
-    }
-
-    /**
-     * Synchronously captures the currently settled TextureView frame and covers it with the
-     * in-hierarchy sibling `bridgeOverlayView` (`ImageView` strictly above `TextureView` inside
-     * the same `FrameLayout`) BEFORE `BridgeClient` dispatches `VirtualDisplay.resize()`.
-     * If a bridge is already active (rapid back-to-back resizes), preserves the pristine bitmap
-     * instead of snapshotting an intermediate SurfaceFlinger transition frame.
-     */
-    fun armResizeBridgeSync(windowId: Int, maxLongEdge: Int = RESIZE_BRIDGE_MAX_LONG_EDGE): Boolean {
-        val container = liveContainers[windowId]?.get() ?: return false
-        val bmp = if (container.isResizeBridgeShowing) {
-            getCachedPreview(windowId)
-        } else {
-            captureLivePreview(windowId, maxLongEdge)
-        }
-        if (bmp != null && !bmp.isRecycled) {
-            container.showResizeBridgeSync(bmp)
-            OpalLogStore.i(
-                "ResizeBridge",
-                "showSync wid=$windowId view=${container.width}x${container.height} bmp=${bmp.width}x${bmp.height}",
-            )
-            return true
-        }
-        return false
-    }
-
-    /** Must be called on the Android main thread (uses [TextureView.getBitmap]). */
-    fun captureLivePreview(windowId: Int, maxLongEdge: Int = 540): Bitmap? {
-        val view = liveViews[windowId]?.get()
-        if (view != null && view.isAvailable && view.width > 0 && view.height > 0) {
-            val fresh = captureAndCache(windowId, view, maxLongEdge)
-            if (fresh != null && !fresh.isRecycled) return fresh
-        }
-        return getCachedPreview(windowId)
-    }
-
-    fun getCachedPreview(windowId: Int): Bitmap? {
-        val bmp = cachedPreviews.get(windowId)
-        return if (bmp != null && !bmp.isRecycled) bmp else null
-    }
-
-    fun evict(windowId: Int) {
-        liveViews.remove(windowId)
-        liveContainers.remove(windowId)
-        cachedPreviews.remove(windowId)
-    }
-
-    fun trimMemory(clearAll: Boolean) {
-        if (clearAll) {
-            cachedPreviews.evictAll()
-        } else {
-            cachedPreviews.trimToSize(MAX_PREVIEW_CACHE_KB / 2)
-        }
-    }
-
-    private fun captureAndCache(windowId: Int, view: TextureView, maxLongEdge: Int = 540): Bitmap? {
-        val vw = view.width.coerceAtLeast(1)
-        val vh = view.height.coerceAtLeast(1)
-        val scale = (maxLongEdge.toFloat() / maxOf(vw, vh).toFloat()).coerceAtMost(1f)
-        val bw = (vw * scale).toInt().coerceAtLeast(64)
-        val bh = (vh * scale).toInt().coerceAtLeast(64)
-        return try {
-            val bmp = view.getBitmap(bw, bh)
-            if (bmp != null && !bmp.isRecycled) {
-                cachedPreviews.put(windowId, bmp)
-            }
-            bmp
-        } catch (_: Throwable) {
-            null
-        }
-    }
-}
 
 /**
  * Pure JVM-testable timing policy for masking Android `VirtualDisplay.resize()` intermediate
@@ -182,19 +71,48 @@ internal fun readTransitionAnimationScale(ctx: Context): Float = try {
     1f
 }
 
+internal enum class WindowRestoreReadiness {
+    WAITING_DISPLAY, WAITING_TASK, WAITING_FRAME, READY, TIMED_OUT, FRAME_UNVERIFIED;
+    companion object {
+        fun evaluate(display: Int, task: Int, frame: Boolean, timedOut: Boolean): WindowRestoreReadiness =
+            when {
+                display > 0 && task > 0 && frame -> READY
+                timedOut && display > 0 && frame -> FRAME_UNVERIFIED
+                timedOut -> TIMED_OUT
+                display <= 0 -> WAITING_DISPLAY
+                task <= 0 -> WAITING_TASK
+                else -> WAITING_FRAME
+            }
+    }
+}
+
 @Composable
 internal fun WindowWakeSnapshotOverlay(
     window: CompositorWindow,
     hibernateBitmap: Bitmap?,
+    readiness: WindowRestoreReadiness = WindowRestoreReadiness.WAITING_FRAME,
+    showSnapshot: Boolean = true,
 ) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val zh = ctx.resources.configuration.locales[0].language == "zh"
     val snap = hibernateBitmap ?: LiveWindowPreviewRegistry.getCachedPreview(window.windowId)
-    if (snap != null && !snap.isRecycled) {
+    if (showSnapshot && snap != null && !snap.isRecycled) {
         Image(
             bitmap = snap.asImageBitmap(),
             contentDescription = window.title,
             contentScale = ContentScale.FillBounds,
             modifier = Modifier.fillMaxSize(),
         )
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = if (showSnapshot) Alignment.Center else Alignment.TopCenter) {
+        val label = when (readiness) {
+            WindowRestoreReadiness.WAITING_DISPLAY -> if (zh) "正在恢复窗口资源…" else "Restoring window resources…"
+            WindowRestoreReadiness.WAITING_TASK -> if (zh) "正在确认应用任务…" else "Confirming app task…"
+            WindowRestoreReadiness.TIMED_OUT -> if (zh) "恢复尚未确认 · 可从窗口菜单重试" else "Restore not confirmed · retry from window menu"
+            else -> if (zh) "正在等待应用首帧…" else "Waiting for first frame…"
+        }
+        OpalText(label, fontSize = 12.sp, color = OpalPalette.TextPrimary,
+            modifier = Modifier.background(OpalPalette.SolidPopoverFill, CircleShape).padding(horizontal = 14.dp, vertical = 8.dp))
     }
 }
 
@@ -238,7 +156,8 @@ internal fun WindowHibernateCard(
             }
             Spacer(Modifier.height(6.dp))
             OpalText(
-                text = "自动回收后台虚拟屏配额，唤醒保留应用现场",
+                text = if (androidx.compose.ui.platform.LocalContext.current.resources.configuration.locales[0].language == "zh")
+                    "已释放显示资源，点击尝试恢复应用任务" else "Display resources released. Click to restore the app task.",
                 fontSize = 11.sp,
                 color = OpalPalette.TextSecondary,
             )

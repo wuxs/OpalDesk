@@ -61,6 +61,126 @@ private final class CallTestCompanionTransport: CompanionSessionTransport, Senda
 @Suite("OPD1 v1.3 Call Bridge, Notification Actions & Storage Breakdown")
 struct CallAndNotificationActionTests {
 
+    @Test("Pinned direct-IP retry respects backoff and manual disconnection without discovery changes")
+    func pinnedDirectRetry() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let trust = TrustStore(storageURL: dir.appendingPathComponent("trust.json"))
+        let fp = String(repeating: "ab", count: 32)
+        let device = TrustedDevice(id: "a", deviceName: "A", certFingerprint: fp, authToken: "test-token")
+        try trust.upsert(device)
+        let clock = OSAllocatedUnfairLock(initialState: Date())
+        let transport = CallTestCompanionTransport()
+        let manager = CompanionConnectionManager(trustStore: trust, transport: transport,
+            notificationBridge: NotificationBridgeManager(notificationCenter: NoopLocalNotificationCenter()),
+            mediaBridge: MediaRemoteBridge(backend: NoopNowPlayingBackend()),
+            baseBackoffSeconds: 5, nowProvider: { clock.withLock { $0 } })
+        manager.setDeviceManagementTarget(fp)
+        let endpoint = OpalCastEndpoint(target: .hostPort(host: "127.0.0.1", port: 19878),
+            security: .tlsPinned(expectedFingerprint: fp), autoReconnect: true)
+        manager.connect(to: device, endpoint: endpoint)
+        transport.emit(.stateChanged(.failed("test disconnect")))
+        manager.retryPinnedDeviceIfEligible()
+        #expect(manager.connectionState == .failed("test disconnect"))
+        clock.withLock { $0 = $0.addingTimeInterval(6) }
+        manager.retryPinnedDeviceIfEligible()
+        #expect(manager.connectionState == .connecting(deviceName: "A"))
+        transport.emit(.stateChanged(.connected))
+        var reject = Data([0])
+        reject.append(Data(#"{"ok":false,"message":"denied"}"#.utf8))
+        transport.emit(.frame(OpalCastFrame(type: .authResult, payload: reject)))
+        clock.withLock { $0 = $0.addingTimeInterval(600) }
+        manager.retryPinnedDeviceIfEligible()
+        #expect(!manager.connectionState.isActiveOrAttempting)
+        manager.disconnect()
+        manager.retryPinnedDeviceIfEligible()
+        #expect(manager.connectionState == .disconnected)
+    }
+
+    @MainActor
+    @Test("Finder registry separates same-name devices and rejects invalid identities")
+    func deviceFinderRootIsolation() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let registry = DeviceFinderMountRegistry(root: dir)
+        let a = String(repeating: "aa", count: 32)
+        let b = String(repeating: "bb", count: 32)
+        let first = registry.manager(for: a)
+        let second = registry.manager(for: b)
+        #expect(first != nil && second != nil)
+        #expect(first?.mountsRootURL != second?.mountsRootURL)
+        #expect(registry.manager(for: a.uppercased()) === first)
+        #expect(registry.manager(for: "../outside") == nil)
+        #expect(registry.manager(for: "aa") == nil)
+    }
+
+    @Test("A management connection cannot authenticate as another registry identity")
+    func rejectsMismatchedManagementIdentity() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let trust = TrustStore(storageURL: dir.appendingPathComponent("trust.json"))
+        let a = String(repeating: "aa", count: 32)
+        let b = String(repeating: "bb", count: 32)
+        let device = TrustedDevice(id: "a", deviceName: "A", certFingerprint: a, authToken: "")
+        let transport = CallTestCompanionTransport()
+        let manager = CompanionConnectionManager(trustStore: trust, transport: transport,
+            notificationBridge: NotificationBridgeManager(notificationCenter: NoopLocalNotificationCenter()),
+            mediaBridge: MediaRemoteBridge(backend: NoopNowPlayingBackend()))
+        manager.setDeviceManagementTarget(a)
+        manager.connect(to: device, endpoint: OpalCastEndpoint(target: .hostPort(host: "127.0.0.1", port: 19878),
+            security: .wiredLocalhostPlaintext))
+        transport.emit(.stateChanged(.connected))
+        var auth = Data([1])
+        auth.append(try JSONSerialization.data(withJSONObject: ["ok": true, "permanent": true, "deviceName": "B", "certFingerprint": b]))
+        transport.emit(.frame(OpalCastFrame(type: .authResult, payload: auth)))
+        #expect(!manager.isAuthenticated)
+        #expect(manager.connectionState == .failed("Device identity mismatch"))
+        #expect(manager.openDeviceFileChannel(fingerprint: a) == nil)
+    }
+
+    @MainActor
+    @Test("Independent device registry preserves peer B when peer A disconnects")
+    func independentDeviceConnections() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let trust = TrustStore(storageURL: dir.appendingPathComponent("trust.json"))
+        let a = TrustedDevice(id: "a", deviceName: "A", certFingerprint: String(repeating: "aa", count: 32), authToken: "test-a")
+        let b = TrustedDevice(id: "b", deviceName: "B", certFingerprint: String(repeating: "bb", count: 32), authToken: "test-b")
+        try trust.upsert(a)
+        try trust.upsert(b)
+        let ta = CallTestCompanionTransport()
+        let tb = CallTestCompanionTransport()
+        let ma = CompanionConnectionManager(trustStore: trust, transport: ta, notificationBridge: NotificationBridgeManager(notificationCenter: NoopLocalNotificationCenter()), mediaBridge: MediaRemoteBridge(backend: NoopNowPlayingBackend()))
+        let mb = CompanionConnectionManager(trustStore: trust, transport: tb, notificationBridge: NotificationBridgeManager(notificationCenter: NoopLocalNotificationCenter()), mediaBridge: MediaRemoteBridge(backend: NoopNowPlayingBackend()))
+        let registry = DeviceConnectionRegistry(primary: ma)
+        #expect(registry.manager(for: a.certFingerprint) { mb } === ma)
+        #expect(registry.manager(for: b.certFingerprint) { mb } === mb)
+        #expect(registry.manager(for: b.certFingerprint) { ma } === mb)
+        let endpoint = OpalCastEndpoint(target: .hostPort(host: "127.0.0.1", port: 19878), security: .wiredLocalhostPlaintext)
+        ma.connect(to: a, endpoint: endpoint)
+        mb.connect(to: b, endpoint: endpoint)
+        for (manager, transport, device) in [(ma, ta, a), (mb, tb, b)] {
+            transport.emit(.stateChanged(.connected))
+            var auth = Data([1])
+            auth.append(try JSONSerialization.data(withJSONObject: ["ok": true, "permanent": true, "deviceName": device.deviceName, "certFingerprint": device.certFingerprint]))
+            transport.emit(.frame(OpalCastFrame(type: .authResult, payload: auth)))
+            #expect(manager.isAuthenticated)
+        }
+        #expect(registry.snapshots().filter { $0.state.isConnected }.count == 2)
+        ma.setMainSessionActive(true)
+        ma.setMainSessionActive(false)
+        #expect(mb.isAuthenticated)
+        registry.remove(a.certFingerprint)
+        #expect(!ma.isAuthenticated)
+        #expect(mb.isAuthenticated)
+        #expect(registry.snapshots().map(\.id) == [b.certFingerprint])
+        registry.disconnectAll()
+        #expect(!mb.isAuthenticated)
+    }
+
     @Test("OPD1 v1.3 frame types 0x1E (callState) and 0x35 (callAction) roundtrip cleanly through wire decoder")
     func callFrameTypesAndPayloadWireRoundtrip() throws {
         #expect(OpalCastFrameType.callState.rawValue == 0x1E)

@@ -164,7 +164,7 @@ export function isFeedbackSubmitAllowed({
 
 export function buildWebDiagnosticReport(entries, meta = {}) {
   const lines = [
-    '========== OpalDesk Web Client Diagnostic Report ==========',
+    '========== OpalCast Web Client Diagnostic Report ==========',
     `GeneratedAt: ${new Date().toISOString()}`,
     `UserAgent: ${meta.userAgent || (typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown')}`,
     `LogsCaptured: ${Array.isArray(entries) ? entries.length : 0}`,

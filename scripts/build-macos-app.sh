@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Build and package OpalDesk.app (and optionally .dmg) for macOS 14+ (Apple Silicon / Universal).
+# Build and package OpalCast.app (and optionally .dmg) for macOS 14+ (Apple Silicon / Universal).
 # Safe to invoke from any working directory (repo root or macos/OpalDeskMac).
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -9,7 +9,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 PKG_DIR="$REPO_ROOT/macos/OpalDeskMac"
 OUT_DIR="$REPO_ROOT/build/out"
 ICON_GENERATOR="$SCRIPT_DIR/generate-macos-icon.swift"
-APP_NAME="OpalDesk"
+APP_NAME="OpalCast"
+# Keep the existing SwiftPM product and bundle identifier for compatibility.
+SWIFT_PRODUCT="OpalDesk"
 BUNDLE_ID="io.github.lengsukq.opaldesk.mac"
 APP_BUNDLE="$OUT_DIR/${APP_NAME}.app"
 
@@ -92,7 +94,7 @@ if [[ "$SKIP_BUILD" -eq 0 ]]; then
 fi
 
 BIN_DIR="$(cd "$PKG_DIR" && swift build -c release --show-bin-path)"
-BINARY_PATH="$BIN_DIR/$APP_NAME"
+BINARY_PATH="$BIN_DIR/$SWIFT_PRODUCT"
 if [[ ! -x "$BINARY_PATH" ]]; then
     echo "ERROR: Release binary not found at $BINARY_PATH" >&2
     exit 1
@@ -199,13 +201,13 @@ ${ICON_KEY_XML}
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>OpalDesk 需要访问局域网以通过 Bonjour 自动发现并低延迟连接同网络下的 Android 桌面服务。</string>
+    <string>OpalCast 需要访问局域网以通过 Bonjour 自动发现并低延迟连接同网络下的 Android 桌面服务。</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>OpalDesk 需要使用蓝牙近场发现已信任的 Android 手机，并在无同局域网时一键拉起手机热点。</string>
+    <string>OpalCast 需要使用蓝牙近场发现已信任的 Android 手机，并在无同局域网时一键拉起手机热点。</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>OpalDesk 需要访问麦克风以将 Mac 的语音实时回传至投屏中的 Android 设备。</string>
+    <string>OpalCast 需要访问麦克风以将 Mac 的语音实时回传至投屏中的 Android 设备。</string>
     <key>NSCameraUsageDescription</key>
-    <string>OpalDesk 需要访问摄像头以在 Root 模式下将 Mac 摄像头画面映射至投屏中的 Android 设备。</string>
+    <string>OpalCast 需要访问摄像头以在 Root 模式下将 Mac 摄像头画面映射至投屏中的 Android 设备。</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>CFBundleURLTypes</key>

@@ -694,7 +694,7 @@ public class OpalCastProtocolTest {
     public void testDaemonConfigRemoteMediaDefaultsOffAndPersists() throws Exception {
         File conf = new File(tmpDir.getRoot(), "opaldesk_v2.conf");
         File prof = new File(tmpDir.getRoot(), "opaldesk_profiles.conf");
-        DaemonConfig fresh = new DaemonConfig(conf, prof);
+        DaemonConfig fresh = new DaemonConfig(conf);
         assertFalse(fresh.isRemoteMicEnabled());
         assertFalse(fresh.isRemoteCameraEnabled());
 
@@ -702,7 +702,7 @@ public class OpalCastProtocolTest {
         assertTrue(fresh.isRemoteMicEnabled());
         assertFalse(fresh.isRemoteCameraEnabled());
 
-        DaemonConfig reloaded = new DaemonConfig(conf, prof);
+        DaemonConfig reloaded = new DaemonConfig(conf);
         reloaded.loadAll();
         assertTrue(reloaded.isRemoteMicEnabled());
         assertFalse(reloaded.isRemoteCameraEnabled());
@@ -710,7 +710,7 @@ public class OpalCastProtocolTest {
         // Non-root daemon must fail closed and reject enabling remote camera mapping
         assertFalse(reloaded.setRemoteMediaConfig(false, true));
         assertFalse(reloaded.isRemoteCameraEnabled());
-        DaemonConfig reloadedNonRoot = new DaemonConfig(conf, prof);
+        DaemonConfig reloadedNonRoot = new DaemonConfig(conf);
         reloadedNonRoot.loadAll();
         assertFalse(reloadedNonRoot.isRemoteMicEnabled());
         assertFalse(reloadedNonRoot.isRemoteCameraEnabled());
@@ -720,7 +720,7 @@ public class OpalCastProtocolTest {
         assertTrue(reloaded.setRemoteMediaConfig(false, true));
         assertTrue(reloaded.isRemoteCameraEnabled());
 
-        DaemonConfig reloadedWithRoot = new DaemonConfig(conf, prof);
+        DaemonConfig reloadedWithRoot = new DaemonConfig(conf);
         reloadedWithRoot.loadAll();
         // Before Root is confirmed on the new instance, camera remains fail-closed
         assertFalse(reloadedWithRoot.isRemoteCameraEnabled());
@@ -751,13 +751,13 @@ public class OpalCastProtocolTest {
 
         File conf = new File(tmpDir.getRoot(), "opaldesk_audio_v2.conf");
         File prof = new File(tmpDir.getRoot(), "opaldesk_audio_profiles.conf");
-        DaemonConfig fresh = new DaemonConfig(conf, prof);
+        DaemonConfig fresh = new DaemonConfig(conf);
         assertEquals(BridgeProtocol.AUDIO_ROUTE_SPLIT_BY_APP, fresh.getAudioRouteMode());
 
         fresh.setAudioRouteMode(BridgeProtocol.AUDIO_ROUTE_ALL_TO_DEX);
         assertEquals(BridgeProtocol.AUDIO_ROUTE_ALL_TO_DEX, fresh.getAudioRouteMode());
 
-        DaemonConfig reloaded = new DaemonConfig(conf, prof);
+        DaemonConfig reloaded = new DaemonConfig(conf);
         reloaded.loadAll();
         assertEquals(BridgeProtocol.AUDIO_ROUTE_ALL_TO_DEX, reloaded.getAudioRouteMode());
 
@@ -770,7 +770,7 @@ public class OpalCastProtocolTest {
         java.nio.file.Files.write(
                 legacyConf.toPath(),
                 "0,6,1920,1200,240,0,100,1,0,0,0\n".getBytes(StandardCharsets.UTF_8));
-        DaemonConfig legacy = new DaemonConfig(legacyConf, prof);
+        DaemonConfig legacy = new DaemonConfig(legacyConf);
         legacy.loadAll();
         assertEquals(BridgeProtocol.AUDIO_ROUTE_SPLIT_BY_APP, legacy.getAudioRouteMode());
     }

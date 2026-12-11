@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="console_group_engine">Engine status</string>
+    <string name="console_group_desktop">Desktop &amp; startup</string>
+    <string name="console_startup_summary">Desktop startup, app list and window buttons</string>
+    <string name="console_group_connectivity">Connected devices &amp; permissions</string>
+    <string name="console_companion_title">Notifications, calls &amp; nearby devices</string>
+    <string name="console_companion_summary">Manage notification access, call control and Bluetooth discovery</string>
+    <string name="console_group_support">Updates &amp; help</string>
+    <string name="console_group_home_help">Help &amp; exit</string>
+    <string name="console_group_tools">Developer tools &amp; maintenance</string>
+    <string name="console_maintenance_title">Session maintenance &amp; uninstall</string>
+    <string name="console_maintenance_summary">Close windows, stop the engine or prepare to uninstall</string>
+    <string name="console_home_connections">Displays &amp; pairing</string>
+    <string name="console_expanded">Expanded</string>
+    <string name="console_collapsed">Collapsed</string>
+    <string name="console_search_label">Search settings and actions</string>
+</resources>

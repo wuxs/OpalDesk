@@ -57,8 +57,27 @@ final class AndroidDisplayPowerHelper {
         long uptimeMillis();
     }
 
+    boolean notifyHostBlackoutDismissed(String token) {
+        synchronized (screenTransitionLock) {
+            if (blackOverlay == null || !blackOverlay.matchesToken(token)) return true;
+            return pseudoScreenOff ? setPseudoScreenOff(false) : blackOverlay.hide();
+        }
+    }
+
     private final AndroidServices services;
     private final Object displayPowerLock = new Object();
+    private final Object screenTransitionLock = new Object();
+    interface BlackOverlay {
+        boolean show();
+        boolean hide();
+        boolean matchesToken(String token);
+    }
+
+    private BlackOverlay blackOverlay;
+    private volatile boolean pseudoScreenOff;
+    private volatile java.util.function.BooleanSupplier preferPseudoBlackout = () -> false;
+    private volatile java.util.function.BooleanSupplier allowPseudoBlackout = () -> false;
+    private int pendingMirrorCaptures;
     private final ExternalDisplayOverrideJournal overrideJournal = new ExternalDisplayOverrideJournal();
     private final DisplayPowerBackend powerBackend;
     private final HostScreenWakeMonitor wakeMonitor;
@@ -149,10 +168,70 @@ final class AndroidDisplayPowerHelper {
     }
 
     boolean isHostScreenOff() {
-        return hostScreenOff;
+        return hostScreenOff || pseudoScreenOff;
     }
 
     boolean setPrimaryPhysicalDisplayPower(boolean screenOn) {
+        synchronized (screenTransitionLock) {
+            if (pseudoScreenOff) return !screenOn || setPseudoScreenOff(false);
+            if (!screenOn && !hostScreenOff && preferPseudoBlackout.getAsBoolean()) {
+                if (pendingMirrorCaptures > 0 || !allowPseudoBlackout.getAsBoolean()) {
+                    System.out.println("OPALDESK_PSEUDO_BLACKOUT_UNAVAILABLE mode=mirror_or_no_extended_session");
+                    return false;
+                }
+                return setPseudoScreenOff(true);
+            }
+            boolean ok = setActualPhysicalDisplayPower(screenOn);
+            if (ok || screenOn || hostScreenOff) return ok;
+            if (pendingMirrorCaptures > 0 || !allowPseudoBlackout.getAsBoolean()) {
+                System.out.println("OPALDESK_PSEUDO_BLACKOUT_FALLBACK_SKIPPED reason=mirror_or_no_extended_session");
+                return false;
+            }
+            boolean fallbackOk = setPseudoScreenOff(true);
+            System.out.println("OPALDESK_PSEUDO_BLACKOUT_FALLBACK reason=physical_off_failed ok=" + fallbackOk);
+            return fallbackOk;
+        }
+    }
+
+    void configurePseudoBlackout(java.util.function.BooleanSupplier preferred,
+            java.util.function.BooleanSupplier allowed, BlackOverlay overlay) {
+        preferPseudoBlackout = preferred;
+        allowPseudoBlackout = allowed;
+        blackOverlay = overlay;
+    }
+
+    boolean beginMirrorCapture() {
+        synchronized (screenTransitionLock) {
+            if (pseudoScreenOff && !setPseudoScreenOff(false)) return false;
+            if (blackOverlay != null && !blackOverlay.hide()) return false;
+            pendingMirrorCaptures++;
+            return true;
+        }
+    }
+
+    void endMirrorCapture() {
+        synchronized (screenTransitionLock) {
+            if (pendingMirrorCaptures > 0) pendingMirrorCaptures--;
+        }
+    }
+
+    private boolean setPseudoScreenOff(boolean off) {
+        if (blackOverlay == null) return false;
+        boolean ok = off
+                ? blackOverlay.show()
+                : blackOverlay.hide();
+        if (!ok) return false;
+        pseudoScreenOff = off;
+        if (off) startWakeMonitor(); else wakeMonitor.stop();
+        Consumer<Boolean> listener = hostScreenPowerChangeListener;
+        if (listener != null) {
+            try { listener.accept(off); } catch (RuntimeException ignored) {}
+        }
+        System.out.println("OPALDESK_PSEUDO_BLACKOUT active=" + off);
+        return true;
+    }
+
+    private boolean setActualPhysicalDisplayPower(boolean screenOn) {
         boolean surfaceControlOk = false;
         boolean powerManagerOk = false;
         boolean brightnessOk = false;

@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -158,12 +157,7 @@ fun GuideIconContextMenu(
         modifier = modifier
             .desktopPanelEntrance()
             .width(214.dp)
-            .liquidGlassSurface(
-                shape = shape,
-                fill = OpalPalette.SolidPopoverFill,
-                rim = OpalPalette.SolidPopoverRim,
-                elevation = 22.dp,
-            )
+            .desktopMenuGlass(shape, elevation = 22.dp)
             .pointerInput(Unit) { detectTapGestures {} }
             .padding(7.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -406,7 +400,7 @@ fun DexFeatureGuideWindow(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .desktopVerticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 // Announcement Banner (hot-updateable!)

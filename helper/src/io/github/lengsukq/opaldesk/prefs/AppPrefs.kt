@@ -12,8 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
  * appearance theme (Light Frosted Glass / Follow System / Dark), wallpapers, pinned apps,
  * external monitor UI scaling, stepless trackpad pointer speed, and activation preferences.
  *
- * Aggregates [DisplayAndInputPrefs] and [CastAndCompanionPrefs] behind a single
- * backward-compatible facade.
+ * Aggregates [DisplayAndInputPrefs] and [CastAndCompanionPrefs] behind a single preference API.
  */
 object AppPrefs {
     const val THEME_LIGHT = 0
@@ -27,10 +26,9 @@ object AppPrefs {
     const val UPDATE_ROUTE_PROXY_1 = 1
     const val UPDATE_ROUTE_PROXY_2 = 2
 
-    const val MIN_TRACKPAD_SENSITIVITY = 0.50f
-    const val MAX_TRACKPAD_SENSITIVITY = 3.00f
+    const val MIN_TRACKPAD_SENSITIVITY = 0.10f
+    const val MAX_TRACKPAD_SENSITIVITY = 5.00f
     const val DEFAULT_TRACKPAD_SENSITIVITY = 1.45f
-    const val MAX_DOCK_PINNED = 8
 
     const val PROJECTION_MODE_AUTO = 0
     const val PROJECTION_MODE_PRESENTATION = 1
@@ -71,7 +69,6 @@ object AppPrefs {
     val audioRouteModeFlow: StateFlow<Int> = CastAndCompanionPrefs.audioRouteModeFlow
     val forcePhoneSpeakerFlow: StateFlow<Boolean> = CastAndCompanionPrefs.forcePhoneSpeakerFlow
     val preferLocalAudioFlow: StateFlow<Boolean> = CastAndCompanionPrefs.preferLocalAudioFlow
-    val stylusCompatibilityFlow: StateFlow<Boolean> = DisplayAndInputPrefs.stylusCompatibilityFlow
     val wiredStabilityCompatibilityFlow: StateFlow<Boolean> = DisplayAndInputPrefs.wiredStabilityCompatibilityFlow
     val excludeExternalAppsFromRecentsFlow: StateFlow<Boolean> = DisplayAndInputPrefs.excludeExternalAppsFromRecentsFlow
     fun setWiredStabilityCompatibility(ctx: Context?, enabled: Boolean) = DisplayAndInputPrefs.setWiredStabilityCompatibility(ctx, enabled)
@@ -85,7 +82,6 @@ object AppPrefs {
         hydrateFlows(ctx)
         return excludeExternalAppsFromRecentsFlow.value
     }
-    fun setStylusCompatibility(ctx: Context?, enabled: Boolean) = DisplayAndInputPrefs.setStylusCompatibility(ctx, enabled)
     fun setPreferLocalAudio(ctx: Context?, enabled: Boolean) = CastAndCompanionPrefs.setPreferLocalAudio(ctx, enabled)
     val dockVisibleFlow: StateFlow<Boolean> = DisplayAndInputPrefs.dockVisibleFlow
     val topBarVisibleFlow: StateFlow<Boolean> = DisplayAndInputPrefs.topBarVisibleFlow
@@ -119,6 +115,7 @@ object AppPrefs {
         val p = sharedPrefs(ctx) ?: return
         DisplayAndInputPrefs.hydrate(p)
         DisplayArrangementPrefs.hydrate(p)
+        MousePointerPrefs.hydrate(p)
         CastAndCompanionPrefs.hydrate(p)
     }
 
@@ -241,10 +238,10 @@ object AppPrefs {
     fun resetDockAppearance(ctx: Context?) =
         DisplayAndInputPrefs.resetDockAppearance(ctx)
 
-    enum class DockPinResult { ADDED, REMOVED, LIMIT_REACHED }
+    enum class DockPinResult { ADDED, REMOVED }
 
     /**
-     * Toggles [pkg] in the bottom Dock pinned strip, strictly enforcing [MAX_DOCK_PINNED].
+     * Toggles [pkg] in the Dock pinned strip without a fixed capacity limit.
      */
     fun toggleDockPin(ctx: Context?, pkg: String): DockPinResult =
         DisplayAndInputPrefs.toggleDockPin(ctx, pkg)
@@ -262,8 +259,10 @@ object AppPrefs {
     fun setAutoBlackoutOnCast(ctx: Context?, enabled: Boolean) =
         CastAndCompanionPrefs.setAutoBlackoutOnCast(ctx, enabled)
 
-    fun clearCustomWallpaper(ctx: Context?) =
+    fun clearCustomWallpaper(ctx: Context?) {
+        ctx?.let { io.github.lengsukq.opaldesk.wallpaper.VideoWallpaperStore.clear(it) }
         DisplayAndInputPrefs.clearCustomWallpaper(ctx)
+    }
 
     fun getThemeMode(ctx: Context?): Int =
         DisplayAndInputPrefs.getThemeMode(ctx)
@@ -344,11 +343,11 @@ object AppPrefs {
     fun setLastUpdateCheckMs(ctx: Context?, timestampMs: Long) =
         CastAndCompanionPrefs.setLastUpdateCheckMs(ctx, timestampMs)
 
-    fun getIgnoredUpdateTag(ctx: Context?): String =
-        CastAndCompanionPrefs.getIgnoredUpdateTag(ctx)
+    fun getUpdateReminderUntilMs(ctx: Context?): Long =
+        CastAndCompanionPrefs.getUpdateReminderUntilMs(ctx)
 
-    fun setIgnoredUpdateTag(ctx: Context?, tagName: String) =
-        CastAndCompanionPrefs.setIgnoredUpdateTag(ctx, tagName)
+    fun setUpdateReminderUntilMs(ctx: Context?, timestampMs: Long) =
+        CastAndCompanionPrefs.setUpdateReminderUntilMs(ctx, timestampMs)
 
     fun getUpdateDownloadRoute(ctx: Context?): Int =
         CastAndCompanionPrefs.getUpdateDownloadRoute(ctx)

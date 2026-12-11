@@ -7,9 +7,9 @@ import UniformTypeIdentifiers
 
 extension RemoteFileBrowserWindowView {
     var filesWorkspace: some View {
-        HStack(spacing: OpalSpacing.md) {
+        HSplitView {
             quickLocationsSidebar
-                .frame(width: 204)
+                .frame(minWidth: 140, idealWidth: 175, maxWidth: 230)
 
             filesDetailPane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -34,7 +34,7 @@ extension RemoteFileBrowserWindowView {
             }
             .padding(OpalSpacing.sm)
         }
-        .opalGlassSurface(.panel, cornerRadius: OpalRadius.panel)
+        .background(Color(nsColor: .controlBackgroundColor))
     }
 
     private func sidebarLocationRow(_ location: RemoteQuickLocation, isSelected: Bool) -> some View {
@@ -62,7 +62,7 @@ extension RemoteFileBrowserWindowView {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 isSelected ? Color.accentColor.opacity(0.16) : Color.clear,
@@ -103,8 +103,7 @@ extension RemoteFileBrowserWindowView {
                 )
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: OpalRadius.panel, style: .continuous))
-        .opalGlassSurface(.panel, cornerRadius: OpalRadius.panel)
+        .background(Color(nsColor: .textBackgroundColor))
         .onDrop(of: [UTType.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -330,14 +329,14 @@ extension RemoteFileBrowserWindowView {
             Divider().opacity(0.5)
 
             ScrollView {
-                LazyVStack(spacing: 3) {
+                LazyVStack(spacing: 1) {
                     ForEach(visibleItems) { item in
                         fileListRow(item)
                             .onAppear { requestThumbnailIfNeeded(for: item) }
                     }
                 }
                 .padding(.horizontal, OpalSpacing.sm)
-                .padding(.vertical, OpalSpacing.sm)
+                .padding(.vertical, 3)
             }
         }
     }
@@ -347,13 +346,13 @@ extension RemoteFileBrowserWindowView {
             sortableColumnHeader(OpalL10n.text("files.col.name"), option: .name)
                 .frame(maxWidth: .infinity, alignment: .leading)
             sortableColumnHeader(OpalL10n.text("files.col.size"), option: .size)
-                .frame(width: 92, alignment: .trailing)
+                .frame(width: 66, alignment: .trailing)
             sortableColumnHeader(OpalL10n.text("files.col.modified"), option: .modifiedDate)
-                .frame(width: 146, alignment: .trailing)
+                .frame(width: 124, alignment: .trailing)
             Text(OpalL10n.text("files.col.actions"))
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
-                .frame(width: 138, alignment: .trailing)
+                .frame(width: 112, alignment: .trailing)
         }
         .padding(.horizontal, OpalSpacing.lg)
         .padding(.vertical, 7)
@@ -389,7 +388,7 @@ extension RemoteFileBrowserWindowView {
 
         return HStack(spacing: OpalSpacing.md) {
             HStack(spacing: OpalSpacing.md) {
-                fileIconView(for: item, size: 30)
+                fileIconView(for: item, size: 22)
 
                 HStack(spacing: OpalSpacing.xs) {
                     Text(item.name)
@@ -406,12 +405,12 @@ extension RemoteFileBrowserWindowView {
                 Text(item.formattedSize)
                     .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .frame(width: 92, alignment: .trailing)
+                    .frame(width: 66, alignment: .trailing)
 
                 Text(item.formattedModifiedDate)
                     .font(.system(size: 11.5).monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .frame(width: 146, alignment: .trailing)
+                    .frame(width: 124, alignment: .trailing)
             }
             .contentShape(Rectangle())
             .overlay {
@@ -470,10 +469,10 @@ extension RemoteFileBrowserWindowView {
                 .frame(width: 24)
                 .accessibilityLabel(OpalL10n.format("files.action.more_a11y_fmt", item.name))
             }
-            .frame(width: 138, alignment: .trailing)
+            .frame(width: 112, alignment: .trailing)
         }
         .padding(.horizontal, OpalSpacing.sm)
-        .padding(.vertical, 6)
+        .padding(.vertical, 3)
         .background(
             isSelected ? Color.accentColor.opacity(0.15) : Color.clear,
             in: RoundedRectangle(cornerRadius: OpalRadius.control, style: .continuous)

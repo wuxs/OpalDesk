@@ -403,6 +403,31 @@ public class RemoteFileManagerTest {
     }
 
     @Test
+    public void testResumeChecksPrefixAndSendsOnlyRemainingBytes() throws Exception {
+        File root = tmpDir.newFolder("resume");
+        byte[] bytes = "abcdef".getBytes(StandardCharsets.UTF_8);
+        Files.write(new File(root, "data.txt").toPath(), bytes);
+        RemoteFileManager manager = new RemoteFileManager(root, "/sdcard", (f, max, cap) -> "");
+        String hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        List<OpalCastProtocol.FilePullChunkMsg> chunks = new ArrayList<>();
+        OpalCastProtocol.FileOpResponseMsg response = manager.executeRequest(
+                new OpalCastProtocol.FileOpRequestMsg(1, "pull_resume", "/sdcard/data.txt", "3:6:" + hash, 1, 0),
+                r -> {}, raw -> {
+                    try { chunks.add(OpalCastProtocol.decodeFilePullChunk(raw)); return true; }
+                    catch (Exception e) { throw new RuntimeException(e); }
+                }, () -> false);
+        assertTrue(response.ok);
+        assertEquals("pull_resume", response.op);
+        assertEquals(1, chunks.size());
+        assertArrayEquals("def".getBytes(StandardCharsets.UTF_8), chunks.get(0).data);
+        Files.write(new File(root, "data.txt").toPath(), "xbcdef".getBytes(StandardCharsets.UTF_8));
+        OpalCastProtocol.FileOpResponseMsg rejected = manager.executeRequest(
+                new OpalCastProtocol.FileOpRequestMsg(2, "pull_resume", "/sdcard/data.txt", "3:6:" + hash, 2, 0),
+                r -> {}, raw -> { fail("Changed file must not stream"); return false; }, () -> false);
+        assertFalse(rejected.ok);
+    }
+
+    @Test
     public void testChunkedFilePullEmits0x1BThen256KiB0x1CChunks() throws Exception {
         File storageRoot = tmpDir.newFolder("sdcard_pull");
         File bigFile = new File(storageRoot, "payload.bin");

@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -65,8 +67,9 @@ fun MacGlassSectionCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .liquidGlassSurface(
+            .consoleGroupSurface(
                 shape = shape,
+                accent = accentBorder,
                 fill = OpalPalette.LiquidDockFill,
                 rim = rimBrush,
                 elevation = if (OpalPalette.isDark) 12.dp else 9.dp,
@@ -205,30 +208,9 @@ internal fun DashboardBentoTile(
 ) {
     val isDark = OpalPalette.isDark
     val shape = RoundedCornerShape(22.dp)
-    val fillBrush = if (active) {
-        Brush.verticalGradient(
-            if (isDark) {
-                listOf(accent.copy(alpha = 0.22f), Color(0xE0161C29))
-            } else {
-                listOf(accent.copy(alpha = 0.14f), Color(0xF0FFFFFF))
-            },
-        )
-    } else {
-        OpalPalette.LiquidDockFill
-    }
-    val rimBrush = if (active) {
-        Brush.verticalGradient(listOf(accent.copy(alpha = 0.62f), accent.copy(alpha = 0.18f)))
-    } else {
-        OpalPalette.LiquidGlassRim
-    }
     Column(
         modifier = modifier
-            .liquidGlassSurface(
-                shape = shape,
-                fill = fillBrush,
-                rim = rimBrush,
-                elevation = if (isDark) 12.dp else 9.dp,
-            )
+            .hostSurface(shape, HostSurface.GROUP, if (active) accent else null)
             .clickable(onClick = onClick)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -272,12 +254,12 @@ internal fun DashboardBentoTile(
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            OpalText(text = title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            OpalText(text = title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
             OpalText(
                 text = subtitle,
                 fontSize = 11.5.sp,
-                color = if (active) accent else OpalPalette.TextSecondary,
-                maxLines = 1,
+                color = OpalPalette.TextSecondary,
+                maxLines = 2,
             )
         }
     }
@@ -287,33 +269,26 @@ internal fun DashboardBentoTile(
 internal fun UpgradeReactivateTipCard(
     connected: Boolean,
     onOpenActivation: () -> Unit,
+    restartRequired: Boolean = false,
 ) {
-    val shape = CircleShape
-    val accent = OpalPalette.AccentBlue
-    Row(
+    val shape = OpalShapes.card
+    val accent = if (restartRequired) OpalPalette.AccentAmber else OpalPalette.AccentBlue
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(OpalPalette.LiquidDockFill)
-            .border(0.8.dp, OpalPalette.BorderSubtle, shape)
-            .clickable(onClick = onOpenActivation)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+            .hostSurface(shape, HostSurface.GROUP, accent)
+            .clickable(role = Role.Button, onClick = onOpenActivation)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
-        OpalText(text = "↻", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = accent)
         OpalText(
-            text = stringResource(R.string.dash_upgrade_tip),
-            fontSize = 11.5.sp,
-            color = OpalPalette.TextSecondary,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
+            stringResource(if (restartRequired) R.string.engine_upgrade_title else R.string.dash_upgrade_tip),
+            fontSize = 14.sp, fontWeight = FontWeight.Medium,
         )
         OpalText(
-            text = stringResource(if (connected) R.string.dash_upgrade_reactivate else R.string.dash_upgrade_activate),
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = accent,
+            stringResource(if (restartRequired) R.string.engine_upgrade_reactivate else if (connected) R.string.dash_upgrade_reactivate else R.string.dash_upgrade_activate),
+            fontSize = 12.sp, color = OpalPalette.TextSecondary,
         )
     }
 }
@@ -328,9 +303,7 @@ internal fun TouchInputTroubleshootingTipCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(OpalPalette.LiquidDockFill)
-            .border(0.8.dp, accent.copy(alpha = if (inputBlocked) 0.55f else 0.24f), shape)
+            .hostSurface(shape, HostSurface.GROUP, accent)
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -24,7 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.core.view.WindowCompat
 import io.github.lengsukq.opaldesk.BridgeClient
-import io.github.lengsukq.opaldesk.DesktopActivity
 import io.github.lengsukq.opaldesk.MainActivity
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
@@ -34,7 +33,6 @@ import io.github.lengsukq.opaldesk.ui.OpalImeFocusTracker
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalTheme
 import io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher
-import kotlin.math.roundToInt
 
 /**
  * Display 0 Precision Multi-Touch Trackpad & Control Deck supporting BOTH:
@@ -103,7 +101,8 @@ class RemoteTrackpadActivity : ComponentActivity() {
                 val isDark = OpalPalette.isDark
                 val remote by BridgeClient.remoteStatusFlow.collectAsState()
                 val extSession by ExternalTrackpadBridge.sessionFlow.collectAsState()
-                val directCursorPair by ExternalTrackpadBridge.directCursorFlow.collectAsState()
+                val ownership by ExternalTrackpadBridge.ownershipFlow.collectAsState()
+                val daemonStatus by BridgeClient.statusFlow.collectAsState()
                 val scene by BridgeClient.sceneFlow.collectAsState()
                 val imeState by BridgeClient.imeStateFlow.collectAsState()
                 val localTextFieldFocused by OpalImeFocusTracker.localComposeTextFieldFocusedFlow.collectAsState()
@@ -133,6 +132,7 @@ class RemoteTrackpadActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(targetMode) {
+                    if (targetMode != TrackpadTargetMode.REMOTE_CAST) cancelRemotePrimary()
                     if (targetMode == TrackpadTargetMode.NONE) {
                         finish()
                     } else if (targetMode == TrackpadTargetMode.PHYSICAL_PRESENTATION) {
@@ -143,30 +143,26 @@ class RemoteTrackpadActivity : ComponentActivity() {
 
                 if (targetMode == TrackpadTargetMode.PHYSICAL_DIRECT_EXTENDED) {
                     val summary = extSession.summary.ifBlank { "外接扩展屏" }
+                    val directSink = ownership.sink
                     DexTrackpadScreen(
                         monitorSummary = summary,
                         externalDisplayId = extSession.displayId,
-                        cursorX = directCursorPair.first.roundToInt(),
-                        cursorY = directCursorPair.second.roundToInt(),
+                        sessionReady = directSink != null,
                         badgePrefix = if (extSession.isWirelessDisplay) "无线电视" else "外接扩展屏",
-                        allowSwitchToLocalDesktop = true,
+                        allowSwitchToLocalDesktop = false,
                         exitButtonLabel = "退出投射",
                         showOverscanControl = true,
                         isWirelessDisplay = extSession.isWirelessDisplay,
-                        onMoveCursor = { dx, dy -> ExternalTrackpadBridge.getDirectSink()?.moveCursorBy(dx, dy) },
-                        onSetPrimaryButton = { down -> ExternalTrackpadBridge.getDirectSink()?.setPrimaryButton(down) },
-                        onTapPrimary = { ExternalTrackpadBridge.getDirectSink()?.tapPrimary() },
-                        onScroll = { h, v -> ExternalTrackpadBridge.getDirectSink()?.scrollAtCursor(h, v) },
+                        onMoveCursor = { dx, dy -> directSink?.moveCursorBy(dx, dy) },
+                        onSetPrimaryButton = { down -> directSink?.setPrimaryButton(down) },
+                        onTapPrimary = { directSink?.tapPrimary() },
+                        onScroll = { h, v -> directSink?.scrollAtCursor(h, v) },
                         onSecondaryAction = ::sendBackToFocusedWindow,
                         onSendKeyTap = ::sendKeyTapToFocusedWindow,
                         onCommitTextToFocusedWindow = ::commitTextToFocusedWindow,
                         onSwitchToLocalDesktop = {
                             ExternalTrackpadBridge.getDirectSink()?.closeExternalDesktop()
-                            startActivity(
-                                Intent(this, DesktopActivity::class.java).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                                },
-                            )
+                            openConsole()
                             finish()
                         },
                         onOpenConsole = ::openConsole,
@@ -175,9 +171,33 @@ class RemoteTrackpadActivity : ComponentActivity() {
                             finish()
                         },
                         onImeBarVisibilityChanged = { trackpadImeBarVisible = it },
+                        airMouseSessionKey = ownership.epoch to ownership.sink,
+                        createAirMouseTarget = {
+                            val sink = ownership.sink
+                            val epoch = ownership.epoch
+                            sink?.let {
+                                LocalAirMouseTarget(
+                                    valid = { ExternalTrackpadBridge.currentSessionEpoch() == epoch &&
+                                        ExternalTrackpadBridge.getDirectSink() === it },
+                                    moveCursor = it::moveCursorBy,
+                                    button = it::setPrimaryButton,
+                                    rightClick = it::tapAirSecondary,
+                                    wheel = it::scrollAtCursor,
+                                    release = it::hideCursor,
+                                )
+                            }
+                        },
+                        onCancelTrackpad = { directSink?.hideCursor() },
+                        onMouseSecondary = directSink?.let { it::tapAirSecondary },
+                        onTouchSwipeStart = directSink?.let { sink -> {
+                            if (ExternalTrackpadBridge.getDirectSink() === sink) {
+                                sink.setPrimaryButton(true); true
+                            } else false
+                        } },
+                        onTouchSwipeMove = { dx, dy -> directSink?.moveCursorBy(dx, dy) },
+                        onTouchSwipeEnd = { cancelled -> if (cancelled) directSink?.hideCursor() else directSink?.setPrimaryButton(false) },
                     )
                 } else {
-                    val cursor = remoteCursorPosState.value
                     val targetW = remote.width.coerceAtLeast(640)
                     val targetH = remote.height.coerceAtLeast(480)
                     val fps = (remote.fpsX100 / 100).coerceAtLeast(30)
@@ -186,8 +206,8 @@ class RemoteTrackpadActivity : ComponentActivity() {
                     DexTrackpadScreen(
                         monitorSummary = summary,
                         externalDisplayId = remote.desktopDisplayId,
-                        cursorX = cursor.x.roundToInt(),
-                        cursorY = cursor.y.roundToInt(),
+                        sessionReady = remote.hasActiveDesktopCast,
+                        touchSwipeCapable = daemonStatus.versionState == io.github.lengsukq.opaldesk.protocol.DaemonVersionState.MATCH,
                         badgePrefix = remote.channelLabel,
                         allowSwitchToLocalDesktop = false,
                         exitButtonLabel = "断开投屏",
@@ -205,6 +225,35 @@ class RemoteTrackpadActivity : ComponentActivity() {
                             finish()
                         },
                         onImeBarVisibilityChanged = { trackpadImeBarVisible = it },
+                        airMouseSessionKey = Triple(remote.desktopDisplayId, remote.peerName, remote.sinkType),
+                        createAirMouseTarget = {
+                            val displayId = remote.desktopDisplayId
+                            val peer = remote.peerName
+                            val channel = remote.sinkType
+                            AirMouseRemoteTarget(
+                                displayId = displayId,
+                                service = BridgeClient.getService(),
+                                validSession = {
+                                    val current = BridgeClient.remoteStatusFlow.value
+                                    current.hasActiveDesktopCast && current.desktopDisplayId == displayId &&
+                                        current.peerName == peer && current.sinkType == channel
+                                },
+                                bounds = {
+                                    val current = BridgeClient.remoteStatusFlow.value
+                                    current.width.coerceAtLeast(640) to current.height.coerceAtLeast(480)
+                                },
+                                cursor = { remoteCursorPosState.value },
+                                updateCursor = {
+                                    remoteCursorPosState.value = it
+                                    BridgeClient.updateRemoteTrackpadCursor(it)
+                                },
+                            )
+                        },
+                        onCancelTrackpad = { cancelRemotePrimary(); endRemoteSwipe(true) },
+                        onMouseSecondary = ::tapRemoteSecondary,
+                        onTouchSwipeStart = ::beginRemoteSwipe,
+                        onTouchSwipeMove = { dx, dy -> moveRemoteSwipe(dx, dy, targetW, targetH) },
+                        onTouchSwipeEnd = ::endRemoteSwipe,
                     )
                 }
             }
@@ -231,6 +280,8 @@ class RemoteTrackpadActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        cancelRemotePrimary()
+        endRemoteSwipe(true)
         ExternalTrackpadBridge.setPhoneTrackpadVisible(false, trackpadCloser)
         BridgeClient.updateRemoteTrackpadCursor(null)
         ExternalTrackpadBridge.getDirectSink()?.hideCursor()
@@ -240,6 +291,8 @@ class RemoteTrackpadActivity : ComponentActivity() {
 
     override fun onDestroy() {
         MouseEdgeAutoController.uninstallForOwner(this)
+        cancelRemotePrimary()
+        endRemoteSwipe(true)
         ExternalTrackpadBridge.setPhoneTrackpadVisible(false, trackpadCloser)
         BridgeClient.updateRemoteTrackpadCursor(null)
         ExternalTrackpadBridge.getDirectSink()?.hideCursor()
@@ -253,7 +306,7 @@ class RemoteTrackpadActivity : ComponentActivity() {
         if (activeExtId <= Display.DEFAULT_DISPLAY || session.isRemoteCastDisplay) return
         // In automatic mode the session owns routing: this pause/destroy backfill must not push the
         // pointer back to the fallback side and overwrite an in-flight automatic switch.
-        if (AppPrefs.isMouseAutoEdgeEnabled(this)) return
+        if (AppPrefs.isMouseAutoEdgeEnabled(this) || ExternalInputRescue.owns(activeExtId)) return
         val mode = AppPrefs.getMouseTarget(this)
         if (mode == BridgeProtocol.MouseTarget.EXTERNAL) {
             BridgeClient.setMouseTargetAsync(mode, activeExtId)
@@ -300,6 +353,11 @@ class RemoteTrackpadActivity : ComponentActivity() {
     }
 
     private fun setRemotePrimaryButton(pressed: Boolean) {
+        if (pressed && mainHandler.hasCallbacks(remoteTapRelease)) {
+            // A new hold must not inherit the previous tap's scheduled release.
+            mainHandler.removeCallbacks(remoteTapRelease)
+            setRemotePrimaryButton(false)
+        }
         val pos = remoteCursorPosState.value
         if (pressed && !isRemotePrimaryPressed) {
             isRemotePrimaryPressed = true
@@ -321,22 +379,75 @@ class RemoteTrackpadActivity : ComponentActivity() {
     }
 
     private fun tapRemotePrimary() {
+        if (mainHandler.hasCallbacks(remoteTapRelease)) {
+            mainHandler.removeCallbacks(remoteTapRelease)
+            setRemotePrimaryButton(false)
+        } else {
+            cancelRemotePrimary()
+        }
         val pos = remoteCursorPosState.value
-        isRemotePrimaryPressed = false
+        isRemotePrimaryPressed = true
         BridgeClient.injectRemoteTrackpadOneway(
             action = MotionEvent.ACTION_DOWN,
             x = pos.x,
             y = pos.y,
             buttonState = MotionEvent.BUTTON_PRIMARY,
         )
-        mainHandler.postDelayed({
-            BridgeClient.injectRemoteTrackpadOneway(
-                action = MotionEvent.ACTION_UP,
-                x = pos.x,
-                y = pos.y,
-                buttonState = 0,
-            )
-        }, 20L)
+        mainHandler.postDelayed(remoteTapRelease, 20L)
+    }
+
+    private val remoteTapRelease = Runnable { setRemotePrimaryButton(false) }
+
+    private fun cancelRemotePrimary() {
+        mainHandler.removeCallbacks(remoteTapRelease)
+        if (!isRemotePrimaryPressed) return
+        isRemotePrimaryPressed = false
+        val pos = remoteCursorPosState.value
+        BridgeClient.injectRemoteTrackpadOneway(
+            action = MotionEvent.ACTION_CANCEL, x = pos.x, y = pos.y, buttonState = 0)
+    }
+
+    private fun tapRemoteSecondary() {
+        if (isRemotePrimaryPressed && !mainHandler.hasCallbacks(remoteTapRelease)) return
+        if (mainHandler.hasCallbacks(remoteTapRelease)) {
+            mainHandler.removeCallbacks(remoteTapRelease)
+            setRemotePrimaryButton(false)
+        }
+        val pos = remoteCursorPosState.value
+        BridgeClient.injectRemoteTrackpadOneway(MotionEvent.ACTION_DOWN, pos.x, pos.y, buttonState = MotionEvent.BUTTON_SECONDARY)
+        BridgeClient.injectRemoteTrackpadOneway(MotionEvent.ACTION_UP, pos.x, pos.y, buttonState = 0)
+    }
+
+    private var remoteSwipe: RemoteTrackpadSwipe? = null
+
+    private fun beginRemoteSwipe(): Boolean {
+        if (remoteSwipe != null) return false
+        if (mainHandler.hasCallbacks(remoteTapRelease)) {
+            mainHandler.removeCallbacks(remoteTapRelease)
+            setRemotePrimaryButton(false)
+        }
+        if (isRemotePrimaryPressed) return false
+        val next = RemoteTrackpadSwipe.create() ?: return false
+        remoteSwipe = next
+        next.send(MotionEvent.ACTION_DOWN, remoteCursorPosState.value)
+        return true
+    }
+
+    private fun moveRemoteSwipe(dx: Float, dy: Float, dispW: Int, dispH: Int) {
+        val swipe = remoteSwipe ?: return
+        if (!swipe.isCurrent()) { endRemoteSwipe(true); return }
+        val cur = remoteCursorPosState.value
+        val (x,y) = ExternalTrackpadPolicy.clampCursorPosition(cur.x + dx, cur.y + dy, dispW, dispH)
+        val next = Offset(x,y)
+        remoteCursorPosState.value = next
+        BridgeClient.updateRemoteTrackpadCursor(next)
+        swipe.send(MotionEvent.ACTION_MOVE, next)
+    }
+
+    private fun endRemoteSwipe(cancelled: Boolean) {
+        val swipe = remoteSwipe ?: return
+        remoteSwipe = null
+        swipe.send(if (cancelled) MotionEvent.ACTION_CANCEL else MotionEvent.ACTION_UP, remoteCursorPosState.value)
     }
 
     private fun scrollRemoteAtCursor(hScroll: Float, vScroll: Float) {

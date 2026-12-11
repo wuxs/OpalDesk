@@ -50,7 +50,7 @@ export function renderLobbyHistoryBarView({
 
   for (const entry of entries) {
     const entryKey = entry.appKey || formatAppKey(entry.pkg, entry.userId || 0);
-    const liveWin = getActiveWindow(entry.pkg, entry.userId || 0);
+    const liveWin = getActiveWindow(entry.pkg, entry.userId || 0, entry.deviceKey);
     const isRunning = Boolean(liveWin);
     const pref = prefsStore.getPref(entry.deviceKey, entryKey);
     const isPinned = isRunning ? Boolean(liveWin.alwaysOnTop) : Boolean(pref.pinnedOnTop || entry.pinnedOnTop);
@@ -58,10 +58,19 @@ export function renderLobbyHistoryBarView({
 
     const card = document.createElement('div');
     card.className = `standalone-hist-card${isRunning ? ' running' : ''}${pref.isFavorite ? ' is-favorite' : ''}`;
+    card.dataset.historyDevice = entry.deviceKey;
+    card.dataset.workspaceFocusKey = JSON.stringify([entry.deviceKey, entryKey]);
+    const fp = String(entry.certFingerprint || '').trim().replace(/:/g, '').toLowerCase();
+    card.dataset.historyFingerprint = /^[a-f0-9]{64}$/.test(fp) ? fp : '';
     card.title = isRunning
       ? t('standalone.histCardRunningTitle', { name: entry.label })
       : t('standalone.histCardOpenTitle', { name: entry.label });
     card.addEventListener('click', () => onLaunchEntry(entry));
+    const launch = document.createElement('button');
+    launch.type = 'button';
+    launch.className = 'mini-btn';
+    launch.textContent = t('workspace.launch');
+    launch.addEventListener('click', ev => { ev.stopPropagation(); onLaunchEntry(entry); });
 
     const avatar = document.createElement('div');
     avatar.className = 'app-avatar-badge';
@@ -120,7 +129,7 @@ export function renderLobbyHistoryBarView({
       onRemoveEntry(entry.id);
     });
 
-    card.append(avatar, meta, favBtn, pinBtn, delBtn);
+    card.append(avatar, meta, launch, favBtn, pinBtn, delBtn);
     listEl.appendChild(card);
   }
 }
@@ -147,9 +156,10 @@ export function renderHistoryChipsStrip({
 
   for (const entry of entries) {
     const entryKey = entry.appKey || formatAppKey(entry.pkg, entry.userId || 0);
-    const isRunning = Boolean(getActiveWindow(entry.pkg, entry.userId || 0));
+    const isRunning = Boolean(getActiveWindow(entry.pkg, entry.userId || 0, entry.deviceKey));
     const chip = document.createElement('button');
     chip.type = 'button';
+    chip.dataset.workspaceFocusKey = JSON.stringify([entry.deviceKey, entryKey]);
     chip.className = `pop-history-chip${isRunning ? ' running' : ''}`;
     if (includeRunningTitle) {
       chip.title = isRunning ? t('standalone.popChipRunningTitle') : t('standalone.popChipOpenTitle');
@@ -201,6 +211,7 @@ export function renderInCastAppListView({
     const pref = prefsStore.getPref(target.deviceKey, appKey);
     const row = document.createElement('div');
     row.className = `app-row${pref.isFavorite ? ' is-favorite' : ''}`;
+    row.dataset.workspaceFocusKey = JSON.stringify([target.deviceKey, appKey]);
 
     const info = document.createElement('div');
     info.className = 'app-info';
@@ -211,7 +222,7 @@ export function renderInCastAppListView({
     favBtn.title = pref.isFavorite ? t('standalone.favRemoveTitle') : t('standalone.favAddTitle');
     favBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      onToggleFavorite(target.deviceKey, appKey);
+      onToggleFavorite(target.deviceKey, appKey, appItem);
     });
     info.appendChild(favBtn);
 
@@ -253,7 +264,7 @@ export function renderInCastAppListView({
     openBtn.addEventListener('click', () => onOpenInDesktop(appItem));
     btns.appendChild(openBtn);
 
-    const isRunning = Boolean(getActiveWindow(appItem.pkg, appItem.userId || 0));
+    const isRunning = Boolean(getActiveWindow(appItem.pkg, appItem.userId || 0, target.deviceKey));
     const popBtn = document.createElement('button');
     popBtn.type = 'button';
     popBtn.className = 'mini-btn';
@@ -305,6 +316,7 @@ export function renderLobbyAppPickerListView({
     const pref = prefsStore.getPref(deviceKey, appKey);
     const row = document.createElement('div');
     row.className = `app-row${pref.isFavorite ? ' is-favorite' : ''}`;
+    row.dataset.workspaceFocusKey = JSON.stringify([deviceKey, appKey]);
 
     const info = document.createElement('div');
     info.className = 'app-info';
@@ -315,7 +327,7 @@ export function renderLobbyAppPickerListView({
     favBtn.title = pref.isFavorite ? t('standalone.favRemoveTitle') : t('standalone.favAddTitle');
     favBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      onToggleFavorite(deviceKey, appKey);
+      onToggleFavorite(deviceKey, appKey, appItem);
     });
 
     const avatar = document.createElement('span');
@@ -355,7 +367,7 @@ export function renderLobbyAppPickerListView({
       btns.appendChild(lnkBtn);
     }
 
-    const isRunning = Boolean(getActiveWindow(appItem.pkg, appItem.userId || 0));
+    const isRunning = Boolean(getActiveWindow(appItem.pkg, appItem.userId || 0, target.deviceKey));
     const openBtn = document.createElement('button');
     openBtn.type = 'button';
     openBtn.className = isRunning ? 'mini-btn' : 'primary-btn compact';

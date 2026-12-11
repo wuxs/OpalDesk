@@ -2,11 +2,9 @@ package io.github.lengsukq.opaldesk.compositor
 
 import android.os.SystemClock
 import io.github.lengsukq.opaldesk.ui.desktopMotionClick
-import android.view.InputDevice
 import android.view.MotionEvent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -24,12 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -89,135 +84,8 @@ internal fun HeaderDpiButton(focused: Boolean, onClick: () -> Unit) {
             .desktopMotionClick(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        OpalText(text = "DPI", fontSize = 9.sp, fontWeight = FontWeight.SemiBold,
+        OpalText(text = "%", fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             color = if (focused) OpalPalette.TextSecondary else OpalPalette.TextMuted, maxLines = 1)
-    }
-}
-
-@Composable
-internal fun HeaderPinIconButton(
-    pinned: Boolean,
-    focused: Boolean,
-    onClick: () -> Unit,
-) {
-    val tint = when {
-        pinned -> OpalPalette.AccentBlue
-        focused -> OpalPalette.TextSecondary
-        else -> OpalPalette.TextMuted
-    }
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (pinned) OpalPalette.AccentBlue.copy(alpha = 0.18f) else Color.Transparent)
-            .border(
-                width = if (pinned) 0.75.dp else 0.dp,
-                color = if (pinned) OpalPalette.AccentBlue.copy(alpha = 0.50f) else Color.Transparent,
-                shape = RoundedCornerShape(6.dp),
-            )
-            .desktopMotionClick(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.size(12.dp)) {
-            val w = size.width
-            val h = size.height
-            val stroke = 1.45.dp.toPx()
-            // Minimalist 45-degree pushpin: head bar, body stem, collar bar, needle
-            drawLine(tint, Offset(w * 0.56f, h * 0.12f), Offset(w * 0.88f, h * 0.44f), strokeWidth = stroke, cap = StrokeCap.Round)
-            drawLine(tint, Offset(w * 0.68f, h * 0.32f), Offset(w * 0.44f, h * 0.56f), strokeWidth = stroke * 1.15f, cap = StrokeCap.Round)
-            drawLine(tint, Offset(w * 0.30f, h * 0.42f), Offset(w * 0.58f, h * 0.70f), strokeWidth = stroke, cap = StrokeCap.Round)
-            drawLine(tint, Offset(w * 0.44f, h * 0.56f), Offset(w * 0.14f, h * 0.86f), strokeWidth = stroke, cap = StrokeCap.Round)
-        }
-    }
-}
-
-/**
- * Pure-icon window form-factor profile switcher (Portrait phone / Landscape tablet / Desktop monitor)
- * with liquid frosted micro-button styling and localized accessibility semantics.
- */
-@Composable
-internal fun HeaderProfileIconButton(
-    profileCode: Int,
-    contentDescription: String,
-    focused: Boolean,
-    onClick: () -> Unit,
-) {
-    val tint = if (focused) OpalPalette.TextSecondary else OpalPalette.TextMuted
-    Box(
-        modifier = Modifier
-            .size(24.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (focused) OpalPalette.ChipFill else Color.Transparent)
-            .border(0.6.dp, OpalPalette.BorderHairline, RoundedCornerShape(6.dp))
-            .semantics { this.contentDescription = contentDescription }
-            .desktopMotionClick(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.size(13.dp)) {
-            val w = size.width
-            val h = size.height
-            val stroke = 1.35.dp.toPx()
-            when (profileCode) {
-                BridgeProtocol.Profile.PORTRAIT -> {
-                    // Vertical phone outline + subtle bottom home indicator
-                    val bodyW = w * 0.56f
-                    val bodyH = h * 0.86f
-                    val left = (w - bodyW) * 0.5f
-                    val top = (h - bodyH) * 0.5f
-                    drawRoundRect(
-                        color = tint,
-                        topLeft = Offset(left, top),
-                        size = Size(bodyW, bodyH),
-                        cornerRadius = CornerRadius(2.2.dp.toPx(), 2.2.dp.toPx()),
-                        style = Stroke(width = stroke),
-                    )
-                    drawLine(
-                        color = tint,
-                        start = Offset(w * 0.39f, top + bodyH - 2.2.dp.toPx()),
-                        end = Offset(w * 0.61f, top + bodyH - 2.2.dp.toPx()),
-                        strokeWidth = stroke * 0.9f,
-                        cap = StrokeCap.Round,
-                    )
-                }
-                BridgeProtocol.Profile.TABLET -> {
-                    // Horizontal tablet outline + subtle right bezel dot
-                    val bodyW = w * 0.88f
-                    val bodyH = h * 0.66f
-                    val left = (w - bodyW) * 0.5f
-                    val top = (h - bodyH) * 0.5f
-                    drawRoundRect(
-                        color = tint,
-                        topLeft = Offset(left, top),
-                        size = Size(bodyW, bodyH),
-                        cornerRadius = CornerRadius(2.2.dp.toPx(), 2.2.dp.toPx()),
-                        style = Stroke(width = stroke),
-                    )
-                    drawCircle(
-                        color = tint,
-                        radius = 0.85.dp.toPx(),
-                        center = Offset(left + bodyW - 2.1.dp.toPx(), h * 0.5f),
-                    )
-                }
-                else -> {
-                    // Desktop monitor outline + clean center neck & horizontal stand
-                    val bodyW = w * 0.88f
-                    val bodyH = h * 0.58f
-                    val left = (w - bodyW) * 0.5f
-                    val top = h * 0.10f
-                    drawRoundRect(
-                        color = tint,
-                        topLeft = Offset(left, top),
-                        size = Size(bodyW, bodyH),
-                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx()),
-                        style = Stroke(width = stroke),
-                    )
-                    val neckTop = top + bodyH
-                    val baseY = h * 0.88f
-                    drawLine(tint, Offset(w * 0.5f, neckTop), Offset(w * 0.5f, baseY), strokeWidth = stroke, cap = StrokeCap.Round)
-                    drawLine(tint, Offset(w * 0.30f, baseY), Offset(w * 0.70f, baseY), strokeWidth = stroke, cap = StrokeCap.Round)
-                }
-            }
-        }
     }
 }
 
@@ -238,15 +106,19 @@ internal fun BoxScope.ResizeHandleZone(
     onDragCancelled: () -> Unit,
     showGrip: Boolean = false,
     topBarDp: Float = CompositorGeometry.TOP_BAR_DP,
+    stageArea: WindowRect? = null,
 ) {
+    val visualGeometry = LocalWindowVisualGeometry.current
     val latestWin by rememberUpdatedState(window)
     val latestHeaderPx by rememberUpdatedState(headerHeightPx)
     val latestGetFrameCoords by rememberUpdatedState(getFrameCoords)
     val latestTopBarDp by rememberUpdatedState(topBarDp)
+    val latestStageArea by rememberUpdatedState(stageArea)
     val latestOnStart by rememberUpdatedState(onDragStarted)
     val latestOnLive by rememberUpdatedState(onLiveFrameChanged)
     val latestOnCommit by rememberUpdatedState(onCommitFrame)
     val latestOnCancel by rememberUpdatedState(onDragCancelled)
+    val probeRefreshRate by rememberUpdatedState(androidx.compose.ui.platform.LocalView.current.display?.refreshRate ?: 60f)
     var handleCoords by remember(window.windowId, edge) { mutableStateOf<LayoutCoordinates?>(null) }
 
     Box(
@@ -268,10 +140,11 @@ internal fun BoxScope.ResizeHandleZone(
                     } else {
                         viewConfiguration.touchSlop.toDouble().coerceAtLeast(8.0)
                     }
-                    val base = latestWin.frame
+                    val base = visualGeometry?.dragFrameOrLogical(latestWin) ?: latestWin.frame
                     var cur = base
                     var moved = false
                     var committed = false
+                    var frameProbe: WindowFrameProbe? = null
 
                     if (!latestWin.focused) {
                         BridgeClient.sendWindowActionAsync(latestWin.windowId, BridgeProtocol.WinAction.FOCUS)
@@ -290,10 +163,13 @@ internal fun BoxScope.ResizeHandleZone(
                                 val dy = (curRoot.y - startRoot.y).roundToInt()
                                 if (!moved && hypot(dx.toDouble(), dy.toDouble()) >= dragSlopPx) {
                                     moved = true
+                                    frameProbe = WindowFrameProbe("resize", latestWin.windowId, probeRefreshRate)
                                     latestOnStart()
                                 }
                                 if (moved) {
-                                    cur = CompositorGeometry.computeResize(
+                                    val workArea = latestStageArea
+                                    cur = if (workArea != null) StageWorkspaceLayout.resize(base, workArea, edge, dx, dy, densityVal)
+                                    else CompositorGeometry.computeResize(
                                         base,
                                         edge,
                                         dx,
@@ -318,12 +194,13 @@ internal fun BoxScope.ResizeHandleZone(
                                         top = cur.top,
                                         right = cur.right,
                                         bottom = cur.bottom,
-                                        presentation = BridgeProtocol.Presentation.FLOATING,
+                                        presentation = if (latestStageArea != null) BridgeProtocol.Presentation.STAGE_AREA else BridgeProtocol.Presentation.FLOATING,
                                     )
                                 } else if (!moved) {
                                     // Plain tap/click inside a corner or edge resize zone: pass through to window content.
                                     forwardResizeZoneTapToWindow(
                                         win = latestWin,
+                                        visualGeometry = visualGeometry,
                                         headerHeightPx = latestHeaderPx,
                                         frameCoords = latestGetFrameCoords(),
                                         handleCoords = handleCoords,
@@ -337,6 +214,7 @@ internal fun BoxScope.ResizeHandleZone(
                             }
                         }
                     } finally {
+                        frameProbe?.finish(committed)
                         if (moved && !committed) {
                             latestOnCancel()
                         }
@@ -366,6 +244,7 @@ internal fun BoxScope.ResizeHandleZone(
 
 private fun forwardResizeZoneTapToWindow(
     win: CompositorWindow,
+    visualGeometry: WindowVisualGeometryRegistry?,
     headerHeightPx: Int,
     frameCoords: LayoutCoordinates?,
     handleCoords: LayoutCoordinates?,
@@ -388,12 +267,10 @@ private fun forwardResizeZoneTapToWindow(
     val surfH = (frameCoords.size.height - headerHeightPx).coerceAtLeast(1)
     if (surfX < 0f || surfX > surfW.toFloat() || surfY < 0f || surfY > surfH.toFloat()) return
 
-    val canvasX = win.frame.left + surfX
-    val canvasY = win.frame.top + headerHeightPx + surfY
-    if (CompositorGeometry.isPointOccludedByHigherWindow(
+    if (visualGeometry.isWindowPointOccluded(
             target = win,
-            canvasX = canvasX,
-            canvasY = canvasY,
+            localX = surfX,
+            localY = headerHeightPx + surfY,
             visibleWindows = BridgeClient.sceneFlow.value.visibleWindows,
         )
     ) {

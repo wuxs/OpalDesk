@@ -20,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -27,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -58,7 +61,7 @@ import io.github.lengsukq.opaldesk.ui.ConsoleLogsTab
 import io.github.lengsukq.opaldesk.ui.ConsoleSectionKeys
 import io.github.lengsukq.opaldesk.ui.DexImeCatalog
 import io.github.lengsukq.opaldesk.ui.ExitSaveSlotModal
-import io.github.lengsukq.opaldesk.ui.OpalAmbientBackdrop
+import io.github.lengsukq.opaldesk.ui.HostConsoleBackdrop
 import io.github.lengsukq.opaldesk.ui.OpalConsoleBottomBar
 import io.github.lengsukq.opaldesk.ui.OpalConsoleHeader
 import io.github.lengsukq.opaldesk.ui.OpalFaqModal
@@ -163,10 +166,10 @@ internal fun OpalConsoleScreen(
     LaunchedEffect(pendingFocusPulse) {
         if (pendingFocusPulse > 0) {
             onDisarmAutoEnterDex()
-            val targetTab = if (pendingFocusTab in 0..3) pendingFocusTab else navController.selectedTab
+            val targetTab = if (pendingFocusTab in 0..4) pendingFocusTab else navController.selectedTab
             if (!pendingFocusSectionKey.isNullOrBlank()) {
                 navController.jumpToSection(targetTab, pendingFocusSectionKey)
-            } else if (pendingFocusTab in 0..3) {
+            } else if (pendingFocusTab in 0..4) {
                 navController.selectedTab = pendingFocusTab
             }
         }
@@ -184,8 +187,12 @@ internal fun OpalConsoleScreen(
         onDisarmAutoEnterDex()
     }
 
-    LaunchedEffect(autoEnterDexArmed, status.connected) {
+    LaunchedEffect(autoEnterDexArmed, status.connected, status.versionState) {
         if (!autoEnterDexArmed || !status.connected) return@LaunchedEffect
+        if (status.restartRequired) {
+            onDisarmAutoEnterDex()
+            return@LaunchedEffect
+        }
         val freshRemote = withContext(Dispatchers.IO) {
             BridgeClient.refreshRemoteStatus()
         }
@@ -198,13 +205,13 @@ internal fun OpalConsoleScreen(
                 userManuallyCancelled = !autoEnterDexArmed,
                 userStopping = BridgeService.sUserStopping,
                 engineConnected = status.connected,
-                remoteCastConnected = freshRemote.connected,
+                remoteCastConnected = freshRemote.connected || freshRemote.moonlightActive,
                 physicalExternalActive = ExternalTrackpadBridge.sessionFlow.value.isPhysicalActive,
                 hasPendingPairing = BridgeClient.pendingPairingFlow.value != null,
             ),
         )
         onDisarmAutoEnterDex()
-        if (decision == QuickEntryPolicy.AutoEnterDecision.ENTER_DEX) {
+        if (decision == QuickEntryPolicy.AutoEnterDecision.ENTER_DEX && DesktopSessionCoordinator.canEnterLocal(freshRemote)) {
             onEnterDesktop()
         }
     }
@@ -216,11 +223,11 @@ internal fun OpalConsoleScreen(
         else -> null
     }
 
-    OpalAmbientBackdrop(
-        modifier = Modifier.fillMaxSize(),
-        wallpaperPreset = wallpaperPreset,
-        consoleScrim = true,
-    ) {
+    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    val bottomContentPadding = with(LocalDensity.current) {
+        if (bottomBarHeightPx == 0) 112.dp else bottomBarHeightPx.toDp() + 12.dp
+    }
+    HostConsoleBackdrop(wallpaperPreset = wallpaperPreset) {
         ProvideOpalModalPortal(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
@@ -235,12 +242,11 @@ internal fun OpalConsoleScreen(
                         .widthIn(max = 800.dp)
                         .fillMaxWidth()
                         .verticalScroll(scrollState)
-                        .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 112.dp),
+                        .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = bottomContentPadding),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     OpalConsoleHeader(
                         selectedTab = selectedTab,
-                        currentVersion = currentVersion,
                         connected = status.connected,
                         rootEnhanced = status.rootEnhanced,
                         availableReleaseTag = availableReleaseTag,
@@ -262,6 +268,7 @@ internal fun OpalConsoleScreen(
 
                     when (selectedTab) {
                         0 -> ConsoleDashboardTab(
+                            currentVersion = currentVersion,
                             status = status,
                             scene = scene,
                             remote = remote,
@@ -283,7 +290,7 @@ internal fun OpalConsoleScreen(
                             onConnectPeerCast = onConnectPeerCast,
                             onOpenFloatingAppPicker = { host, port, label ->
                                 val check = OpalPeerCastMutex.validateStartReceiving(
-                                    daemonSending = remote.connected,
+                                    daemonSending = remote.blocksPeerReceiving,
                                     sendingPeerName = remote.peerName,
                                     targetHost = host,
                                     selfLanIp = remote.lanIp,
@@ -339,6 +346,10 @@ internal fun OpalConsoleScreen(
                             onStopEngine = onStopEngine,
                             navController = navController,
                         )
+                        4 -> io.github.lengsukq.opaldesk.ui.OfficialPluginsSection(
+                            status.connected, ctx.resources.configuration.locales[0].language == "zh",
+                            navController = navController,
+                        )
                         else -> ConsoleLogsTab(
                             status = status,
                             scene = scene,
@@ -359,7 +370,7 @@ internal fun OpalConsoleScreen(
                     onDisarmAutoEnterDex()
                     navController.selectedTab = it
                 },
-                modifier = Modifier.align(Alignment.BottomCenter),
+                modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { bottomBarHeightPx = it.height },
             )
         }
 
@@ -377,6 +388,18 @@ internal fun OpalConsoleScreen(
                 onDismiss = { showUpdateModal = false },
             )
         }
+
+        io.github.lengsukq.opaldesk.ui.DaemonUpgradePrompt(
+            canShow = !showActivationModal && !showUpdateModal && !showGuideModal && !showFaqModal &&
+                !showExitConfirmModal && !exitingApp && !showSpotlight && floatingPickerTarget == null && pendingPairing == null,
+            onReactivate = { onDisarmAutoEnterDex(); showActivationModal = true },
+        )
+
+        io.github.lengsukq.opaldesk.ui.StartupUpdatePrompt(
+            canShow = !status.restartRequired && !autoEnterDexArmed && !showActivationModal && !showGuideModal && !showFaqModal &&
+                !showExitConfirmModal && !exitingApp && !showSpotlight && floatingPickerTarget == null && pendingPairing == null,
+            manualUpdateVisible = showUpdateModal,
+        )
 
         if (showGuideModal) {
             ConsoleFeatureGuideModal(

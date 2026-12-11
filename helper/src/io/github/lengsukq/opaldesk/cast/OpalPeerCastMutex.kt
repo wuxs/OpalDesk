@@ -32,13 +32,26 @@ object OpalPeerCastMutex {
     val roleFlow: StateFlow<CastRoleState> = _roleFlow.asStateFlow()
 
     private val activeReceiverTags = LinkedHashSet<String>()
+    private var usbSenderOwner: Any? = null
+
+    @Synchronized
+    fun tryReserveUsbSender(owner: Any): Boolean {
+        if (usbSenderOwner != null || _roleFlow.value.role != Role.IDLE) return false
+        usbSenderOwner = owner
+        return true
+    }
+
+    @Synchronized
+    fun releaseUsbSender(owner: Any) {
+        if (usbSenderOwner === owner) usbSenderOwner = null
+    }
 
     val isReceivingActive: Boolean
         get() = _roleFlow.value.role == Role.RECEIVING
 
     @Synchronized
     fun beginReceiving(host: String, port: Int, peerName: String = "", sessionTag: String = "default"): Boolean {
-        if (_roleFlow.value.role == Role.SENDING) return false
+        if (_roleFlow.value.role == Role.SENDING || usbSenderOwner != null) return false
         activeReceiverTags.add(sessionTag)
         _roleFlow.value = CastRoleState(
             role = Role.RECEIVING,
@@ -113,12 +126,12 @@ object OpalPeerCastMutex {
         return ValidationResult(true)
     }
 
-    /** Detects loopback and matching local LAN IPv4 addresses to prevent self-cast loops. */
+    /** Detects numeric IPv4/IPv6 local addresses without resolving arbitrary hostnames. */
     fun isSelfAddress(host: String, selfLanIp: String): Boolean {
-        val h = host.trim().lowercase()
-        if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0") return true
-        if (h.startsWith("127.")) return true
-        val self = selfLanIp.trim().lowercase()
-        return self.isNotEmpty() && h == self
+        val h = io.github.lengsukq.opaldesk.net.Ipv6PairingLink.normalizeHost(host)
+        if (h == "localhost" || h.startsWith("127.")) return true
+        val self = io.github.lengsukq.opaldesk.net.Ipv6PairingLink.normalizeHost(selfLanIp)
+        return (self.isNotEmpty() && h == self) ||
+            io.github.lengsukq.opaldesk.net.Ipv6PairingLink.isLocalNumericAddress(h)
     }
 }

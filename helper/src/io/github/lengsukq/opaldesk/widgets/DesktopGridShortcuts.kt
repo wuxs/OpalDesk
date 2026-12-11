@@ -359,8 +359,9 @@ internal fun DesktopGridShortcutTile(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (icon != null) {
-                                Image(
+                                io.github.lengsukq.opaldesk.ui.DesktopStyledAppIcon(
                                     bitmap = icon,
+                                    preserveProfileBadge = app.userId > 0,
                                     contentDescription = app.label,
                                     modifier = Modifier.fillMaxSize(),
                                 )

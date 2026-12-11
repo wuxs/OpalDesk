@@ -5,11 +5,12 @@
  */
 
 import { t } from './i18n.js';
+import { formatEndpointAuthority } from './endpoint.js';
 
 export async function probeHttpsHealth(host, port, timeoutMs = 3500) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const url = `https://${host}:${port}/health`;
+  const url = `https://${formatEndpointAuthority(host, port)}/health`;
   try {
     const resp = await fetch(url, {
       method: 'GET',
@@ -36,7 +37,7 @@ export async function probeHttpsHealth(host, port, timeoutMs = 3500) {
 }
 
 export function buildTrustPageUrl(host, port, returnUrl = window.location.href) {
-  return `https://${host}:${port}/trust?return=${encodeURIComponent(returnUrl)}`;
+  return `https://${formatEndpointAuthority(host, port)}/trust?return=${encodeURIComponent(returnUrl)}`;
 }
 
 export class LanActivationClient {
@@ -57,7 +58,7 @@ export class LanActivationClient {
 
   connect(host, port, sessionCode, wsUrlOverride = '') {
     this.disconnect();
-    const url = wsUrlOverride || `wss://${host}:${port}/activate`;
+    const url = wsUrlOverride || `wss://${formatEndpointAuthority(host, port)}/activate`;
     this.onStatus('connecting', t('activate.clientConnecting', { host, port }));
 
     const ws = new WebSocket(url);

@@ -21,7 +21,7 @@ import java.util.concurrent.Executors;
 public final class FileTransferReceiver {
     public static final String DEFAULT_DOWNLOAD_DIR = "/sdcard/Download/OpalDesk";
     public static final String DEFAULT_STORAGE_ROOT = "/sdcard";
-    public static final String DEFAULT_APK_STAGING_DIR = "/data/local/tmp/opaldesk_apk_stage";
+    public static final String DEFAULT_APK_STAGING_DIR = io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.CACHE + "/opaldesk_apk_stage";
     public static final String APK_STAGE_PREFIX = "@apk_stage/";
     public static final int MAX_CONCURRENT_TRANSFERS = 4;
     public static final long MAX_TRANSFER_FILE_BYTES = 4L * 1024L * 1024L * 1024L; // 4 GiB
@@ -66,6 +66,7 @@ public final class FileTransferReceiver {
     private final boolean triggerMediaScan;
     private final Object transferLock = new Object();
     private final Map<Integer, ActiveTransfer> transfers = new HashMap<>();
+    private final ResumableUploads resumable;
 
     public FileTransferReceiver(AckListener ackListener) {
         this(ackListener, new File(DEFAULT_DOWNLOAD_DIR), new File(DEFAULT_STORAGE_ROOT),
@@ -91,10 +92,43 @@ public final class FileTransferReceiver {
         this.storageRoot = storageRoot;
         this.apkStagingDir = apkStagingDir;
         this.triggerMediaScan = triggerMediaScan;
+        this.resumable = new ResumableUploads(this.downloadDir, ackListener, triggerMediaScan);
+    }
+
+    public void setResumeOwner(String clientId) { resumable.setOwner(clientId); }
+
+    public static void initializeUploadJournal(File directory) throws IOException {
+        ResumableUploads.configureJournal(directory);
+    }
+
+    public OpalCastProtocol.FileOpResponseMsg prepareResumableUpload(OpalCastProtocol.FileOpRequestMsg request) {
+        synchronized (transferLock) {
+            try {
+                if (transfers.containsKey(request.transferId) || transfers.size() + resumable.activeCount() >= MAX_CONCURRENT_TRANSFERS)
+                    throw new IOException("Transfer ID already used or limit reached");
+                ResolvedUploadTarget resolved = resolveUploadTarget(request.path);
+                if (resolved == null || request.path.startsWith(APK_STAGE_PREFIX))
+                    throw new IOException("Rejected unsafe resumable upload path");
+                File canonicalBase = resolved.baseDir.getCanonicalFile();
+                File targetDir = resolved.subDir.isEmpty() ? canonicalBase : new File(canonicalBase, resolved.subDir);
+                FileTransferPathGuard.verifyInsideOrEqualBaseDir(canonicalBase, targetDir);
+                if (!targetDir.isDirectory() && !targetDir.mkdirs()) throw new IOException("Cannot create directory");
+                File canonicalTarget = targetDir.getCanonicalFile();
+                FileTransferPathGuard.verifyInsideOrEqualBaseDir(canonicalBase, canonicalTarget);
+                return resumable.prepare(request, canonicalTarget, resolved.fileName, triggerMediaScan && resolved.allowMediaScan);
+            } catch (IOException | RuntimeException e) {
+                return new OpalCastProtocol.FileOpResponseMsg(request.requestId, "upload_prepare", false,
+                        e.getMessage(), "", java.util.Collections.emptyList(), null, 0, "");
+            }
+        }
     }
 
     public void onSessionEnded() {
-        abortAllTransfers();
+        synchronized (transferLock) {
+            resumable.disconnect(true);
+            for (ActiveTransfer tr : transfers.values()) cleanupTransferFiles(tr);
+            transfers.clear();
+        }
     }
 
     public void handleFileTransferChunk(OpalCastProtocol.FileTransferChunkMsg msg) {
@@ -103,6 +137,7 @@ public final class FileTransferReceiver {
         int flags = msg.chunkFlags;
 
         synchronized (transferLock) {
+            if (resumable.handle(msg)) return;
             if ((flags & OpalCastProtocol.FILE_FLAG_ABORT) != 0) {
                 ActiveTransfer tr = transfers.remove(tid);
                 cleanupTransferFiles(tr);
@@ -130,6 +165,7 @@ public final class FileTransferReceiver {
 
     public void abortAllTransfers() {
         synchronized (transferLock) {
+            resumable.disconnect(false);
             Iterator<ActiveTransfer> it = transfers.values().iterator();
             while (it.hasNext()) {
                 cleanupTransferFiles(it.next());
@@ -164,7 +200,7 @@ public final class FileTransferReceiver {
         ActiveTransfer prev = transfers.remove(tid);
         cleanupTransferFiles(prev);
 
-        if (transfers.size() >= MAX_CONCURRENT_TRANSFERS) {
+        if (transfers.size() + resumable.activeCount() >= MAX_CONCURRENT_TRANSFERS) {
             sendAck(tid, OpalCastProtocol.FILE_ACK_ERR, "Too many concurrent file transfers");
             return false;
         }
@@ -192,8 +228,7 @@ public final class FileTransferReceiver {
             File canonicalTargetDir = targetDir.getCanonicalFile();
             FileTransferPathGuard.verifyInsideOrEqualBaseDir(canonicalBase, canonicalTargetDir);
 
-            File finalFile = FileTransferPathGuard.resolveUniqueSafeFile(
-                    canonicalBase, canonicalTargetDir, resolved.fileName);
+            File finalFile = new File(canonicalTargetDir, resolved.fileName);
             File tempFile = new File(canonicalTargetDir,
                     ".opaldesk_" + Integer.toUnsignedString(tid) + "_" + System.nanoTime() + ".part");
             FileTransferPathGuard.verifyInsideBaseDir(canonicalBase, finalFile);
@@ -339,15 +374,11 @@ public final class FileTransferReceiver {
                         "Size mismatch: expected " + tr.expectedSize + ", got " + tr.writtenBytes);
                 return;
             }
-            if (!tr.tempFile.renameTo(tr.finalFile)) {
-                deleteQuietly(tr.tempFile);
-                sendAck(tid, OpalCastProtocol.FILE_ACK_ERR, "Failed to finalize file");
-                return;
-            }
+            File saved = FileTransferPathGuard.publishUnique(tr.tempFile, tr.finalFile.getName(), null);
             if (tr.shouldMediaScan) {
-                triggerMediaScanAsync(tr.finalFile);
+                triggerMediaScanAsync(saved);
             }
-            sendAck(tid, OpalCastProtocol.FILE_ACK_OK, tr.finalFile.getAbsolutePath());
+            sendAck(tid, OpalCastProtocol.FILE_ACK_OK, saved.getAbsolutePath());
         } catch (IOException | RuntimeException t) {
             cleanupTransferFiles(tr);
             System.err.println("OPALDESK_XFER_FINALIZE_ERR tid=" + tid + ": " + t.getMessage());

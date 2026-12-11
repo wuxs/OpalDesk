@@ -25,16 +25,87 @@ enum class PopoverAnchorSource {
 
 @Stable
 class WorkspaceUiState(initialSpotlightPulse: Long) {
+    internal val stage = StageSessionState()
+    internal var windowDockInsets by mutableStateOf(DockEdgeInsetsDp())
+    internal var windowTopInsetDp by mutableStateOf(io.github.lengsukq.opaldesk.protocol.CompositorGeometry.TOP_BAR_DP)
+    internal var workMode by mutableStateOf(WorkspaceMode.DESKTOP)
+        private set
+    internal var stageRequested: Boolean
+        get() = workMode == WorkspaceMode.STAGE
+        set(value) {
+            val next = if (value) WorkspaceMode.STAGE else WorkspaceMode.DESKTOP
+            if (next == workMode) return
+            dismissAllPopovers()
+            exposeMotion.clear()
+            desktopDropGrid = null
+            isWidgetEditMode = false
+            showWidgetStore = false
+            snapPreviewRect = null
+            workMode = next
+        }
     var allApps by mutableStateOf<List<InstalledAppEntry>>(emptyList())
     var lastSpotlightTogglePulse by mutableLongStateOf(initialSpotlightPulse)
     var showSpotlight by mutableStateOf(false)
     var desktopDropGrid by mutableStateOf<io.github.lengsukq.opaldesk.widgets.DesktopDropGrid?>(null)
-    var showAppDrawer by mutableStateOf(false)
-    var showExposeOverview by mutableStateOf(false)
+    private var appDrawerVisible by mutableStateOf(false)
+    var showAppDrawer: Boolean
+        get() = appDrawerVisible
+        set(value) {
+            appDrawerVisible = value
+            if (!value) {
+                val assist = stage.pickerSplitAssist
+                if (stageRequested && stage.splitAssist == null && assist?.groupId == stage.groups?.activeId)
+                    stage.splitAssist = assist
+                stage.addAppPicker = false
+                stage.newGroupPicker = false
+                stage.pickerSplitAssist = null
+            }
+        }
+
+    internal fun toggleAppPicker() {
+        if (showAppDrawer) { showAppDrawer = false; return }
+        if (stageRequested) openStageAppPicker() else {
+            dismissAllPopovers()
+            showAppDrawer = true
+        }
+    }
+
+    /** Reuse the app center, without creating an empty group before selection. */
+    internal fun openStageAppPicker(newGroup: Boolean = false) {
+        if (!stageRequested || stage.busy) return
+        val assist = stage.splitAssist
+        dismissAllPopovers()
+        stage.pickerSplitAssist = assist
+        stage.addAppPicker = true
+        stage.newGroupPicker = newGroup
+        showAppDrawer = true
+    }
+    internal val exposeMotion = ExposeMotionState()
+    private var exposeVisible by mutableStateOf(false)
+    var showExposeOverview: Boolean
+        get() = exposeVisible
+        set(value) {
+            exposeMotion.setOpen(value)
+            exposeVisible = value
+        }
     var showExposeTools by mutableStateOf(false)
     var showWorkstationMenu by mutableStateOf(false)
     var showTilingPopover by mutableStateOf(false)
+    var tilingAnchor by mutableStateOf(PopoverAnchorSource.TOP_BAR)
+
+    internal fun toggleTilingPopover(anchor: PopoverAnchorSource) {
+        val next = !(showTilingPopover && tilingAnchor == anchor)
+        dismissAllPopovers()
+        tilingAnchor = anchor
+        showTilingPopover = next
+    }
     var showControlCenter by mutableStateOf(false)
+    var showFileShelf by mutableStateOf(false)
+    fun toggleFileShelf() {
+        val next = !showFileShelf
+        dismissAllPopovers()
+        showFileShelf = next
+    }
     var controlCenterInitialTab by mutableIntStateOf(0)
     var controlCenterAnchor by mutableStateOf(PopoverAnchorSource.DOCK)
     var notificationCenterAnchor by mutableStateOf(PopoverAnchorSource.DOCK)
@@ -133,7 +204,7 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
     }
 
     fun localOverlayNeedsFocus(hasPendingPairing: Boolean): Boolean =
-        showSpotlight ||
+        stage.menuGroupId != null || stage.splitAssist != null || showSpotlight ||
             showAppDrawer ||
             showExposeOverview ||
             showWorkstationMenu ||
@@ -142,6 +213,7 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
             guideIconMenuPos != null ||
             wallpaperMenuPos != null ||
             showControlCenter ||
+            showFileShelf ||
             (showDexSettings && dexSettingsFocused) ||
             showDpiPopover ||
             showResolutionModal ||
@@ -156,13 +228,14 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
             windowHeaderMenu != null ||
             hasPendingPairing
 
-    fun hasAnyOpenOverlay(): Boolean =
+    fun hasAnyOpenOverlay(ignoreAppDrawer: Boolean = false): Boolean =
         showSpotlight ||
-            showAppDrawer ||
+            (showAppDrawer && !ignoreAppDrawer) ||
             showExposeOverview ||
             showWorkstationMenu ||
             showTilingPopover ||
             showControlCenter ||
+            showFileShelf ||
             showDexSettings ||
             showDpiPopover ||
             showResolutionModal ||
@@ -184,6 +257,8 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
         // Esc dismisses one layer. An independent settings window stays open behind popovers.
         when {
             savingOnExit && showExitSlotModal -> return true
+            stage.menuGroupId != null -> stage.menuGroupId = null
+            stage.splitAssist != null -> stage.splitAssist = null
             editingAppDpiTarget != null -> editingAppDpiTarget = null
             showExitSlotModal -> showExitSlotModal = false
             windowHeaderMenu != null -> windowHeaderMenu = null
@@ -201,6 +276,7 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
             showWorkstationMenu -> showWorkstationMenu = false
             showNotificationCenter -> showNotificationCenter = false
             showControlCenter -> showControlCenter = false
+            showFileShelf -> showFileShelf = false
             showSpotlight -> showSpotlight = false
             showAppDrawer -> showAppDrawer = false
             showExposeOverview -> {
@@ -215,13 +291,16 @@ class WorkspaceUiState(initialSpotlightPulse: Long) {
     }
 
     fun dismissAllPopovers() {
+        stage.menuGroupId = null
         showSpotlight = false
         showAppDrawer = false
+        stage.splitAssist = null
         showExposeOverview = false
         showExposeTools = false
         showWorkstationMenu = false
         showTilingPopover = false
         showControlCenter = false
+        showFileShelf = false
         showDpiPopover = false
         showResolutionModal = false
         showImePopover = false

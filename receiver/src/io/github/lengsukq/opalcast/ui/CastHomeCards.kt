@@ -34,8 +34,9 @@ internal fun buildCastSectionCard(
     val dp = { v: Int -> OpalCastTheme.dp(context, v) }
     val card = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        background = OpalCastTheme.roundedDrawable(context, pal.bgCard, 18, pal.border, 1f)
-        setPadding(dp(16), dp(15), dp(16), dp(15))
+        background = OpalCastTheme.homeSurface(context, pal)
+        elevation = dp(2).toFloat()
+        setPadding(dp(14), dp(12), dp(14), dp(12))
     }
     val row = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -45,14 +46,18 @@ internal fun buildCastSectionCard(
     textCol.addView(TextView(context).apply {
         text = title
         setTextColor(pal.inkPrimary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     })
-    textCol.addView(TextView(context).apply {
-        text = subtitle
-        setTextColor(pal.inkMuted)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-    })
+    if (subtitle.isNotBlank()) {
+        textCol.addView(TextView(context).apply {
+            text = subtitle
+            setTextColor(pal.inkSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(2)
+        })
+    }
     row.addView(
         textCol,
         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) },
@@ -67,34 +72,18 @@ internal fun buildCastCodecSelectorRow(
     pal: OpalCastPalette,
     onChanged: () -> Unit,
 ): LinearLayout {
-    val dp = { v: Int -> OpalCastTheme.dp(context, v) }
     val cur = ReceiverPrefs.getVideoCodecPref(context)
-    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     val items = listOf(
         ReceiverPolicy.CODEC_PREF_AUTO to context.getString(R.string.home_codec_auto),
         ReceiverPolicy.CODEC_PREF_H264 to context.getString(R.string.home_codec_h264),
         ReceiverPolicy.CODEC_PREF_HEVC to context.getString(R.string.home_codec_hevc),
     )
-    items.forEachIndexed { idx, (pref, label) ->
-        val selected = (cur == pref)
-        row.addView(
-            OpalCastTheme.buildPillButton(
-                context,
-                label,
-                if (selected) pal.accentSoft else pal.bgElevated,
-                if (selected) pal.accent else pal.inkSecondary,
-                if (selected) pal.accentBorder else pal.border,
-                bold = selected,
-            ) {
-                ReceiverPrefs.setVideoCodecPref(context, pref)
-                onChanged()
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx > 0) leftMargin = dp(8)
-            },
-        )
+    return OpalCastTheme.buildSegmentedTrack(context, pal, items, cur) { pref ->
+        if (ReceiverPrefs.getVideoCodecPref(context) != pref) {
+            ReceiverPrefs.setVideoCodecPref(context, pref)
+            onChanged()
+        }
     }
-    return row
 }
 
 internal fun buildCastBitrateSelectorRow(
@@ -105,24 +94,41 @@ internal fun buildCastBitrateSelectorRow(
     val dp = { v: Int -> OpalCastTheme.dp(context, v) }
     val cur = ReceiverPrefs.getPreferredBitrateKbps(context)
     val scroll = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
-    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
+    val row = LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        background = OpalCastTheme.roundedDrawable(context, pal.segmentedTrack, 14, pal.border, 0.7f)
+        setPadding(dp(3), dp(3), dp(3), dp(3))
+    }
     ReceiverPrefs.BITRATE_PRESETS_KBPS.forEachIndexed { idx, kbps ->
         val selected = (cur == kbps)
         val label = if (kbps == 0) "自动" else "${kbps / 1000}M"
+        val chip = TextView(context).apply {
+            text = label
+            setTextColor(if (selected) pal.inkPrimary else pal.inkSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+            gravity = Gravity.CENTER
+            minHeight = dp(30)
+            isClickable = true
+            isFocusable = true
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = if (selected) {
+                OpalCastTheme.roundedDrawable(context, pal.segmentedSelected, 11, pal.border, 0.7f)
+            } else {
+                null
+            }
+            if (selected) elevation = dp(1).toFloat()
+            setOnClickListener {
+                if (ReceiverPrefs.getPreferredBitrateKbps(context) != kbps) {
+                    ReceiverPrefs.setPreferredBitrateKbps(context, kbps)
+                    onChanged()
+                }
+            }
+        }
         row.addView(
-            OpalCastTheme.buildPillButton(
-                context,
-                label,
-                if (selected) pal.accentSoft else pal.bgElevated,
-                if (selected) pal.accent else pal.inkSecondary,
-                if (selected) pal.accentBorder else pal.border,
-                bold = selected,
-            ) {
-                ReceiverPrefs.setPreferredBitrateKbps(context, kbps)
-                onChanged()
-            },
+            chip,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                if (idx > 0) leftMargin = dp(7)
+                if (idx > 0) leftMargin = dp(3)
             },
         )
     }
@@ -135,70 +141,36 @@ internal fun buildCastThemeSelectorRow(
     pal: OpalCastPalette,
     onChanged: () -> Unit,
 ): LinearLayout {
-    val dp = { v: Int -> OpalCastTheme.dp(context, v) }
     val cur = ReceiverPrefs.getThemeMode(context)
-    val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     val items = listOf(
         ReceiverPrefs.THEME_SYSTEM to context.getString(R.string.home_theme_system),
         ReceiverPrefs.THEME_LIGHT to context.getString(R.string.home_theme_light),
         ReceiverPrefs.THEME_DARK to context.getString(R.string.home_theme_dark),
     )
-    items.forEachIndexed { idx, (mode, label) ->
-        val selected = (cur == mode)
-        row.addView(
-            OpalCastTheme.buildPillButton(
-                context,
-                label,
-                if (selected) pal.accentSoft else pal.bgElevated,
-                if (selected) pal.accent else pal.inkSecondary,
-                if (selected) pal.accentBorder else pal.border,
-                bold = selected,
-            ) {
-                ReceiverPrefs.setThemeMode(context, mode)
-                onChanged()
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx > 0) leftMargin = dp(8)
-            },
-        )
+    return OpalCastTheme.buildSegmentedTrack(context, pal, items, cur) { mode ->
+        if (ReceiverPrefs.getThemeMode(context) != mode) {
+            ReceiverPrefs.setThemeMode(context, mode)
+            onChanged()
+        }
     }
-    return row
 }
 
 internal fun buildCastLanguageSelectorRow(
     activity: Activity,
     pal: OpalCastPalette,
 ): LinearLayout {
-    val dp = { v: Int -> OpalCastTheme.dp(activity, v) }
     val cur = ReceiverPrefs.getLanguagePref(activity)
-    val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
     val items = listOf(
         ReceiverLocalePolicy.LANG_SYSTEM to activity.getString(R.string.lang_follow_system),
         ReceiverLocalePolicy.LANG_ZH_CN to activity.getString(R.string.lang_zh_cn),
         ReceiverLocalePolicy.LANG_EN to activity.getString(R.string.lang_en),
     )
-    items.forEachIndexed { idx, (pref, label) ->
-        val selected = (cur == pref)
-        row.addView(
-            OpalCastTheme.buildPillButton(
-                activity,
-                label,
-                if (selected) pal.accentSoft else pal.bgElevated,
-                if (selected) pal.accent else pal.inkSecondary,
-                if (selected) pal.accentBorder else pal.border,
-                bold = selected,
-            ) {
-                if (ReceiverPrefs.getLanguagePref(activity) != pref) {
-                    ReceiverPrefs.setLanguagePref(activity, pref)
-                    activity.recreate()
-                }
-            },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                if (idx > 0) leftMargin = dp(8)
-            },
-        )
+    return OpalCastTheme.buildSegmentedTrack(activity, pal, items, cur) { pref ->
+        if (ReceiverPrefs.getLanguagePref(activity) != pref) {
+            ReceiverPrefs.setLanguagePref(activity, pref)
+            activity.recreate()
+        }
     }
-    return row
 }
 
 internal fun buildCastProjectAboutCard(
@@ -213,11 +185,78 @@ internal fun buildCastProjectAboutCard(
         activity.getString(R.string.home_about_subtitle),
     )
 
+    // OpalCast receiver version & in-app update box
+    val chinese = activity.resources.configuration.locale.language == "zh"
+    val updateBox = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        background = OpalCastTheme.roundedDrawable(activity, pal.bgElevated, 14, pal.border, 0.8f)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+    }
+    val updateTitleRow = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    updateTitleRow.addView(
+        TextView(activity).apply {
+            text = activity.getString(R.string.app_name)
+            setTextColor(pal.inkPrimary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        },
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) },
+    )
+    updateTitleRow.addView(
+        OpalCastTheme.buildBadge(
+            activity,
+            "v${io.github.lengsukq.opalcast.BuildConfig.VERSION_NAME}",
+            pal.accentSoft,
+            pal.accent,
+            pal.accentBorder,
+        ),
+    )
+    updateBox.addView(updateTitleRow)
+    val updateBtnRow = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    updateBtnRow.addView(
+        OpalCastTheme.buildPillButton(
+            activity,
+            if (chinese) "检查更新" else "Check for updates",
+            pal.accent,
+            Color.WHITE,
+        ) { CastUpdate.check(activity) },
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) },
+    )
+    updateBtnRow.addView(
+        OpalCastTheme.buildPillButton(
+            activity,
+            if (chinese) "安装缓存更新" else "Install cached",
+            pal.chipBg,
+            pal.inkSecondary,
+            pal.border,
+            bold = false,
+        ) { CastUpdate.installCached(activity) },
+        LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+    )
+    updateBox.addView(
+        updateBtnRow,
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        },
+    )
+    card.addView(
+        updateBox,
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(10)
+        },
+    )
+
     // Host sender (OpalDesk) introduction box
     val hostBox = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        background = OpalCastTheme.roundedDrawable(activity, pal.bgElevated, 14, pal.accentBorder, 0.9f)
-        setPadding(dp(13), dp(12), dp(13), dp(12))
+        background = OpalCastTheme.roundedDrawable(activity, pal.bgElevated, 14, pal.accentBorder, 0.8f)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
     }
     val hostTitleRow = LinearLayout(activity).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -227,7 +266,7 @@ internal fun buildCastProjectAboutCard(
         TextView(activity).apply {
             text = activity.getString(R.string.home_about_host_title)
             setTextColor(pal.inkPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
         },
         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) },
@@ -247,27 +286,27 @@ internal fun buildCastProjectAboutCard(
         TextView(activity).apply {
             text = activity.getString(R.string.home_about_host_desc)
             setTextColor(pal.inkSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.2f)
-            setLineSpacing(dp(3).toFloat(), 1f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setLineSpacing(dp(2).toFloat(), 1f)
         },
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(8)
+            topMargin = dp(6)
         },
     )
     hostBox.addView(
         TextView(activity).apply {
             text = activity.getString(R.string.home_about_host_tip)
             setTextColor(pal.inkMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         },
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(7)
+            topMargin = dp(5)
         },
     )
     card.addView(
         hostBox,
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(12)
+            topMargin = dp(9)
         },
     )
 
@@ -284,7 +323,7 @@ internal fun buildCastProjectAboutCard(
             openBorder = Color.TRANSPARENT,
         ),
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(10)
+            topMargin = dp(8)
         },
     )
 
@@ -301,33 +340,36 @@ internal fun buildCastProjectAboutCard(
             openBorder = pal.secondaryAccent,
         ),
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(9)
+            topMargin = dp(8)
         },
     )
 
     // QQ community group entry (matching host OpalDesk app)
     val qqBox = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        background = OpalCastTheme.roundedDrawable(activity, pal.bgElevated, 12, pal.border, 0.8f)
+        background = OpalCastTheme.roundedDrawable(activity, pal.bgElevated, 14, pal.border, 0.8f)
         setPadding(dp(12), dp(10), dp(12), dp(10))
     }
     qqBox.addView(TextView(activity).apply {
         text = activity.getString(R.string.home_about_qq_title_fmt, ReceiverPolicy.COMMUNITY_QQ_GROUP_NUMBER)
         setTextColor(pal.inkPrimary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     })
     qqBox.addView(
         TextView(activity).apply {
             text = activity.getString(R.string.home_about_qq_subtitle)
             setTextColor(pal.inkMuted)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         },
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(2)
         },
     )
-    val qqBtnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+    val qqBtnRow = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
     qqBtnRow.addView(
         OpalCastTheme.buildPillButton(
             activity,
@@ -341,13 +383,16 @@ internal fun buildCastProjectAboutCard(
         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) },
     )
     qqBtnRow.addView(
-        OpalCastTheme.buildPillButton(
+        OpalCastTheme.buildIconButton(
             activity,
+            pal,
+            OpalCastTheme.CastIcon.COPY,
             activity.getString(R.string.home_about_qq_copy),
-            pal.chipBg,
-            pal.inkSecondary,
-            pal.border,
-            bold = false,
+            bgColor = pal.chipBg,
+            tintColor = pal.inkSecondary,
+            borderColor = pal.border,
+            sizeDp = 38,
+            iconDp = 16,
         ) {
             copyCastTextToClipboard(activity, "OpalDesk QQ Group", ReceiverPolicy.COMMUNITY_QQ_GROUP_NUMBER)
         },
@@ -362,7 +407,7 @@ internal fun buildCastProjectAboutCard(
     card.addView(
         qqBox,
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(9)
+            topMargin = dp(8)
         },
     )
 
@@ -400,28 +445,31 @@ private fun buildCastProjectLinkBlock(
     val dp = { v: Int -> OpalCastTheme.dp(activity, v) }
     val box = LinearLayout(activity).apply {
         orientation = LinearLayout.VERTICAL
-        background = OpalCastTheme.roundedDrawable(activity, pal.bgElevated, 12, pal.border, 0.8f)
+        background = OpalCastTheme.roundedDrawable(activity, pal.bgElevated, 14, pal.border, 0.8f)
         setPadding(dp(12), dp(10), dp(12), dp(10))
     }
     box.addView(TextView(activity).apply {
         text = title
         setTextColor(pal.inkPrimary)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
         typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     })
     box.addView(
         TextView(activity).apply {
             text = url
             setTextColor(pal.accent)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.8f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
         },
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(3)
+            topMargin = dp(2)
         },
     )
-    val btnRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+    val btnRow = LinearLayout(activity).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
     btnRow.addView(
         OpalCastTheme.buildPillButton(activity, openLabel, openBg, openText, openBorder) {
             openCastExternalUrl(activity, url)
@@ -429,13 +477,16 @@ private fun buildCastProjectLinkBlock(
         LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) },
     )
     btnRow.addView(
-        OpalCastTheme.buildPillButton(
+        OpalCastTheme.buildIconButton(
             activity,
+            pal,
+            OpalCastTheme.CastIcon.COPY,
             activity.getString(R.string.home_about_copy_url),
-            pal.chipBg,
-            pal.inkSecondary,
-            pal.border,
-            bold = false,
+            bgColor = pal.chipBg,
+            tintColor = pal.inkSecondary,
+            borderColor = pal.border,
+            sizeDp = 38,
+            iconDp = 16,
         ) {
             copyCastTextToClipboard(activity, title, url)
         },

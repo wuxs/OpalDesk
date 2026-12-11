@@ -1,7 +1,8 @@
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,6 +10,8 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
+#[cfg(target_os = "windows")]
+use std::os::windows::fs::{OpenOptionsExt, MetadataExt};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -93,6 +96,13 @@ pub struct SaveBinaryFileResult {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DownloadCheckpoint {
+    pub offset: u64,
+    pub prefix: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BeginDownloadResult {
     pub session_id: String,
     pub saved_path: String,
@@ -111,6 +121,7 @@ struct ActiveDownload {
     part_path: PathBuf,
     file: Option<File>,
     bytes_written: u64,
+    expected_total: Option<u64>,
 }
 
 pub struct FileDownloadManager {
@@ -125,6 +136,30 @@ impl Default for FileDownloadManager {
 }
 
 impl FileDownloadManager {
+    pub fn checkpoint(&self, session_id: &str) -> Result<DownloadCheckpoint, String> {
+        let session = self.active.lock().map_err(|_| "Download lock failed".to_string())?
+            .get(session_id).cloned().ok_or_else(|| "Download session expired".to_string())?;
+        let entry = session.lock().map_err(|_| "Download lock failed".to_string())?;
+        let mut file = entry.file.as_ref().ok_or_else(|| "Download closed".to_string())?
+            .try_clone().map_err(|e| e.to_string())?;
+        file.sync_data().map_err(|e| e.to_string())?;
+        file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        if size != entry.bytes_written || size > 4 * 1024 * 1024 * 1024 {
+            return Err("Invalid download checkpoint size".into());
+        }
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0u8; 256 * 1024];
+        let mut remaining = size;
+        while remaining > 0 {
+            let count = remaining.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..count]).map_err(|e| e.to_string())?;
+            hash.update(&buffer[..count]);
+            remaining -= count as u64;
+        }
+        file.seek(SeekFrom::End(0)).map_err(|e| e.to_string())?;
+        Ok(DownloadCheckpoint { offset: size, prefix: format!("{:x}", hash.finalize()) })
+    }
     pub fn new() -> Self {
         Self {
             seq: AtomicU64::new(1),
@@ -150,6 +185,7 @@ impl FileDownloadManager {
             part_path,
             file: Some(file),
             bytes_written: 0,
+            expected_total: None,
         }));
 
         let mut guard = self.active.lock().map_err(|_| "下载会话锁异常".to_string())?;
@@ -158,6 +194,75 @@ impl FileDownloadManager {
             session_id: id,
             saved_path: planned_path.to_string_lossy().into_owned(),
         })
+    }
+
+    /// Deterministic private staging name derived from the frontend's
+    /// authenticated device/path/version tuple. No caller-supplied local path.
+    pub fn begin_resumable_download(&self, base_dir: &Path, raw_name: &str,
+        key: &str, total: u64) -> Result<BeginDownloadResult, String> {
+        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || total > 4 * 1024 * 1024 * 1024 {
+            return Err("Invalid download checkpoint identity".into());
+        }
+        fs::create_dir_all(base_dir).map_err(|e| e.to_string())?;
+        let base = fs::canonicalize(base_dir).map_err(|e| e.to_string())?;
+        let part = base.join(format!(".opalcast-resume-{key}.opalpart"));
+        let mut active = self.active.lock().map_err(|_| "Download lock failed".to_string())?;
+        for session in active.values() {
+            let entry = session.lock().map_err(|_| "Download lock failed".to_string())?;
+            if entry.part_path == part { return Err("Download already active".into()); }
+        }
+        let mut count = 0;
+        for entry in fs::read_dir(&base).map_err(|e| e.to_string())?.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_prefix(".opalcast-resume-").and_then(|s| s.strip_suffix(".opalpart")) else { continue };
+            if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) { continue; }
+            if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) { continue; }
+            // The app already has a single-instance guard; never reap a
+            // checkpoint owned by any live session.
+            if entry.path() != part &&
+                !active.values().any(|session| session.lock().map(|s| s.part_path == entry.path()).unwrap_or(true)) {
+                let stale = entry.metadata().ok().and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok()).map(|age| age.as_secs() > 24 * 60 * 60).unwrap_or(false);
+                if stale && fs::remove_file(entry.path()).is_ok() { continue; }
+            }
+            count += 1;
+        }
+        if !part.exists() && count >= 8 { return Err("Download checkpoint limit reached".into()); }
+        if let Ok(meta) = fs::symlink_metadata(&part) {
+            if !meta.is_file() || meta.file_type().is_symlink() { return Err("Unsafe checkpoint".into()); }
+            #[cfg(target_os = "windows")]
+            if meta.file_attributes() & 0x400 != 0 { return Err("Unsafe checkpoint reparse point".into()); }
+        }
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).append(true).create(true);
+        #[cfg(target_os = "windows")]
+        options.share_mode(0).custom_flags(0x00200000); // FILE_FLAG_OPEN_REPARSE_POINT
+        let file = options.open(&part).map_err(|e| e.to_string())?;
+        #[cfg(target_os = "windows")]
+        if file.metadata().map_err(|e| e.to_string())?.file_attributes() & 0x400 != 0 {
+            return Err("Unsafe checkpoint reparse point".into());
+        }
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        if size > total { return Err("Checkpoint exceeds remote size".into()); }
+        let clean_name = sanitize_filename(raw_name);
+        let id = format!("dl-{}", self.seq.fetch_add(1, Ordering::Relaxed));
+        let saved_path = base.join(&clean_name).to_string_lossy().into_owned();
+        active.insert(id.clone(), Arc::new(Mutex::new(ActiveDownload {
+            base_dir: base, clean_name, part_path: part, file: Some(file),
+            bytes_written: size, expected_total: Some(total),
+        })));
+        Ok(BeginDownloadResult { session_id: id, saved_path })
+    }
+
+    pub fn suspend_download(&self, session_id: &str) -> Result<(), String> {
+        let mut active = self.active.lock().map_err(|_| "Download lock failed".to_string())?;
+        let session = active.get(session_id).cloned().ok_or("Download session expired")?;
+        let mut entry = session.lock().map_err(|_| "Download lock failed".to_string())?;
+        if entry.expected_total.is_none() { return Err("Not a resumable download".into()); }
+        if let Some(file) = entry.file.take() { file.sync_all().map_err(|e| e.to_string())?; }
+        active.remove(session_id);
+        Ok(())
     }
 
     pub fn write_chunk(&self, session_id: &str, data: &[u8]) -> Result<u64, String> {
@@ -171,6 +276,9 @@ impl FileDownloadManager {
         };
         let mut entry = session.lock().map_err(|_| "下载写入锁异常".to_string())?;
         if !data.is_empty() {
+            if entry.expected_total.map(|total| data.len() as u64 > total.saturating_sub(entry.bytes_written)).unwrap_or(false) {
+                return Err("Download exceeds declared size".into());
+            }
             let file = entry
                 .file
                 .as_mut()
@@ -190,6 +298,9 @@ impl FileDownloadManager {
                 .ok_or_else(|| format!("下载会话不存在: {session_id}"))?
         };
         let mut entry = session.lock().map_err(|_| "下载完成锁异常".to_string())?;
+        if entry.expected_total.map(|total| total != entry.bytes_written).unwrap_or(false) {
+            return Err("Download size mismatch".into());
+        }
         if let Some(mut file) = entry.file.take() {
             file.flush().map_err(|e| format!("刷新文件缓冲失败: {e}"))?;
             // Dropping `file` closes the OS handle before atomic rename (required on Windows).
@@ -222,7 +333,12 @@ impl FileDownloadManager {
             .map(|mut guard| guard.drain().map(|(_, v)| v).collect())
             .unwrap_or_default();
         for session in sessions {
-            cleanup_active_session(&session);
+            let preserve = session.lock().map(|entry| entry.expected_total.is_some()).unwrap_or(false);
+            if preserve {
+                if let Ok(mut entry) = session.lock() {
+                    if let Some(file) = entry.file.take() { let _ = file.sync_all(); }
+                }
+            } else { cleanup_active_session(&session); }
         }
     }
 }
@@ -249,6 +365,7 @@ fn create_exclusive_part_file(
         };
         let part_path = base_dir.join(part_name);
         match OpenOptions::new()
+            .read(true)
             .write(true)
             .create_new(true)
             .open(&part_path)
@@ -706,6 +823,28 @@ mod tests {
     }
 
     #[test]
+    fn resumable_download_survives_manager_restart() {
+        let dir = temp_dir("resume");
+        let key = "a".repeat(64);
+        let first = FileDownloadManager::new();
+        let job = first.begin_resumable_download(&dir, "report.txt", &key, 6).unwrap();
+        first.write_chunk(&job.session_id, b"abc").unwrap();
+        assert!(first.begin_resumable_download(&dir, "report.txt", &key, 6).is_err());
+        first.abort_all();
+        let second = FileDownloadManager::new();
+        let job = second.begin_resumable_download(&dir, "report.txt", &key, 6).unwrap();
+        let checkpoint = second.checkpoint(&job.session_id).unwrap();
+        assert_eq!(checkpoint.offset, 3);
+        assert_eq!(checkpoint.prefix, format!("{:x}", Sha256::digest(b"abc")));
+        assert!(second.write_chunk(&job.session_id, b"too long").is_err());
+        second.write_chunk(&job.session_id, b"def").unwrap();
+        let completed = second.finish_download(&job.session_id).unwrap();
+        assert_eq!(fs::read(&completed.saved_path).unwrap(), b"abcdef");
+        assert!(second.begin_resumable_download(&dir, "x", "../bad", 1).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn deduplicates_colliding_filenames_stages_part_files_and_cleans_on_abort_all() {
         let dir = temp_dir("stream");
         let first = save_binary_file_to_dir(&dir, "shot.png", b"abc").expect("save first");
@@ -718,8 +857,12 @@ mod tests {
         // While in progress, final filename must NOT exist yet (crash-safe .opalpart staging).
         assert!(!dir.join("report.txt").exists());
         assert_eq!(mgr.write_chunk(&begun.session_id, b"hello ").expect("w1"), 6);
+        let checkpoint = mgr.checkpoint(&begun.session_id).expect("checkpoint");
+        assert_eq!(checkpoint.offset, 6);
+        assert_eq!(checkpoint.prefix, format!("{:x}", Sha256::digest(b"hello ")));
         assert_eq!(mgr.write_chunk(&begun.session_id, b"world").expect("w2"), 11);
         let done = mgr.finish_download(&begun.session_id).expect("finish");
+        assert!(mgr.checkpoint(&begun.session_id).is_err());
         assert_eq!(done.bytes_written, 11);
         assert_eq!(fs::read_to_string(&done.saved_path).expect("read"), "hello world");
 

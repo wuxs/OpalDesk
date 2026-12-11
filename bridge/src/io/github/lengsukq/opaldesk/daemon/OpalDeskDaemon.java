@@ -66,6 +66,7 @@ public final class OpalDeskDaemon implements Runnable {
     private final AndroidDisplayDriver displayDriver;
     private final PerDisplayInputRouter inputRouter;
     private final ExternalMouseRouter mouseRouter;
+    private final io.github.lengsukq.opaldesk.daemon.input.BetaPeripheralRouter betaPeripheralRouter;
     private final DexImeManager imeManager;
     private final VirtualDisplayPool vdPool;
     private final CompositorEngine compositor;
@@ -104,6 +105,10 @@ public final class OpalDeskDaemon implements Runnable {
         this.displayDriver.setExcludeAppsFromRecents(config.isExcludeExternalAppsFromRecents());
         this.inputRouter = new PerDisplayInputRouter(services, config);
         this.mouseRouter = new ExternalMouseRouter(services, config, mainHandler);
+        this.mouseRouter.setAutoEdgeRouteChangeListener(() -> {
+            inputRouter.releaseLocalInputSequences();
+            inputRouter.releaseAllHeldKeys();
+        });
         this.inputRouter.setHostMouseAnchoredProvider(this.mouseRouter::isHostMouseDisplayAnchored);
         this.helperBridge = new HelperClientBridge(services, config);
         this.imeManager = new DexImeManager(config, new DexImeManager.SystemImeBridge() {
@@ -137,6 +142,7 @@ public final class OpalDeskDaemon implements Runnable {
                 displayDriver,
                 config.getMaxActiveDisplays(),
                 config.isSecureCaptureEnabled());
+        this.vdPool.setResourceMode(config.getResourceMode());
         this.compositor = new CompositorEngine(
                 config,
                 vdPool,
@@ -157,12 +163,27 @@ public final class OpalDeskDaemon implements Runnable {
                 helperBridge.pushTrackpadGesture(displayId, windowId, x, y, action.name(), uptimeMs);
             }
         });
+        this.betaPeripheralRouter = new io.github.lengsukq.opaldesk.daemon.input.BetaPeripheralRouter(
+                services,
+                new File(config.getExtImePolicyBackupFile().getParentFile(), "beta-peripheral-lock.journal"),
+                compositor::getFocusedLiveWindow, mouseRouter::getObservedExternalDisplayId);
+        this.betaPeripheralRouter.setNativeRoutingSuspendedSupplier(mouseRouter::isNativeRoutingSuspended);
+        this.mouseRouter.setNativeRoutingActiveSupplier(betaPeripheralRouter::isNativeCompatibilityActive);
+        this.mouseRouter.setPeripheralRoutingListener(betaPeripheralRouter::requestRefresh);
         this.compositor.setComboKeyboardOuterSupplier(this.mouseRouter::hasComboKeyboardBoundToOuterDisplay);
         this.mouseRouter.setComboKeyboardStateListener(() -> bgExec.execute(
                 () -> helperBridge.pushSceneState(compositor.toSceneJson(), compositor.getStateSeq())));
         this.compositor.setBackReconcileScheduler(winId -> {
             mainHandler.postDelayed(() -> bgExec.execute(() -> compositor.reconcileWindowAfterBack(winId)), 240L);
-            mainHandler.postDelayed(() -> bgExec.execute(() -> compositor.reconcileWindowAfterBack(winId)), 560L);
+            mainHandler.postDelayed(() -> bgExec.execute(() -> {
+                if (compositor.reconcileWindowAfterBack(winId)) {
+                    // A video exit can resize its VD and then rotate the local host.
+                    // One bounded normal reconciliation after the grace period; never
+                    // reuse the old Back observation to minimize a newly focused window.
+                    mainHandler.postDelayed(() -> bgExec.execute(compositor::reconcileWithSystemTasks),
+                            CompositorEngine.RESIZE_RECONCILE_GRACE_MS + 100L);
+                }
+            }), 560L);
         });
         this.inputRouter.setDexInteractionListener((dispId, isTouch) -> {
             if (imeManager.reclaimBridgeImeIfYielded()) {
@@ -195,6 +216,9 @@ public final class OpalDeskDaemon implements Runnable {
             });
         });
         if (services != null) {
+            services.configurePseudoBlackout(config::isPseudoBlackoutPreferred,
+                    () -> remoteBridge.hasActiveDesktopSession() && !remoteBridge.hasActiveMirrorSession(),
+                    new io.github.lengsukq.opaldesk.daemon.platform.HostScreenBlackOverlay(services, helperBridge));
             services.setHostScreenPowerChangeListener(screenOff -> {
                 helperBridge.pushRemoteStateChanged();
                 bgExec.execute(() -> {
@@ -205,22 +229,30 @@ public final class OpalDeskDaemon implements Runnable {
             });
         }
         this.mouseRouter.setPhysicalKeyboardListener(connected -> bgExec.execute(() -> {
+            if (!connected) inputRouter.releaseAllHeldKeys();
             syncWindowImePolicy();
             helperBridge.pushRemoteStateChanged();
         }));
-        this.mouseRouter.setExternalImeContextListener(() -> bgExec.execute(() -> {
-            syncWindowImePolicy();
-            helperBridge.pushRemoteStateChanged();
-            if (services != null && !config.shuttingDown && config.isPreferLocalAudio()
-                    && !mouseRouter.hasPhysicalExternalDisplay()) {
-                services.restoreHostAudioRouteOnShutdown();
-            }
-            if (services != null && services.isHostScreenOff()
-                    && !mouseRouter.hasPhysicalExternalDisplay()
-                    && !remoteBridge.hasAnyActiveSession()) {
-                services.setPrimaryPhysicalDisplayPower(true);
-            }
-        }));
+        java.util.concurrent.atomic.AtomicBoolean hadPhysicalExternalDisplay =
+                new java.util.concurrent.atomic.AtomicBoolean(mouseRouter.hasPhysicalExternalDisplay());
+        this.mouseRouter.setExternalImeContextListener(() -> {
+            boolean hasDisplay = mouseRouter.hasPhysicalExternalDisplay();
+            boolean disconnected = hadPhysicalExternalDisplay.getAndSet(hasDisplay) && !hasDisplay;
+            bgExec.execute(() -> {
+                if (disconnected && !mouseRouter.hasPhysicalExternalDisplay()) inputRouter.releaseLocalInputSequences();
+                syncWindowImePolicy();
+                helperBridge.pushRemoteStateChanged();
+                if (services != null && !config.shuttingDown && config.isPreferLocalAudio()
+                        && !mouseRouter.hasPhysicalExternalDisplay()) {
+                    services.restoreHostAudioRouteOnShutdown();
+                }
+                if (services != null && services.isHostScreenOff()
+                        && !mouseRouter.hasPhysicalExternalDisplay()
+                        && !remoteBridge.hasAnyActiveSession()) {
+                    services.setPrimaryPhysicalDisplayPower(true);
+                }
+            });
+        });
         this.mouseRouter.setExternalDisplayAddedListener(() -> {
             if (services == null || !config.isForcePhoneSpeaker()) return;
             mainHandler.postDelayed(() -> bgExec.execute(() -> {
@@ -251,7 +283,12 @@ public final class OpalDeskDaemon implements Runnable {
                 () -> bgExec.execute(() -> {
                     compositor.reconcileWithSystemTasks();
                     remoteBridge.refreshHostTopAppIfChanged();
-                }));
+                }),
+                requests -> {
+                    if (config.isFollowAppOrientation() && compositor.getWindowCount() > 0) {
+                        bgExec.execute(() -> taskApi.dispatchAppOrientations(requests, compositor));
+                    }
+                });
 
         BridgeBinderService binderService = new BridgeBinderService(
                 services,
@@ -264,6 +301,7 @@ public final class OpalDeskDaemon implements Runnable {
                 remoteBridge,
                 this::performShutdownCleanup);
         binderService.bindImeControls(displayDriver, imeManager, () -> bgExec.execute(this::syncWindowImePolicy));
+        binderService.bindBetaPeripheralRouter(betaPeripheralRouter);
         helperBridge.setControlBinder(binderService);
         helperBridge.setOnHelperBound(() -> {
             String pending = remoteBridge.getPendingPairingJson();
@@ -284,6 +322,7 @@ public final class OpalDeskDaemon implements Runnable {
                 }
             } catch (RuntimeException ignored) {
             }
+            betaPeripheralRouter.shutdown();
             compositor.detachAllClientSurfaces();
             mouseRouter.releaseToLocal();
             inputRouter.releaseAllDisplays();
@@ -323,9 +362,17 @@ public final class OpalDeskDaemon implements Runnable {
                 System.exit(2);
                 return;
             }
+            io.github.lengsukq.opaldesk.daemon.util.DaemonBuildIdentity.captureAtStartup();
+            io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.prepare();
+            try {
+                io.github.lengsukq.opaldesk.daemon.stream.FileTransferReceiver.initializeUploadJournal(
+                    new File(io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.CACHE, "upload-journal"));
+            } catch (IOException e) {
+                System.err.println("OPALCAST_UPLOAD_JOURNAL_WARN " + e.getMessage());
+            }
             DaemonLogBuffer.installSystemStreamTee();
             int restoredPrevLines = DaemonLogBuffer.loadPreviousAbnormalLogFile(
-                    new File("/data/local/tmp/opaldesk.prev.log"),
+                    new File(io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.PREVIOUS_LOG),
                     DaemonLogBuffer.MAX_PREV_CRASH_LINES);
             if (restoredPrevLines > 0) {
                 System.err.println("OPALDESK_PREV_ABNORMAL_LOG_RESTORED lines=" + restoredPrevLines);
@@ -381,6 +428,7 @@ public final class OpalDeskDaemon implements Runnable {
 
     private void start() {
         taskStackObserver.start();
+        betaPeripheralRouter.recover();
         mouseRouter.start();
         imeManager.recoverFromPreviousCrashIfNeeded();
         displayDriver.recoverFromPreviousCrashIfNeeded();
@@ -457,6 +505,28 @@ public final class OpalDeskDaemon implements Runnable {
             helperBridge.maybePushBinderOnTick(now);
             vdPool.setConfiguredMaxDisplays(config.getMaxActiveDisplays());
             int tick = ++reconcileTickCounter;
+            if (tick % TASK_RECONCILE_EVERY_N_TICKS == 0) {
+                bgExec.execute(() -> {
+                    long total = -1, available = -1;
+                    try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) {
+                            if (line.startsWith("MemTotal:")) total = Long.parseLong(line.split("\\s+")[1]);
+                            if (line.startsWith("MemAvailable:")) available = Long.parseLong(line.split("\\s+")[1]);
+                            if (total > 0 && available >= 0) break;
+                        }
+                        // Remote sessions and active device media are protected conservatively.
+                        boolean protect = remoteBridge.hasAnyActiveSession();
+                        try {
+                            android.media.AudioManager am = (android.media.AudioManager) services.context.getSystemService(android.content.Context.AUDIO_SERVICE);
+                            protect |= am == null || am.isMusicActive() || am.getMode() != android.media.AudioManager.MODE_NORMAL;
+                        } catch (Exception ignored) { protect = true; }
+                        compositor.updateMemoryPressure(available, total, protect);
+                    } catch (Exception ignored) {
+                        // Unavailable telemetry must not alter the existing hard-quota policy.
+                    }
+                });
+            }
             if (compositor.getWindowCount() > 0 && (tick % TASK_RECONCILE_EVERY_N_TICKS == 0)) {
                 bgExec.execute(compositor::reconcileWithSystemTasks);
             }
@@ -495,6 +565,7 @@ public final class OpalDeskDaemon implements Runnable {
 
     private void syncFocusedWindowKeyboardRouting() {
         if (mouseRouter == null) return;
+        betaPeripheralRouter.requestRefresh();
         boolean remoteDesktop = remoteBridge != null && remoteBridge.hasActiveDesktopSession();
         mouseRouter.setRemoteDesktopActive(remoteDesktop);
         WindowSession focused = compositor.getFocusedLiveWindow();
@@ -667,6 +738,10 @@ public final class OpalDeskDaemon implements Runnable {
         // an active UniqueIdAssociation pointing at a destroyed VirtualDisplay.
         try {
             imeManager.onDaemonShutdown();
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            betaPeripheralRouter.shutdown();
         } catch (RuntimeException ignored) {
         }
         try {

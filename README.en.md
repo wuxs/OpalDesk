@@ -1,215 +1,139 @@
-[简体中文](./README.md) | **English**
+**[简体中文](./README.md)** | English
 
-# <img src="site/assets/icon.svg" alt="OpalDesk Icon" width="44" height="44" align="top" /> OpalDesk
+# <img src="site/assets/icon.svg" alt="OpalDesk Icon" width="42" height="42" align="top" /> OpalDesk
 
-> **Live Demos & Docs**: [3D Interactive Stage](https://lengsukq.github.io/OpalDesk/) | [2D Real-Device Showcase & Multi-Window Simulator](https://lengsukq.github.io/OpalDesk/overview.html) | [**Web Cast Receiver & LAN Activation**](https://lengsukq.github.io/OpalDesk/cast/) | [User Guide](docs/USER_GUIDE.md) | [Architecture Design](docs/ANDROID_WINDOW_ENGINE_DESIGN.md) | [Download Latest Release](https://github.com/lengsukq/OpalDesk/releases/latest)
+> [3D product stage](https://lengsukq.github.io/OpalDesk/) · [Device gallery and layout demo](https://lengsukq.github.io/OpalDesk/overview.html) · [Web receiver and LAN activation](https://lengsukq.github.io/OpalDesk/cast/) · [GitHub Releases](https://github.com/lengsukq/OpalDesk/releases/latest) · [Changelog](CHANGELOG.md)
 
-**An OEM-agnostic, rootless-first, Wayland-style "one window, one independent VirtualDisplay" 120fps liquid-glass multi-window compositor workstation for Android.**
+OpalDesk is a desktop workstation for Android phones, tablets, and external displays. It manages windows using standard fullscreen app tasks on dedicated VirtualDisplays, then draws window chrome, the Dock, workspace, and task views in the OpalDesk client. The project prioritizes Wireless Debugging, Shizuku, or ADB to start its shell daemon. Root is not required for normal use, and the compositor does not depend on an OEM Freeform window mode.
 
-Ditching vendor-specific Freeform hacks and tearing floating titlebars altogether, OpalDesk targets **Android 11–17** and brings together a **macOS-inspired liquid-glass multi-window desktop**, **USB-C / HDMI 2K/4K high-refresh external fullscreen workstation**, **phone ↔ tablet wireless desktop & floating standalone app windows**, **global cross-display physical keyboard & mouse routing**, a **standalone universal 32/64-bit Android receiver `OpalCast` (Android 5.0–17)**, **native Swift 6 macOS / Tauri v2 Windows companion apps**, and a **zero-install GitHub Pages Web Cast receiver & cable-free LAN activation**—free and open-source under the MIT License, with zero Accessibility permissions and 95%+ pure rootless `uid=2000` execution.
+## Two work modes, one window engine
 
----
+| Desktop | Stage Manager (preview) |
+| --- | --- |
+| Free windows, desktop icons, widgets and Dock | Dedicated task groups, focused workspace and auto-hide Dock |
+| Move, resize and arrange windows | Drag-to-snap, assisted split view and group layout memory |
+| Personal desktop and shortcuts | Side-stage switching and app-center launch |
 
-## 📸 Real-Device Dual-Hardware Captures (Xiaomi Pad 8 Pro · Xiaomi 14 Pro)
+Switch modes through Control Center, Settings or the Dock. Stage Manager has independent state and layout policies while sharing the underlying window engine. Device validation is ongoing; group layout memory does not imply restoration across restarts.
 
-> All screenshots are captured directly from real hardware: **Xiaomi Pad 8 Pro (Android 17 · 3040×1904)** and **Xiaomi 14 Pro (Android 16 · 1440×3200)**.
+## Platforms and components
 
-### 1. On-Device 120fps Liquid-Glass Multi-Window Workstation (Light / Dark Themes + Control Center)
+| Component | Runtime | Purpose |
+| --- | --- | --- |
+| **OpalDesk Android core host (controlled device)** | Android 11–17 (API 30–37) | Local workstation, external displays, window and input management, casting sender |
+| **OpalCast Android controller** | Android 5.0+ (API 21+) | Standalone Android receiver; does not require the OpalDesk daemon |
+| OpalCast macOS controller | macOS 14+ | Native desktop receiver with USB ADB and LAN connections |
+| OpalCast Windows controller | Windows 10/11 x64 | Tauri v2 desktop receiver using WebView2 |
+| OpalCast Web controller | Modern browser with the required WebCodecs support | No desktop installation; connects to OpalDesk over the local network |
+| Linux / tablet browser | Modern browser with the required WebCodecs support | Uses the Web receiver; codec availability depends on browser and device |
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="site/assets/screenshots/dex-workstation-light.jpg" alt="OpalDesk Light Theme 120fps Multi-Window Workstation" /><br/>
-      <sub><b>Light Theme 50/50 Split Screen</b> · One independent VirtualDisplay per window + floating liquid-glass Dock</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="site/assets/screenshots/dex-control-dark.jpg" alt="OpalDesk Dark Theme and Desktop Control Center" /><br/>
-      <sub><b>Dark Theme + Live Control Center</b> · 60–120Hz frame rate / hot DPI reload / 7 one-tap split-screen presets / custom wallpaper</sub>
-    </td>
-  </tr>
-</table>
+The host and standalone OpalCast receiver have different Android minimum versions. External displays, wireless display, high refresh rates, codecs, and cross-display input depend on the device, ROM, connection, and target app.
 
-### 2. Cross-Device Wireless Interconnect: Phone → Tablet 120Hz Desktop Cast & Floating Standalone App Windows
+## Device captures
 
-<table>
-  <tr>
-    <td width="50%" align="center">
-      <img src="site/assets/screenshots/cast-desktop-phone-to-tablet.jpg" alt="Phone-to-Tablet Wi-Fi TLS 2560x1600 120Hz Wireless Desktop Cast" /><br/>
-      <sub><b>Phone → Tablet Wi-Fi TLS Wireless Desktop Cast (2560×1600 @ 120Hz)</b> · Independent portrait form factor with zero black bars + automatic remote IME forwarding</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="site/assets/screenshots/cast-floating-app.jpg" alt="Cross-Device Floating Standalone App Window" /><br/>
-      <sub><b>Cross-Device Floating Standalone App Window</b> · Apps from Xiaomi 14 Pro float over the tablet in macOS-style glass windows (1:1 host DPI supersampling)</sub>
-    </td>
-  </tr>
-</table>
-
-### 3. Phone Liquid-Glass Precision Trackpad & Minimalist Apple HIG Consoles
+These captures are from the Xiaomi Pad 8 Pro (Android 17) and Xiaomi 14 Pro (Android 16) identified on the [device gallery](https://lengsukq.github.io/OpalDesk/overview.html#gallery). They show the local workstation, cross-device casting, and trackpad UI on those configurations; they do not establish compatibility or performance on every device.
 
 <table>
   <tr>
-    <td width="25%" align="center">
-      <img src="site/assets/screenshots/phone-trackpad.jpg" alt="Phone Liquid-Glass Precision Trackpad and One-Tap Host Screen Off" /><br/>
-      <sub><b>Phone Precision Trackpad</b><br/>50/50 button bar · drag lock · one-tap Host Screen Off</sub>
-    </td>
-    <td width="25%" align="center">
-      <img src="site/assets/screenshots/phone-casting-console.jpg" alt="Phone Casting Console" /><br/>
-      <sub><b>Phone Casting Console</b><br/>Direct Wi-Fi TLS · permanent trust management</sub>
-    </td>
-    <td width="50%" align="center">
-      <img src="site/assets/screenshots/tablet-console.jpg" alt="Tablet Apple HIG Console" /><br/>
-      <sub><b>Tablet Minimalist 3-Card Console</b> · mDNS auto-discovery · one-tap desktop cast / Standalone Window</sub>
-      <br/><br/>
-      <img src="site/assets/screenshots/tablet-settings.jpg" alt="Tablet Settings and In-App Updater" /><br/>
-      <sub><b>Settings</b> · Usage-based sorting · GitHub Releases SHA-256 verified updates · InputManager / <code>/dev/uhid</code> · VirtualDisplay pool quota</sub>
-    </td>
+    <td align="center"><img src="site/assets/screenshots/dex-workstation-light.jpg" alt="OpalDesk workstation captured on a tablet" /><br />Local workstation</td>
+    <td align="center"><img src="site/assets/screenshots/cast-desktop-phone-to-tablet.jpg" alt="OpalDesk phone-to-tablet desktop cast capture" /><br />Phone-to-tablet cast</td>
+    <td align="center"><img src="site/assets/screenshots/phone-trackpad.jpg" alt="OpalDesk phone trackpad capture" /><br />Phone trackpad</td>
   </tr>
 </table>
 
----
+## What it does
 
-## 🧭 Why OpalDesk? (Architecture Comparison)
+- **Multi-window workstation**: Runs apps on separate virtual displays and composes window chrome, the Dock, menu bar, task switcher, and workspace in the client. Supports moving, resizing, snapping, maximizing, window layouts, and saved task layouts.
+- **Adaptive app display**: One automatic layout policy replaces manual phone, tablet, and desktop display presets. Window dimensions and interface scaling are managed separately, with logical display headroom on large workspaces. Responsive apps can use single- or multi-pane layouts according to the available space.
+- **Per-app interface scaling**: Open app display settings from the window title bar or menu, adjust text and controls using a percentage, and apply on slider release. Preferences are remembered and can be reset to defaults. Window size, position, and display preferences are stored separately.
+- **Window resource management**: Background windows can keep a TaskSnapshot and reacquire a virtual display when used; restore time varies by device and app.
+- **Touch and input**: Routes touch, keyboard, mouse, scroll, and stylus input. Includes IME display policies, shortcuts, and custom key/mouse bindings. Some ROMs restrict cross-display events, and fallback availability depends on device permissions.
+- **External displays**: A USB-C dock or monitor with DisplayPort Alt Mode can host a separate workstation. Available resolution, rotation, and refresh-rate modes are determined by the device and monitor. Wired-display compatibility mode is off by default.
+- **Cross-device sessions**: Share a desktop or one app between Android devices. OpalCast controllers are available for Android, macOS, Windows, and the Web. Audio, clipboard, files, notifications, media, camera, and microphone features vary by client and enabled permissions.
+- **Personalization and settings**: Theme center, accent colors, icon styles, saved themes, separate local and external UI scaling, searchable settings and optional three-finger gestures.
+- **Desktop tools**: Unified app search, Dock and desktop shortcuts, saved workspace layouts, desktop widgets, Notification Center, Control Center, and light/dark themes.
+- **Rootless-first activation**: Activate with on-device Wireless Debugging, Shizuku/Sui, or computer ADB. When started through Root, the daemon attempts to drop to the Android shell identity before registering services; optional root enhancement is separate.
 
-Earlier Android desktop solutions mostly relied on hacking system `WINDOWING_MODE_FREEFORM` together with floating overlay titlebars—creating structural dead ends across OEM ROM upgrades, high-refresh dragging, external display persistence, and intrusive permission requirements. OpalDesk takes a clean-slate **Wayland-style independent VirtualDisplay pool + single client GPU `RenderNode` unified composition** approach:
+### Current development build (not yet released)
 
-| Dimension | **OpalDesk (Wayland-Style Universal Compositor)** | Legacy Freeform + Floating Overlay | OEM Proprietary Desktop (DeX / PC Mode) |
-| :--- | :--- | :--- | :--- |
-| **Windowing Mode** | **100% standard AOSP `FULLSCREEN (1)`**, one independent `VirtualDisplay` per window | Hacked `FREEFORM (5)` / private vendor reflection; easily breaks on OS updates | Deeply locked to a single vendor framework; unavailable on other brands |
-| **Titlebar & Surface Composition** | **Unified single `RenderNode`**: pure window dragging uses **0 IPC and 0 VirtualDisplay redraws** | `SYSTEM_ALERT_WINDOW` tacked-on overlay; tears and drifts during drag | Built into the OS, but hard to customize glass styling or split presets |
-| **Multi-Window Concurrency & Hibernation** | **`VirtualDisplayPool` LRU snapshot hibernation**: bypasses Android 14+ quotas with **150ms wake** | Capped by hard OS freeform limits; windows frequently evict each other | Fixed 3–5 window cap with no configurable snapshot pool |
-| **Cross-Device Wireless Casting** | **Phone ↔ tablet desktop / floating Standalone Window + universal 32/64-bit Android receiver `OpalCast` (Android 5.0+) + Swift 6 Mac + Windows + zero-install Web (WebCodecs)** + auto remote IME forwarding | Virtually no native cross-device capability | Restricted to same-brand hardware ecosystems |
-| **External Display & Physical Input** | **2K/4K 100Hz+ uninterrupted fullscreen** + one-tap mouse routing between local/cast + `/dev/uhid` fallback | Switching apps easily blanks the external screen; cross-display input often blocked | Some devices are capped at 60Hz or lack hardware keyboard/mouse routing |
-| **Permissions & Security Model** | **Zero Accessibility · 95%+ rootless**, daemon drops privileges to `uid=2000` + APK SHA-256 verification | Heavily relies on sensitive Accessibility and persistent overlay permissions | Closed-source black box |
+- **Official plugins**: Moonlight and public IPv6 remote access use independently versioned, signed plugins with declarative settings. Production host releases require both public plugin assets to pass verification first.
+- **Multi-device workspace**: One OpalCast can maintain multiple background device connections with one selected casting target at a time. Files, notifications, and clipboard operations are scoped to verified devices; connection methods and capabilities vary by platform.
+- **Desktop experience**: Adjustable motion speed, close shrink and glass transparency; region screenshots, display information and a Dock tally widget.
+- **Transfers and updates**: Safer resume and no-clobber download handling; manual update checks in Android, macOS and Windows controllers (no installer updates in Web). Native Windows builds, production plugin publication and multi-device hardware acceptance remain pending.
 
-```mermaid
-flowchart LR
-    subgraph Apps["App Processes (Standard AOSP FULLSCREEN)"]
-        A1["App A · VirtualDisplay"]
-        A2["App B · VirtualDisplay"]
-        A3["Background App C · TaskSnapshot Hibernated"]
-    end
+## Get started
 
-    subgraph Daemon["OpalDesk Shell Daemon (uid=2000)"]
-        Pool["VirtualDisplayPool\nLRU Pooling + Dynamic Quota Adaptation"]
-        Engine["CompositorEngine\nState / Z-Order / Host DPI Supersampling"]
-        Input["PerDisplayInputRouter\nIInputManager + /dev/uhid Fallback"]
-    end
+**Control phone A from phone B:** install `OpalDesk_v<version>.apk` on A and `OpalCast_v<version>.apk` on B. For computers, use `OpalCast_v<version>-macos.zip` or `OpalCast_v<version>-windows-x64-setup.exe` / `.msi`, or open [OpalCast Web](https://lengsukq.github.io/OpalDesk/cast/). Older desktop packages used the OpalDesk name; both Android package names remain unchanged.
 
-    subgraph Client["OpalDesk 120fps Client GPU Compositor"]
-        RN["Single RenderNode Unified Composition\nLiquid-Glass Titlebar + Outer Shadow + TextureView"]
-        Out0["On-Device Multi-Window Workstation / Precision Trackpad"]
-        OutExt["USB-C / HDMI 2K/4K 100Hz+ Fullscreen Desktop"]
-        OutCast["OpalCast Wireless Cast · Android 5.0+ Receiver · Mac · Windows · Web"]
-    end
+1. Install the Android host APK from [GitHub Releases](https://github.com/lengsukq/OpalDesk/releases/latest).
+2. Open OpalDesk and use the activation guide to start the engine. On-device Wireless Debugging is the usual first choice; Shizuku/Sui and computer ADB are also supported. The daemon usually needs activation again after a device reboot.
+3. Open the desktop workstation from the OpalDesk console, launch apps, and manage windows from the Dock, window menus, or keyboard shortcuts.
+   - Freely resize, snap, maximize, or fullscreen a window. Use the percentage control in its title bar to adjust interface size.
+   - If an app does not update its layout after resizing, use Reload app in the window menu or close and reopen it. Dynamic single- or multi-pane transitions depend on the app.
+4. For another receiver, put both devices on the same local network, select the receiver from the interconnect screen, and approve pairing. A desktop browser can open the [Web receiver](https://lengsukq.github.io/OpalDesk/cast/) directly.
+5. Before using a USB-C display, confirm that the phone or tablet supports wired video output. A port or dock without DisplayPort Alt Mode cannot provide a separate video signal.
 
-    A1 --> Pool
-    A2 --> Pool
-    A3 -.->|"Click to wake in 150ms"| Pool
-    Pool -->|"GL_TEXTURE_EXTERNAL_OES"| RN
-    Engine <-->|"SHA-256 Verified Binder IPC"| RN
-    RN --> Out0
-    RN --> OutExt
-    RN --> OutCast
-    Out0 -.->|"KB/Mouse / Touch / Scroll"| Input
-    OutExt -.->|"KB/Mouse / Touch / Scroll"| Input
-    OutCast -.->|"TLS 1.3 / WSS + TYPE_IME_REQUEST"| Input
-    Input -->|"Direct per-displayId routing"| Apps
-```
+See the [User Guide](docs/USER_GUIDE.md) for detailed setup and troubleshooting.
 
----
+## Permissions and compatibility
 
-## ✨ Key Features
+The core workstation does not require Accessibility Service and does not use overlay titlebars to assemble windows. Android may request notification, local network, Bluetooth, notification access, microphone, camera, or other permissions when the related feature is enabled. Standalone app windows in the Android receiver require overlay permission on that receiver. Call control, notification sync, and media uplink also have their own optional permissions.
 
-- **One Independent VirtualDisplay per Window + Host DPI Supersampling**: Toggle each window independently between **Desktop Landscape / Phone Portrait / Tablet 4:3**; `DisplayGeometryUtil.resolveWindowBufferSpec` supersamples at the host's native density, eliminating 2× oversized/clipped text and window flicker in compatibility-mode apps like WeChat.
-- **`VirtualDisplayPool` Smart LRU Hibernation**: Dynamically adapts to strict Android 14+ virtual display quotas (3–8 live displays configurable). Background windows automatically capture high-res `HardwareBuffer` snapshots and release their display slot, waking seamlessly in 150ms when clicked.
-- **120fps Unified Liquid-Glass Desktop, Widgets & Built-in DeX Settings**: `ClipOp.Difference` hollow-cut multi-layer outer shadows, Light / Follow System / Dark themes, custom gallery wallpapers, **liquid-glass desktop widgets (Clock / Hitokoto / Weather / System Monitor / Calendar / Quick Tiles / Infinite Hub)**, **built-in DeX Settings app**, **Dock customization & Floating Orb mode**, **global persisted window header left/right button swap (across all slots)**, usage-sorted app launcher, and **10 one-tap split-screen presets** (`Alt+2/3/4/5/6/8/G`, `Alt+Tab`).
-- **LTPO Adaptive Refresh Rate & Deep Thermal/Power Optimization**: Auto FPS releases Android LTPO/VRR downclocking for static reading, minimized windows auto-hibernate to snapshots after 45s to release idle `VirtualDisplay`s, 60Hz pointer-hover IPC throttling, and gated widget animations for cooler long sessions.
-- **Unified DeX Local-First Input/IME & Custom Key/Mouse Bindings**: Consistent soft-keyboard and hardware-keyboard policy across touchscreens, Bluetooth/USB keyboards, and wireless/PC receivers (local CJK IME on receivers with shortcut passthrough), plus host-side custom key/mouse bindings and a built-in FAQ troubleshooting center.
-- **Cross-Device Wireless Cast + Floating Standalone App Windows + Remote IME Forwarding**: PIN-free interactive approval + direct TLS 1.3 + `OpalPeerCastMutex` one-way anti-loop lock; supports **phone ↔ tablet full desktop cast**, **floating Standalone Windows**, and **Android → Mac (Swift 6)**, automatically popping up the receiver's native keyboard via `TYPE_IME_REQUEST` whenever a text field gains focus.
-- **Standalone Universal Android Receiver `OpalCast` (Android 5.0–17 · Single 32/64-bit APK)**: A dedicated companion app built for older tablets, spare phones, Android TV boxes, and pure receiver devices that do not need daemon activation (package `io.github.lengsukq.opalcast`, distinct emerald liquid-glass icon, runs side-by-side with the `OpalDesk` host). Pure DEX with **zero `.so` native libraries** and under **900 KB**, a single APK natively covers `armeabi-v7a` / `arm64-v8a` / `x86` / `x86_64` with V1+V2+V3 signing; supports auto H.264/HEVC hardware decode negotiation, mDNS auto-discovery / manual IP / USB tethering direct connect (Beta), fullscreen desktop cast, main-screen mirroring, floating Standalone Windows, Chinese IME bridging, and mic/camera passthrough—**ready out of the box with no activation required**.
-- **Zero-Install Web Cast Receiver & Cable-Free LAN Activation**: Open **[OpalDesk Web Cast (GitHub Pages)](https://lengsukq.github.io/OpalDesk/cast/)** directly in a browser. The daemon's `:19878` port performs first-byte sniffing to seamlessly handle both native TLS and `wss://` (plus certificate-free local `ws://127.0.0.1:19878/ws` over USB `adb forward`). Browsers decode H.264/HEVC video and 48kHz AAC audio directly in hardware via **WebCodecs (`VideoDecoder` / `AudioDecoder` + `AudioWorklet`)**, with keyboard/mouse, 10-finger touch, Chinese IME bridge, text/image paste, drag-and-drop file transfer, and Standalone Windows. When unactivated, start the phone's temporary `:19879` foreground activation service with one tap, scan the QR code on a computer browser to activate remotely without a USB cable, and transition straight into casting.
-- **Precision Trackpad, Host Screen Off & Global Physical Mouse Routing**: While casting, your phone turns into a 120Hz liquid-glass trackpad (50/50 button bar + drag lock / show desktop / one-tap physical Host Screen Off with double-tap wake). Route Bluetooth/USB mice freely between the local device and the cast display, with automatic fallback to Linux `/dev/uhid` virtual input devices whenever an OEM ROM blocks input injection.
-- **95%+ Rootless Operation & Built-in GitHub Verified Updates**: Five activation channels (built-in `libadb.so` wireless debugging with no PC required / **Web LAN QR cable-free activation** / Shizuku / PC ADB / optional root-to-shell privilege drop), plus an in-app updater connected directly to GitHub Releases with **dual SHA-256 digest + APK package-name verification**.
-- **Full-Client English & Simplified Chinese i18n**: Consistent localization across **Android Host, Android Receiver `OpalCast`, macOS, Windows, and Web Cast**—defaults automatically to the OS/browser system language (`zh*` → Simplified Chinese, all other locales → English), with an optional manual language switch in each client's settings (see [docs/I18N_SPEC.md](docs/I18N_SPEC.md)).
+VirtualDisplays, task launch, external displays, refresh rates, and input injection vary across Android devices. Protected content, apps that refuse secondary displays, background restrictions, or ROM limits on platform APIs can result in black screens, failed launches, or incomplete input. Compatibility options are off by default; enable them only to address a specific device issue. Task launch on some OEM ROMs and Windows companion fullscreen behavior still require further validation.
 
----
+Responsive layouts depend on Android configuration and the app's implementation. Higher interface scaling can reduce available logical space; some apps need to reload to switch layouts. The window engine provides managed-task compatibility handling for unexpected system decorations and status-bar insets without forcibly cropping app content. Results vary by system and app.
 
-## 📦 Download & 30-Second Rootless Activation
+The website's multi-window simulator and 3D stage are interactive product illustrations. They do not create real Android VirtualDisplays and do not measure a device's frame rate, wake time, or compatibility. Screenshots in the gallery are from the devices identified on the page.
 
-Visit **[GitHub Releases (Latest)](https://github.com/lengsukq/OpalDesk/releases/latest)** to download official builds (existing users can check and install verified updates directly from **Settings → App Updates**):
+## Architecture
 
-- **Android Host (Android 11–17)**: Download the latest `OpalDesk_v*.apk` (V3 release-signed · bundles the `opaldesk.jar` daemon)
-- **Android Universal Receiver `OpalCast` (Android 5.0–17 · Universal 32/64-bit APK · No Activation Needed)**: Download the latest `OpalCast_v*.apk` (package `io.github.lengsukq.opalcast`, distinct name/emerald icon and dedicated V1+V2+V3 signature; zero-`.so` single APK for 32/64-bit older tablets, spare phones, and TV boxes)
-- **macOS Companion (macOS 14+ · Apple Silicon)**: Download the latest `OpalDesk_*-macos.zip` (native Swift 6)
-- **Windows Companion (Windows 10/11 x64)**: Download the latest `OpalDesk_*-windows-x64-setup.exe` or `.msi` (Tauri v2 + WebView2 · built-in mDNS discovery, TLS TOFU warning-free bridge, and one-click USB guide)
-- **Web Cast Receiver (Windows / Linux / macOS / Tablet Browsers)**: Open **[https://lengsukq.github.io/OpalDesk/cast/](https://lengsukq.github.io/OpalDesk/cast/)** with zero installation (Chrome / Edge / Firefox recommended)
+- **bridge**: Pure Java Android shell daemon. Manages window sessions, the VirtualDisplay pool, display driver, task reconciliation, input routing, remote sessions, and Binder/socket communication.
+- **helper**: Android host APK with the console, Compose workspace, window surface host, activation, desktop, external display, interconnect, and settings UI.
+- **receiver**: Separate OpalCast Android receiver APK for API 21 and later.
+- **macos / windows**: Native Swift 6 macOS app and Tauri v2 Windows app.
+- **site**: GitHub Pages showcase, Web Cast receiver, and LAN activation page.
+- **plugins / shared/plugins**: Independent official plugin implementations, shared signed format and SDK contracts, built separately from the production host.
+- **docs**: User Guide, Android window engine implementation notes, and internationalization specification.
 
-### Activation Methods (Choose Any One — ① or ② Recommended for Cable-Free Setup)
-1. **On-Device Built-in Wireless Debugging (No PC Required · Recommended)**: Open **Developer options → Wireless debugging → Pair device with pairing code**, then enter the 6-digit pairing code directly in the notification bar to launch the daemon automatically as `uid=2000`.
-2. **Web LAN Cable-Free Activation (No USB Cable · No PC ADB · No Split-Screen)**: In OpalDesk on your phone, go to **Activate → Web Activate** to start the temporary activation service (auto-closes after 5 minutes), then scan the QR code from a computer/tablet browser to open the [Web Activation Center](https://lengsukq.github.io/OpalDesk/cast/?mode=activate). Keep the phone on the **Wireless debugging → Pair device with pairing code** dialog and enter the 6-digit code in the browser to activate automatically and jump straight into Web Cast.
-3. **One-Tap Shizuku / Sui Activation**: On devices with Shizuku running, authorize and start directly inside the in-app activation dialog.
-4. **PC One-Line ADB Command**:
+The daemon and host APK communicate over Binder IPC with signature verification. App surfaces enter the Compose workspace through TextureView/SurfaceTexture. Window movement primarily updates client-side geometry; a committed size change resizes the associated display. When display slots are constrained, background windows can be hibernated to snapshots. See the [Android window engine implementation notes](docs/ANDROID_WINDOW_ENGINE_DESIGN.md).
 
-<details>
-<summary><strong>Expand to copy the PC one-line ADB activation command</strong></summary>
+## Local development
 
-```bash
-adb shell "rm -f /data/local/tmp/opd_src.apk /data/local/tmp/opaldesk.jar.new && pm path io.github.lengsukq.opaldesk | grep '^package:' | cut -d: -f2 | head -n1 | xargs cat > /data/local/tmp/opd_src.apk && test -s /data/local/tmp/opd_src.apk && unzip -p /data/local/tmp/opd_src.apk assets/opaldesk.jar > /data/local/tmp/opaldesk.jar.new && rm -f /data/local/tmp/opd_src.apk && test -s /data/local/tmp/opaldesk.jar.new && chmod 644 /data/local/tmp/opaldesk.jar.new && timeout 6 env CLASSPATH=/data/local/tmp/opaldesk.jar.new app_process /data/local/tmp io.github.lengsukq.opaldesk.daemon.OpalDeskDaemon --verify-helper >/dev/null 2>&1 && (timeout 8 env CLASSPATH=/data/local/tmp/opaldesk.jar.new app_process /data/local/tmp io.github.lengsukq.opaldesk.daemon.OpalDeskDaemon --stop >/dev/null 2>&1 || true) && ((pgrep -f '^app_process.*OpalDeskDaemon' >/dev/null 2>&1 || pgrep -f '^/system/bin/app_process.*OpalDeskDaemon' >/dev/null 2>&1) && (pkill -f '^app_process.*OpalDeskDaemon' 2>/dev/null; pkill -f '^/system/bin/app_process.*OpalDeskDaemon' 2>/dev/null; true) && sleep 1 && (pkill -f -l KILL '^app_process.*OpalDeskDaemon' 2>/dev/null; pkill -f -l KILL '^/system/bin/app_process.*OpalDeskDaemon' 2>/dev/null; true) || true) && rm -f /data/local/tmp/opaldesk.jar && mv -f /data/local/tmp/opaldesk.jar.new /data/local/tmp/opaldesk.jar && test -s /data/local/tmp/opaldesk.jar && (appops set io.github.lengsukq.opaldesk RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true) && (appops set io.github.lengsukq.opaldesk ACCESS_RESTRICTED_SETTINGS allow 2>/dev/null || true) && (pm grant io.github.lengsukq.opaldesk android.permission.POST_NOTIFICATIONS 2>/dev/null || true) && (pm grant io.github.lengsukq.opaldesk android.permission.ACCESS_LOCAL_NETWORK 2>/dev/null || true) && (dumpsys deviceidle whitelist +io.github.lengsukq.opaldesk >/dev/null 2>&1 || true) && (CLASSPATH=/data/local/tmp/opaldesk.jar nohup app_process /data/local/tmp io.github.lengsukq.opaldesk.daemon.OpalDeskDaemon >/data/local/tmp/opaldesk.log 2>&1 </dev/null &)"
-```
+Requirements: Android SDK (API 37 / Build Tools 37.0.0) and JDK 21. Desktop clients need their platform toolchains. Configure signing and device access as prompted by the project scripts.
 
-</details>
+    # Debug APK; the bridge daemon JAR is synchronized during the build
+    ./gradlew :helper:assembleDebug
 
----
+    # Install on a connected device and start the daemon
+    ./scripts/dev-deploy.sh --logs
 
-<details>
-<summary><strong>🏗️ Module Layout, Changelog & Local Build/Deploy</strong> (click to expand)</summary>
+    # Build the OpalCast Android receiver
+    ./scripts/build-receiver.sh
 
-See **[AGENTS.md](AGENTS.md)** for detailed architectural invariants and collaboration conventions, and **[GitHub Releases](https://github.com/lengsukq/OpalDesk/releases)** / **[CHANGELOG.md](CHANGELOG.md)** for the full release history.
+    # Native macOS client
+    cd macos/OpalDeskMac
+    swift build
 
-```text
-├── bridge/                  # Pure Java 11 Shell Daemon (:bridge -> assets/opaldesk.jar)
-├── helper/                  # Kotlin 21 + Compose Foundation Host APK (:helper · Android 11–17)
-├── receiver/                # OpalCast Standalone Universal Android Receiver (:receiver · Android 5.0–17 · zero-.so 32/64-bit APK)
-├── macos/OpalDeskMac/       # Native Swift 6 macOS Companion Receiver
-├── windows/                 # Tauri v2 (Rust + WebView2) Windows Companion Receiver (zero-copy reuse of site/cast)
-├── site/                    # 3D (WebGL2) + 2D Liquid-Glass Official Website & site/cast/ Web Cast Receiver / LAN Activation Center
-├── docs/                    # User Guide, Architecture Design & i18n Spec
-└── scripts/                 # init-signing.sh / init-receiver-signing.sh / build-receiver.sh / dev-deploy.sh / build-macos-app.sh
-```
+Build the Windows client on Windows 10/11 x64:
 
-```bash
-# 1. Initialize local host signing keystore once (creates gitignored opaldesk.p12)
-./scripts/init-signing.sh
+    cd windows
+    npm run build
 
-# 2. Run all pure-JVM unit tests across :bridge and :helper
-./gradlew :bridge:test :helper:testDebugUnitTest
+Android JVM unit tests: `./gradlew :bridge:test :helper:testDebugUnitTest`. Release signing instructions are in [scripts/init-signing.sh](scripts/init-signing.sh), [scripts/init-receiver-signing.sh](scripts/init-receiver-signing.sh), and the [changelog](CHANGELOG.md).
 
-# 3. Assemble release-signed host APK (auto-bundles assets/opaldesk.jar)
-./gradlew :helper:assembleRelease
+## Project documentation
 
-# 4. One-command install host APK to device and start daemon
-./scripts/dev-deploy.sh --logs
+- [User Guide](docs/USER_GUIDE.md)
+- [Android window engine implementation notes](docs/ANDROID_WINDOW_ENGINE_DESIGN.md)
+- [Cross-client i18n specification](docs/I18N_SPEC.md)
+- [Official plugin packaging and publication (Chinese)](plugins/README.md)
+- [Official plugin registration and SDK guide (Chinese)](plugins/REGISTRATION.md)
+- [OpalCast in-app updates (Chinese)](docs/OPALCAST_IN_APP_UPDATE.md)
+- [OpalCast cross-platform UI and acceptance (Chinese)](docs/OPALCAST_UI_OPTIMIZATION_PLAN.md)
+- [Changelog](CHANGELOG.md)
+- [Windows client development notes](windows/README.md)
+- [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-# 5. Initialize dedicated OpalCast receiver signing keystore (creates gitignored opalcast-receiver.p12, V1+V2+V3)
-./scripts/init-receiver-signing.sh
+## License
 
-# 6. Test, lint, verify signature, and package universal 32/64-bit OpalCast_v*.apk (supports --install <ip:port> --launch)
-./scripts/build-receiver.sh
-
-# 7. Build and test the native Swift 6 macOS companion app
-cd macos/OpalDeskMac && swift test && swift build -c release && ../../scripts/build-macos-app.sh --skip-build
-
-# 8. Sync and test the Tauri v2 Windows companion app (run npx @tauri-apps/cli build on Windows to package installer)
-cd windows && npm test && cargo test --manifest-path src-tauri/Cargo.toml
-```
-
-> **GitHub Actions Automated Release Signing Secrets**: The host app uses `OPALDESK_KEYSTORE_BASE64` / `OPALDESK_KEYSTORE_PASS` / `OPALDESK_EXPECTED_CERT_SHA256`; the `OpalCast` receiver uses separate `OPALCAST_KEYSTORE_BASE64` / `OPALCAST_KEYSTORE_PASS` / `OPALCAST_EXPECTED_CERT_SHA256` secrets (the main `.github/workflows/build.yml` workflow builds both in parallel and publishes them together on Release, or you can trigger `.github/workflows/receiver-release.yml` independently).
-
-</details>
-
----
-
-## 📄 License & Acknowledgments
-
-- Open-sourced under the **[MIT License](LICENSE)**; early external-display explorations were inspired by [duppjuzo/ExtBridge](https://github.com/duppjuzo/ExtBridge), and OpalDesk has since been completely rewritten as an independent, OEM-agnostic, rootless-first Wayland-style multi-window compositor workstation.
-- See **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)** for third-party open-source component notices.
+OpalDesk is licensed under the MIT License. Early external-display experiments were inspired by [ExtBridge](https://github.com/duppjuzo/ExtBridge); the current project has its own package, version line, clients, and implementation. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for third-party components.

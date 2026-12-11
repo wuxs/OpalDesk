@@ -22,8 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * Bounded, thread-safe in-memory ring buffer capturing daemon stdout/stderr lines so the Helper
  * client can pull live daemon diagnostics over cert-pinned Binder IPC without direct filesystem
- * access to {@code /data/local/tmp/opaldesk.log}. Also surfaces bounded previous-session crash
- * tails rotated to {@code /data/local/tmp/opaldesk.prev.log} on unexpected termination.
+ * access to {@code /data/local/tmp/opaldesk/logs/opaldesk.log}. Also surfaces bounded previous-session crash
+ * tails rotated to {@code /data/local/tmp/opaldesk/logs/opaldesk.prev.log} on unexpected termination.
  */
 public final class DaemonLogBuffer {
     public static final int DEFAULT_MAX_LINES = 500;
@@ -46,6 +46,10 @@ public final class DaemonLogBuffer {
     }
 
     private static final Object LOCK = new Object();
+    private static final Object FILE_OUTPUT_LOCK = new Object();
+    private static final int FILE_CHECK_INTERVAL_BYTES = 64 * 1024;
+    private static File boundedOutputFile;
+    private static int bytesSinceFileCheck;
     private static final ArrayDeque<String> RING = new ArrayDeque<>(DEFAULT_MAX_LINES);
     private static final List<StickyEntry> STICKY_HEADERS = new ArrayList<>(MAX_STICKY_LINES);
     private static final List<String> PREV_CRASH_LINES = new ArrayList<>(MAX_PREV_CRASH_LINES);
@@ -57,6 +61,11 @@ public final class DaemonLogBuffer {
     /** Installs stdout/stderr tees once so all daemon prints are both persisted and buffered. */
     public static void installSystemStreamTee() {
         if (!TEE_INSTALLED.compareAndSet(false, true)) return;
+        // All updated launchers open this file with O_APPEND. Older launchers may still
+        // use the legacy path; do not truncate their unrelated file descriptors.
+        if (DaemonStorage.JAR.equals(System.getenv("CLASSPATH"))) {
+            boundedOutputFile = new File(DaemonStorage.LOG);
+        }
         System.setOut(createTeePrintStream(System.out, false));
         System.setErr(createTeePrintStream(System.err, true));
     }
@@ -115,7 +124,7 @@ public final class DaemonLogBuffer {
     }
 
     /**
-     * Loads and retains a bounded tail from {@code prevFile} (e.g. {@code /data/local/tmp/opaldesk.prev.log})
+     * Loads and retains a bounded tail from {@code prevFile} (e.g. {@code /data/local/tmp/opaldesk/logs/opaldesk.prev.log})
      * when the previous daemon process terminated without emitting {@link #CLEAN_SHUTDOWN_MARKER}.
      */
     public static int loadPreviousAbnormalLogFile(File prevFile, int maxLines) {
@@ -140,7 +149,9 @@ public final class DaemonLogBuffer {
 
     private static List<String> readBoundedTailLines(File file, long fileLength) throws IOException {
         if (fileLength <= MAX_PREV_LOG_FILE_BYTES) {
-            return Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
+            // Shell tail -c may start mid UTF-8 character. Decode with replacement
+            // rather than losing the entire crash report on a malformed prefix.
+            return Arrays.asList(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8).split("\\r?\\n"));
         }
         long startOffset = Math.max(0L, fileLength - OVERSIZED_PREV_TAIL_BYTES);
         int toRead = (int) Math.min(OVERSIZED_PREV_TAIL_BYTES, fileLength - startOffset);
@@ -319,6 +330,22 @@ public final class DaemonLogBuffer {
         return (end == s.length()) ? s : s.substring(0, end);
     }
 
+    // Called under FILE_OUTPUT_LOCK; failures never interrupt the compositor or Binder diagnostics.
+    private static void checkFileBudget(PrintStream delegate, int count) {
+        if (boundedOutputFile == null) return;
+        bytesSinceFileCheck += count;
+        if (bytesSinceFileCheck < FILE_CHECK_INTERVAL_BYTES) return;
+        bytesSinceFileCheck = 0;
+        try {
+            if (delegate != null) delegate.flush();
+            RuntimeLogMaintenance.trim(boundedOutputFile, RuntimeLogMaintenance.MAX_BYTES,
+                    RuntimeLogMaintenance.KEEP_BYTES);
+        } catch (IOException | RuntimeException ignored) {
+            // Keep normal stdout/stderr and the in-memory ring available even if the disk is read-only.
+            boundedOutputFile = null;
+        }
+    }
+
     private static final class TeeOutputStream extends OutputStream {
         private final PrintStream delegate;
         private final boolean isError;
@@ -331,7 +358,10 @@ public final class DaemonLogBuffer {
 
         @Override
         public synchronized void write(int b) throws IOException {
-            if (delegate != null) delegate.write(b);
+            synchronized (FILE_OUTPUT_LOCK) {
+                if (delegate != null) delegate.write(b);
+                checkFileBudget(delegate, 1);
+            }
             if (b == '\n') {
                 flushBufferedLine();
             } else if (lineBuf.size() < MAX_LINE_CHARS * 2) {
@@ -342,7 +372,10 @@ public final class DaemonLogBuffer {
         @Override
         public synchronized void write(byte[] b, int off, int len) throws IOException {
             if (b == null || len <= 0) return;
-            if (delegate != null) delegate.write(b, off, len);
+            synchronized (FILE_OUTPUT_LOCK) {
+                if (delegate != null) delegate.write(b, off, len);
+                checkFileBudget(delegate, len);
+            }
             int start = off;
             int end = off + len;
             for (int i = off; i < end; i++) {
@@ -359,7 +392,9 @@ public final class DaemonLogBuffer {
 
         @Override
         public synchronized void flush() throws IOException {
-            if (delegate != null) delegate.flush();
+            synchronized (FILE_OUTPUT_LOCK) {
+                if (delegate != null) delegate.flush();
+            }
         }
 
         private void appendChunk(byte[] b, int off, int len) {

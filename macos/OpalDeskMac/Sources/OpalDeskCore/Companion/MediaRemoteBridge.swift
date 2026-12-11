@@ -75,9 +75,8 @@ public final class SystemMediaPlayerBackend: NowPlayingBackend, @unchecked Senda
                     mainState.cachedArtworkBase64 = artworkKey
                     if let cgImage = decodedCGImage {
                         let size = CGSize(width: cgImage.width, height: cgImage.height)
-                        mainState.cachedArtwork = MPMediaItemArtwork(boundsSize: size) { _ in
-                            NSImage(cgImage: cgImage, size: size)
-                        }
+                        mainState.cachedArtwork = MPMediaItemArtwork(boundsSize: size,
+                            requestHandler: Self.makeArtworkRequestHandler(image: cgImage, size: size))
                     } else {
                         mainState.cachedArtwork = nil
                     }
@@ -113,7 +112,7 @@ public final class SystemMediaPlayerBackend: NowPlayingBackend, @unchecked Senda
             @MainActor
             func bind(_ command: MPRemoteCommand, payload: MediaActionPayload) {
                 command.isEnabled = true
-                let token = command.addTarget { _ in
+                let token = command.addTarget { @Sendable _ in
                     onAction(payload)
                     return .success
                 }
@@ -129,11 +128,13 @@ public final class SystemMediaPlayerBackend: NowPlayingBackend, @unchecked Senda
 
             let seekCommand = center.changePlaybackPositionCommand
             seekCommand.isEnabled = true
-            let seekToken = seekCommand.addTarget { event in
+            let seekToken = seekCommand.addTarget { @Sendable event in
                 guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else {
                     return .commandFailed
                 }
-                let ms = max(0, Int64((posEvent.positionTime * 1000.0).rounded()))
+                let value = (posEvent.positionTime * 1000.0).rounded()
+                guard value.isFinite, value >= 0, value < Double(Int64.max) else { return .commandFailed }
+                let ms = Int64(value)
                 onAction(.seek(positionMs: ms))
                 return .success
             }
@@ -168,6 +169,12 @@ public final class SystemMediaPlayerBackend: NowPlayingBackend, @unchecked Senda
             entry.command.isEnabled = false
         }
         mainState.commandTokens.removeAll()
+    }
+
+    // MediaPlayer may call this later on a private queue. A closure created inside
+    // MainActor work must not inherit actor isolation under Swift 6.
+    static func makeArtworkRequestHandler(image: CGImage, size: CGSize) -> @Sendable (CGSize) -> NSImage {
+        { @Sendable _ in NSImage(cgImage: image, size: size) }
     }
 
     private static func decodeCGImage(from data: Data) -> CGImage? {

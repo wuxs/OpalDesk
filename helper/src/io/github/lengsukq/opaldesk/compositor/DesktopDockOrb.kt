@@ -115,12 +115,18 @@ fun DesktopDockOrbHost(
     onToggleDexSettings: () -> Unit = {},
     topBarVisible: Boolean = false,
     topBarDp: Float = CompositorGeometry.TOP_BAR_DP,
+    stageAutoHideOverride: Boolean? = null,
+    stageMode: Boolean = false,
+    showTiling: Boolean = false,
+    onToggleTiling: () -> Unit = {},
+    showFileShelf: Boolean = false,
+    onToggleFileShelf: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
     val dockCustom by remember(ctx) { DockCustomizationStore.observe(ctx) }.collectAsState()
 
-    if (!dockCustom.orbMode) {
+    if (stageMode || !dockCustom.orbMode) {
         val effectivePos = DockCustomizationStore.resolveEffectivePosition(
             position = dockCustom.position,
             orbMode = false,
@@ -173,6 +179,12 @@ fun DesktopDockOrbHost(
                 onLaunchOrToggleApp = onLaunchOrToggleApp,
                 onContextApp = onContextApp,
                 topBarVisible = topBarVisible,
+                stageAutoHideOverride = stageAutoHideOverride,
+                stageMode = stageMode,
+                showTiling = showTiling,
+                onToggleTiling = onToggleTiling,
+                showFileShelf = showFileShelf,
+                onToggleFileShelf = onToggleFileShelf,
             )
         }
         return
@@ -382,6 +394,8 @@ fun DesktopDockOrbHost(
                 onShowDesktopToggle = onShowDesktopToggle,
                 onLaunchOrToggleApp = onLaunchOrToggleApp,
                 onContextApp = onContextApp,
+                showFileShelf = showFileShelf,
+                onToggleFileShelf = onToggleFileShelf,
                 onCollapseToOrb = {
                     orbExpanded = false
                     expandedByHover = false

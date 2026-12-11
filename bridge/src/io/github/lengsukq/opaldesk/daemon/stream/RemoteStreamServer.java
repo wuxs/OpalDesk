@@ -58,23 +58,37 @@ public final class RemoteStreamServer {
         void onVideoQueueHealthy(int sessionId);
     }
 
+    public static final class UsbReverseConfig {
+        public final int port;
+        public final String fingerprint, secret;
+        UsbReverseConfig(int port, String fingerprint, String secret) {
+            this.port = port;
+            this.fingerprint = fingerprint;
+            this.secret = secret;
+        }
+    }
+
     public static final class WifiConfigStatus {
         public final boolean enabled;
         public final int port;
         public final String certFingerprint;
         public final int bindScope;
+        public final String errorCode;
 
         public WifiConfigStatus(boolean enabled, int port, String certFingerprint) {
             this(enabled, port, certFingerprint, BridgeProtocol.TLS_BIND_SCOPE_ALL);
         }
 
         public WifiConfigStatus(boolean enabled, int port, String certFingerprint, int bindScope) {
+            this(enabled, port, certFingerprint, bindScope, "");
+        }
+
+        public WifiConfigStatus(boolean enabled, int port, String certFingerprint, int bindScope, String errorCode) {
             this.enabled = enabled;
             this.port = port;
             this.certFingerprint = (certFingerprint != null) ? certFingerprint : "";
-            this.bindScope = (bindScope == BridgeProtocol.TLS_BIND_SCOPE_USB_TETHER_ONLY)
-                    ? BridgeProtocol.TLS_BIND_SCOPE_USB_TETHER_ONLY
-                    : BridgeProtocol.TLS_BIND_SCOPE_ALL;
+            this.bindScope = BridgeProtocol.normalizeTlsBindScope(bindScope);
+            this.errorCode = enabled || errorCode == null ? "" : errorCode;
         }
     }
 
@@ -103,6 +117,9 @@ public final class RemoteStreamServer {
                 new RemoteTlsAcceptor.ClientDispatch() {
                     @Override public void onUsbClientAccepted(LocalSocket client) { authHandler.handleUsbClient(client); }
                     @Override public void onWifiClientAccepted(SSLSocket client) { authHandler.handleWifiClient(client); }
+                    @Override public void onUsbReverseClientAccepted(SSLSocket client, String secret) {
+                        authHandler.handleUsbReverseClient(client, secret);
+                    }
                 });
         this.authHandler = new RemoteAuthHandshakeHandler(
                 this.deviceName, this.trustStore, pairingCoordinator, sessions, tlsAcceptor, listener,
@@ -115,12 +132,23 @@ public final class RemoteStreamServer {
     public int getWifiBindScope() { return tlsAcceptor.getWifiBindScope(); }
     public String getActiveBindHost() { return tlsAcceptor.getActiveBindHost(); }
     public String getCertFingerprint() { return tlsAcceptor.getCertFingerprint(); }
+    public String getPublicIpv6Invite() { return tlsAcceptor.publicInvite(); }
+    public long installPublicIpv6Plugin(java.io.InputStream source) throws java.io.IOException, java.security.GeneralSecurityException {
+        return tlsAcceptor.installPublicIpv6Plugin(source);
+    }
+    public void uninstallPublicIpv6Plugin() throws java.io.IOException, java.security.GeneralSecurityException {
+        tlsAcceptor.uninstallPublicIpv6Plugin();
+    }
     public PairingApprovalCoordinator getPairingCoordinator() { return pairingCoordinator; }
     public void setPairingChangeListener(PairingApprovalCoordinator.ChangeListener listener) { pairingCoordinator.setChangeListener(listener); }
     public int getTrustedCount() { return trustStore.getTrustedCount(); }
     public String getTrustedPeersJson() { return trustStore.toTrustedPeersJson(); }
     public String getPendingPairingJson() { return pairingCoordinator.getActivePendingRequestJson(); }
     public boolean respondToPairing(String requestId, int decision) { return pairingCoordinator.respond(requestId, decision); }
+    public boolean respondToPairing(String requestId, int decision, String qrProof) {
+        return pairingCoordinator.respond(requestId, decision, qrProof);
+    }
+    public String findReversePairingJson(String proof) { return pairingCoordinator.findReverseRequestJson(proof); }
     public boolean isActiveSessionPermanent() { return sessions.isActiveSessionPermanent(); }
     public boolean hasDesktopSession() { return sessions.hasDesktopSession(); }
     public boolean hasActiveSession() { return sessions.hasActiveSession(); }
@@ -133,7 +161,19 @@ public final class RemoteStreamServer {
     public int getActiveSinkType() { return sessions.getActiveSinkType(); }
     public String getActivePeerName() { return sessions.getActivePeerName(); }
 
+    // Only the daemon's locally authorized host lifecycle may use these reservations.
+    long acquireGameStreamLease() {
+        return tlsAcceptor.isStopped() ? 0 : sessions.acquireGameStreamLease();
+    }
+    boolean releaseGameStreamLease(long lease) { return sessions.releaseGameStreamLease(lease); }
+    boolean beginOpalCastSetup(int sessionId) { return sessions.beginOpalCastSetup(sessionId); }
+    void finishOpalCastSetup(int sessionId) { sessions.finishOpalCastSetup(sessionId); }
+
     public void startUsbListener() { tlsAcceptor.startUsbListener(); }
+
+    public UsbReverseConfig openUsbReverse() { return tlsAcceptor.openUsbReverse(); }
+    public boolean closeUsbReverse(String secret) { return tlsAcceptor.closeUsbReverse(secret); }
+    public int usbReverseState(String secret) { return tlsAcceptor.usbReverseState(secret); }
 
     public WifiConfigStatus configureWifi(boolean enable, int requestedPort) {
         return configureWifi(enable, requestedPort, BridgeProtocol.TLS_BIND_SCOPE_ALL);
@@ -355,16 +395,17 @@ public final class RemoteStreamServer {
 
         RemoteSessionRegistry.RegistrationOutcome outcome = sessions.registerSession(current, hello, clientId);
         if (outcome.capacityExceeded) {
-            current.close(isCompanion ? "Maximum companion sessions reached" : "Maximum standalone app sessions reached");
+            current.close(outcome.gameStreamBusy ? "Moonlight desktop is in use"
+                    : isCompanion ? "Maximum companion sessions reached" : "Maximum standalone app sessions reached");
             return;
         }
         if (outcome.replacedSession != null) {
             outcome.replacedSession.close("Replaced by new session");
         }
 
-        current.startSenderThread();
         boolean notifiedConnect = false;
         try {
+            current.startSenderThread();
             if (listener != null) {
                 listener.onSessionConnected(sessionId, sinkType, clientId, clientName, hello);
                 notifiedConnect = true;
@@ -381,10 +422,14 @@ public final class RemoteStreamServer {
                         + " role=" + current.sessionRole + " peer=" + clientName + " reason=" + t.getMessage());
             }
         } finally {
-            current.close("Session closed");
-            sessions.unregisterSession(current, isCompanion, isStandalone, isCatalog);
-            if (notifiedConnect && listener != null) {
-                listener.onSessionDisconnected(sessionId, sinkType, current.sessionRole, current.closeReason);
+            try {
+                current.close("Session closed");
+                sessions.unregisterSession(current, isCompanion, isStandalone, isCatalog);
+                if (notifiedConnect && listener != null) {
+                    listener.onSessionDisconnected(sessionId, sinkType, current.sessionRole, current.closeReason);
+                }
+            } finally {
+                sessions.finishTransportCleanup(sessionId);
             }
         }
     }

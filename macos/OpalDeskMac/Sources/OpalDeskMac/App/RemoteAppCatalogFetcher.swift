@@ -44,6 +44,7 @@ public final class RemoteAppCatalogFetcher {
         clientId: String,
         authToken: String,
         trustStore: TrustStore,
+        identityOnly: Bool = false,
         onStatus: @escaping @MainActor (String) -> Void
     ) async throws -> RemoteAppCatalogResult {
         cancel()
@@ -143,6 +144,14 @@ public final class RemoteAppCatalogFetcher {
                                 req.resolvedPermanent = auth.permanent
                                 if req.resolvedFingerprint.isEmpty && !auth.certFingerprint.isEmpty {
                                     req.resolvedFingerprint = auth.certFingerprint
+                                }
+                                if identityOnly {
+                                    finish(.success(RemoteAppCatalogResult(
+                                        apps: [], deviceName: req.resolvedDeviceName,
+                                        verifiedFingerprint: req.resolvedFingerprint,
+                                        authToken: req.resolvedToken, isPermanentTrust: req.resolvedPermanent
+                                    )))
+                                    return
                                 }
                                 onStatus(OpalL10n.text("app.catalog.reading"))
                                 session.send(.listApps())

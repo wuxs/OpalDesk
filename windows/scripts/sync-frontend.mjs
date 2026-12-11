@@ -101,6 +101,7 @@ export function syncDesktopFrontend() {
 
   fs.rmSync(distDir, { recursive: true, force: true });
   copyDirectoryFiltered(castSrc, distDir);
+  fs.copyFileSync(path.join(__dirname, 'cast-update.js'), path.join(distDir, 'js', 'cast-update.js'));
 
   if (fs.existsSync(iconSrc)) {
     const assetsOut = path.join(distDir, 'assets');
@@ -112,7 +113,10 @@ export function syncDesktopFrontend() {
     if (entry.isFile() && entry.name.endsWith('.html')) {
       const htmlPath = path.join(distDir, entry.name);
       const rawHtml = fs.readFileSync(htmlPath, 'utf8');
-      fs.writeFileSync(htmlPath, rewriteCastHtmlForDesktopDist(rawHtml), 'utf8');
+      const html = rewriteCastHtmlForDesktopDist(rawHtml);
+      fs.writeFileSync(htmlPath, entry.name === 'index.html'
+        ? html.replace('</body>', '<script type="module" src="./js/cast-update.js"></script></body>')
+        : html, 'utf8');
     }
   }
 

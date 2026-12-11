@@ -19,6 +19,98 @@ import static org.junit.Assert.assertTrue;
 
 public class AndroidDisplayPowerHelperTest {
 
+    private static final class FakeBlackOverlay implements AndroidDisplayPowerHelper.BlackOverlay {
+        boolean showOk = true;
+        boolean hideOk = true;
+        int showCalls;
+        int hideCalls;
+        @Override public boolean show() { showCalls++; return showOk; }
+        @Override public boolean hide() { hideCalls++; return hideOk; }
+        @Override public boolean matchesToken(String token) { return "active".equals(token); }
+    }
+
+    @Test
+    public void physicalPowerFailureFallsBackAndDismissalClearsPseudoState() {
+        FakeDisplayPowerBackend backend = new FakeDisplayPowerBackend();
+        backend.surfaceOffOk = false;
+        FakeBlackOverlay overlay = new FakeBlackOverlay();
+        HostScreenWakeMonitor monitor = new HostScreenWakeMonitor((gen, onWake) -> {});
+        AndroidDisplayPowerHelper helper = new AndroidDisplayPowerHelper(null, backend, monitor);
+        helper.configurePseudoBlackout(() -> false, () -> true, overlay);
+        List<Boolean> changes = new ArrayList<>();
+        helper.setHostScreenPowerChangeListener(changes::add);
+        assertTrue(helper.setPrimaryPhysicalDisplayPower(false));
+        assertTrue(helper.isHostScreenOff());
+        assertTrue(monitor.isActive());
+        assertEquals(1, backend.surfaceOffCalls);
+        assertEquals(1, overlay.showCalls);
+        assertTrue(helper.setPrimaryPhysicalDisplayPower(false));
+        assertEquals(1, overlay.showCalls);
+        assertTrue(helper.notifyHostBlackoutDismissed("stale"));
+        assertTrue(helper.isHostScreenOff());
+        assertTrue(helper.notifyHostBlackoutDismissed("active"));
+        assertFalse(helper.isHostScreenOff());
+        assertFalse(monitor.isActive());
+        assertEquals(1, overlay.hideCalls);
+        assertEquals(0, backend.surfaceOnCalls);
+        assertEquals(java.util.Arrays.asList(true, false), changes);
+    }
+
+    @Test
+    public void physicalSuccessNeverStartsPseudoFallback() {
+        FakeDisplayPowerBackend backend = new FakeDisplayPowerBackend();
+        FakeBlackOverlay overlay = new FakeBlackOverlay();
+        AndroidDisplayPowerHelper helper = new AndroidDisplayPowerHelper(null, backend,
+                new HostScreenWakeMonitor((gen, onWake) -> {}));
+        helper.configurePseudoBlackout(() -> false, () -> true, overlay);
+        assertTrue(helper.setPrimaryPhysicalDisplayPower(false));
+        assertEquals(0, overlay.showCalls);
+        assertTrue(helper.setPrimaryPhysicalDisplayPower(true));
+        assertEquals(1, backend.surfaceOnCalls);
+        assertEquals(0, overlay.hideCalls);
+    }
+
+    @Test
+    public void failedPhysicalPowerNeverFallsBackDuringMirrorOrWhenOverlayFails() {
+        FakeDisplayPowerBackend backend = new FakeDisplayPowerBackend();
+        backend.surfaceOffOk = false;
+        FakeBlackOverlay overlay = new FakeBlackOverlay();
+        AndroidDisplayPowerHelper helper = new AndroidDisplayPowerHelper(null, backend,
+                new HostScreenWakeMonitor((gen, onWake) -> {}));
+        helper.configurePseudoBlackout(() -> false, () -> false, overlay);
+        assertFalse(helper.setPrimaryPhysicalDisplayPower(false));
+        assertEquals(0, overlay.showCalls);
+        helper.configurePseudoBlackout(() -> false, () -> true, overlay);
+        assertTrue(helper.beginMirrorCapture());
+        assertFalse(helper.setPrimaryPhysicalDisplayPower(false));
+        assertEquals(0, overlay.showCalls);
+        helper.endMirrorCapture();
+        overlay.showOk = false;
+        assertFalse(helper.setPrimaryPhysicalDisplayPower(false));
+        assertFalse(helper.isHostScreenOff());
+        assertEquals(1, overlay.showCalls);
+    }
+
+    @Test
+    public void pseudoBlackoutRefusesMirrorWithoutChangingPhysicalPower() {
+        FakeDisplayPowerBackend backend = new FakeDisplayPowerBackend();
+        AndroidDisplayPowerHelper helper = new AndroidDisplayPowerHelper(null, backend,
+                new HostScreenWakeMonitor((gen, onWake) -> {}));
+        helper.configurePseudoBlackout(() -> true, () -> false, null);
+        assertFalse(helper.setPrimaryPhysicalDisplayPower(false));
+        assertFalse(helper.isHostScreenOff());
+        assertEquals(0, backend.surfaceOffCalls);
+        helper.configurePseudoBlackout(() -> true, () -> true, null);
+        assertTrue(helper.beginMirrorCapture());
+        assertFalse(helper.setPrimaryPhysicalDisplayPower(false));
+        assertEquals(0, backend.surfaceOffCalls);
+        helper.endMirrorCapture();
+        helper.configurePseudoBlackout(() -> false, () -> false, null);
+        assertTrue(helper.setPrimaryPhysicalDisplayPower(false));
+        assertEquals(1, backend.surfaceOffCalls);
+        assertTrue(helper.setPrimaryPhysicalDisplayPower(true));
+    }
+
     private static final class FakeDisplayPowerBackend implements AndroidDisplayPowerHelper.DisplayPowerBackend {
         boolean surfaceOffOk = true;
         boolean surfaceOnOk = true;

@@ -12,6 +12,43 @@ import org.junit.Test
 class BridgeServiceAndAnrDiagnosticsTest {
 
     @Test
+    fun android12VisibleActivityStartIsNarrowlyScoped() {
+        val policy = BridgeServiceLifecyclePolicy
+        assertTrue(policy.useVisibleActivityStart(31, true, 100))
+        assertTrue(policy.useVisibleActivityStart(32, true, 100))
+        assertFalse(policy.useVisibleActivityStart(30, true, 100))
+        assertFalse(policy.useVisibleActivityStart(33, true, 100))
+        assertFalse(policy.useVisibleActivityStart(32, false, 100))
+        assertFalse(policy.useVisibleActivityStart(32, true, 125))
+    }
+
+    @Test
+    fun pendingServiceStartSuppressesDuplicatesAndAllowsRetry() {
+        val gate = BridgeServiceLifecyclePolicy.StartGate()
+        assertTrue(gate.tryBegin(100L))
+        assertFalse(gate.tryBegin(101L))
+        assertFalse(gate.tryBegin(14_999L))
+        assertTrue(gate.tryBegin(15_100L))
+        gate.finish()
+        assertTrue(gate.tryBegin(15_101L))
+    }
+
+    @Test
+    fun onlySpecificPlatformFreeformFailureIsConsumed() {
+        val policy = io.github.lengsukq.opaldesk.service.DesktopTouchFailurePolicy
+        val error = IllegalStateException("This activity is currently not freeform-enabled")
+        assertFalse(policy.isUnsupportedFreeformToggle(error))
+        error.stackTrace = arrayOf(
+            StackTraceElement("android.app.ActivityClient", "toggleFreeformWindowingMode", "ActivityClient.java", 328),
+            StackTraceElement("com.android.internal.widget.DecorCaptionView", "toggleFreeformWindowingMode", "DecorCaptionView.java", 344),
+        )
+        assertTrue(policy.isUnsupportedFreeformToggle(error))
+        val unrelated = IllegalStateException("Other state failure")
+        unrelated.stackTrace = error.stackTrace
+        assertFalse(policy.isUnsupportedFreeformToggle(unrelated))
+    }
+
+    @Test
     fun `BridgeServiceLifecyclePolicy blocks redundant and background FGS starts`() {
         // Explicit foreground UI launch starts FGS when not running
         assertTrue(
@@ -82,6 +119,7 @@ class BridgeServiceAndAnrDiagnosticsTest {
 
     @Test
     fun `BridgeServiceLifecyclePolicy stops idle FGS on Recents swipe unless external or cast active`() {
+        assertFalse(BridgeServiceLifecyclePolicy.shouldStopSelfOnTaskRemoved(false, false, wirelessListening = true))
         assertTrue(
             BridgeServiceLifecyclePolicy.shouldStopSelfOnTaskRemoved(
                 hasPhysicalExternal = false,

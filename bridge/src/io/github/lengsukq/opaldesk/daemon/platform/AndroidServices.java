@@ -56,12 +56,14 @@ public final class AndroidServices {
     public final Method startActivityMethod;
     public final Method startActivityAsUserMethod;
     public final Method focusTopTaskMethod;
+    private final Method focusedRootTaskInfoMethod;
     public final Method moveDisplayToTopMethod;
     public final Method setDisplayImePolicyMethod;
     public final Method getDisplayImePolicyMethod;
     public final Method setShouldShowImeMethod;
     public final Method shouldShowImeMethod;
     public final Method shouldShowSystemDecorsMethod;
+    public final Method getShouldShowSystemDecorsMethod;
     public final Method setIgnoreOrientationRequestMethod;
     public final Method setRemoveContentModeMethod;
     public final Method setForcedDisplaySizeMethod;
@@ -113,6 +115,8 @@ public final class AndroidServices {
         this.startActivityMethod = findMethodByName(iActivityTaskManager, "startActivity", 11);
         this.startActivityAsUserMethod = resolveStartActivityAsUserMethod(iActivityTaskManager);
         this.focusTopTaskMethod = findMethodByName(iActivityTaskManager, "focusTopTask", 1);
+        this.focusedRootTaskInfoMethod = iActivityTaskManager == null ? null
+                : findMethodOrNull(iActivityTaskManager.getClass(), "getFocusedRootTaskInfo");
         this.moveDisplayToTopMethod = findMethodByName(iWindowManager, "moveDisplayToTop", 2);
         this.setDisplayImePolicyMethod = (iWindowManager != null)
                 ? findMethodOrNull(iWindowManager.getClass(), "setDisplayImePolicy", int.class, int.class) : null;
@@ -124,6 +128,8 @@ public final class AndroidServices {
                 ? findMethodOrNull(iWindowManager.getClass(), "shouldShowIme", int.class) : null;
         this.shouldShowSystemDecorsMethod = (iWindowManager != null)
                 ? findMethodOrNull(iWindowManager.getClass(), "setShouldShowSystemDecors", int.class, boolean.class) : null;
+        this.getShouldShowSystemDecorsMethod = (iWindowManager != null)
+                ? findMethodOrNull(iWindowManager.getClass(), "shouldShowSystemDecors", int.class) : null;
         this.setIgnoreOrientationRequestMethod = (iWindowManager != null)
                 ? findMethodOrNull(iWindowManager.getClass(), "setIgnoreOrientationRequest", int.class, boolean.class) : null;
         this.setRemoveContentModeMethod = (iWindowManager != null)
@@ -227,8 +233,24 @@ public final class AndroidServices {
     public int getDisplayImePolicy(int displayId) { return imePolicyHelper.getDisplayImePolicy(displayId); }
     public boolean setDisplayImePolicy(int displayId, int imePolicy) { return imePolicyHelper.setDisplayImePolicy(displayId, imePolicy); }
     public void configureVirtualDisplayWindowing(int displayId, int imePolicy) { imePolicyHelper.configureVirtualDisplayWindowing(displayId, imePolicy); }
+    public void verifyVirtualDisplayDecorPolicy(int displayId) { imePolicyHelper.verifyVirtualDisplayDecorPolicy(displayId); }
     static int resolveRemoveContentModeDestroy() { return AndroidImePolicyHelper.resolveRemoveContentModeDestroy(); }
     public void focusDisplay(int displayId) { imePolicyHelper.focusDisplay(displayId); }
+
+    /** Only skip focus mutation when the platform itself confirms the focused root task.
+     * Missing/denied APIs retain the established focus recovery behavior. */
+    public void focusDisplayIfNeeded(int displayId) {
+        if (focusedRootTaskInfoMethod != null && iActivityTaskManager != null) {
+            try {
+                Object task = focusedRootTaskInfoMethod.invoke(iActivityTaskManager);
+                if (task != null && task.getClass().getField("displayId").getInt(task) == displayId) return;
+            } catch (ReflectiveOperationException | RuntimeException ignored) {
+                // Older OEMs may not expose this query; never assume the desktop's
+                // logical focus flag guarantees WindowManager/IME focus.
+            }
+        }
+        focusDisplay(displayId);
+    }
     public void restoreDefaultDisplayTopFocus() { imePolicyHelper.restoreDefaultDisplayTopFocus(); }
     public void ensurePointerIconVisible() { imePolicyHelper.ensurePointerIconVisible(); }
     public void focusDisplayTaskOnly(int displayId) { imePolicyHelper.focusDisplayTaskOnly(displayId); }
@@ -238,6 +260,15 @@ public final class AndroidServices {
 
     public boolean isHostScreenOff() { return displayPowerHelper.isHostScreenOff(); }
     public boolean setPrimaryPhysicalDisplayPower(boolean screenOn) { return displayPowerHelper.setPrimaryPhysicalDisplayPower(screenOn); }
+    public void configurePseudoBlackout(java.util.function.BooleanSupplier preferred,
+            java.util.function.BooleanSupplier allowed, HostScreenBlackOverlay overlay) {
+        displayPowerHelper.configurePseudoBlackout(preferred, allowed, overlay);
+    }
+    public boolean beginMirrorCapture() { return displayPowerHelper.beginMirrorCapture(); }
+    public void endMirrorCapture() { displayPowerHelper.endMirrorCapture(); }
+    public boolean notifyHostBlackoutDismissed(String token) {
+        return displayPowerHelper.notifyHostBlackoutDismissed(token);
+    }
     public void setHostScreenPowerChangeListener(java.util.function.Consumer<Boolean> listener) {
         displayPowerHelper.setHostScreenPowerChangeListener(listener);
     }
@@ -345,8 +376,8 @@ public final class AndroidServices {
     public boolean launchExternalDesktopHost(int displayId, boolean includeExternalExtras, boolean isWireless) {
         return activityLauncher.launchExternalDesktopHost(displayId, includeExternalExtras, isWireless);
     }
-    public boolean launchExternalDesktopOnDisplay(int displayId, boolean isWireless) {
-        return activityLauncher.launchExternalDesktopOnDisplay(displayId, isWireless);
+    public boolean launchExternalDesktopOnDisplay(int displayId, boolean isWireless, long reservation, long launchToken) {
+        return activityLauncher.launchExternalDesktopOnDisplay(displayId, isWireless, reservation, launchToken);
     }
     public List<ActivityManager.RunningAppProcessInfo> getRunningAppProcesses() {
         return activityLauncher.getRunningAppProcesses();

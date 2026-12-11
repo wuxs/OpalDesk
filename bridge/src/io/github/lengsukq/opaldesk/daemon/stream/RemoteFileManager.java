@@ -10,6 +10,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
@@ -202,7 +204,7 @@ public final class RemoteFileManager {
             return err;
         }
         String op = req.op.toLowerCase(Locale.ROOT);
-        if ("pull".equals(op)) {
+        if ("pull".equals(op) || "pull_resume".equals(op)) {
             return handlePull(req, responseSender, pullSender, isCancelled);
         }
         OpalCastProtocol.FileOpResponseMsg resp;
@@ -464,6 +466,9 @@ public final class RemoteFileManager {
         File file;
         String displayPath;
         long totalSize;
+        long startOffset = 0L;
+        long modifiedMs;
+        boolean resume = "pull_resume".equals(req.op);
         try {
             file = resolveSafePath(req.path);
             if (!file.exists()) {
@@ -478,6 +483,29 @@ public final class RemoteFileManager {
             }
             displayPath = toDisplayPath(file);
             totalSize = Math.max(0L, file.length());
+            modifiedMs = file.lastModified();
+            if (resume) {
+                // Separate operation verb: legacy daemons must reject it rather
+                // than silently sending the whole file into an existing partial.
+                String[] descriptor = req.newPath.split(":", -1);
+                if (descriptor.length != 3 || !descriptor[2].matches("[0-9a-f]{64}")) {
+                    throw new IOException("Invalid resume descriptor");
+                }
+                try {
+                    startOffset = Long.parseLong(descriptor[0]);
+                    long expectedSize = Long.parseLong(descriptor[1]);
+                    if (startOffset <= 0 || startOffset > totalSize || expectedSize != totalSize
+                            || startOffset > 4L * 1024 * 1024 * 1024) {
+                        throw new IOException("Remote file size or resume offset changed");
+                    }
+                } catch (NumberFormatException e) {
+                    throw new IOException("Invalid resume offset", e);
+                }
+                verifyPullPrefix(file, startOffset, descriptor[2], isCancelled);
+                if (file.length() != totalSize || file.lastModified() != modifiedMs) {
+                    throw new IOException("Remote file changed during resume validation");
+                }
+            }
         } catch (IOException | SecurityException e) {
             OpalCastProtocol.FileOpResponseMsg err = errorResponse(req.requestId, "pull", req.path, safeErrorMessage(e));
             if (responseSender != null) responseSender.accept(err);
@@ -486,7 +514,7 @@ public final class RemoteFileManager {
 
         // First confirm pull start via 0x1B FILE_OP_RESPONSE
         OpalCastProtocol.FileOpResponseMsg okResp = new OpalCastProtocol.FileOpResponseMsg(
-                req.requestId, "pull", true, "", displayPath, Collections.emptyList(), null, totalSize, "");
+                req.requestId, resume ? "pull_resume" : "pull", true, "", displayPath, Collections.emptyList(), null, totalSize, "");
         if (responseSender != null) {
             responseSender.accept(okResp);
         }
@@ -495,30 +523,58 @@ public final class RemoteFileManager {
         }
 
         int transferId = (req.transferId != 0) ? req.transferId : req.requestId;
-        streamPullChunks(transferId, file, totalSize, pullSender, isCancelled);
+        streamPullChunks(transferId, file, totalSize, startOffset, modifiedMs, pullSender, isCancelled);
         return okResp;
+    }
+
+    private static void verifyPullPrefix(File file, long count, String expected, BooleanSupplier cancelled)
+            throws IOException {
+        try (FileInputStream input = new FileInputStream(file)) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[PULL_CHUNK_SIZE];
+            long remaining = count;
+            while (remaining > 0) {
+                if (cancelled != null && cancelled.getAsBoolean()) throw new IOException("Transfer cancelled");
+                int read = input.read(buffer, 0, (int) Math.min(buffer.length, remaining));
+                if (read <= 0) throw new IOException("Remote file changed during prefix verification");
+                digest.update(buffer, 0, read);
+                remaining -= read;
+            }
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+            if (!expected.equals(hex.toString())) throw new IOException("Remote file prefix changed; restart download");
+        } catch (NoSuchAlgorithmException e) {
+            throw new IOException("SHA-256 unavailable", e);
+        }
     }
 
     private void streamPullChunks(
             int transferId,
             File file,
             long totalSize,
+            long startOffset,
+            long modifiedMs,
             PullChunkSender pullSender,
             BooleanSupplier isCancelled) {
         String name = file.getName();
         try (FileInputStream fis = new FileInputStream(file)) {
-            if (totalSize == 0L) {
+            if (file.length() != totalSize || file.lastModified() != modifiedMs) {
+                sendPullAbort(transferId, "Remote file changed", pullSender);
+                return;
+            }
+            fis.getChannel().position(startOffset);
+            if (totalSize == startOffset) {
                 byte[] emptyFrame = OpalCastProtocol.encodeFilePullChunk(
                         transferId,
                         OpalCastProtocol.FILE_FLAG_START | OpalCastProtocol.FILE_FLAG_END,
-                        0L, name, OpalCastProtocol.EMPTY_BYTES, 0, 0);
+                        totalSize, name, OpalCastProtocol.EMPTY_BYTES, 0, 0);
                 pullSender.sendChunk(emptyFrame);
                 return;
             }
 
             byte[] buf = new byte[PULL_CHUNK_SIZE];
             boolean isFirst = true;
-            long remaining = totalSize;
+            long remaining = totalSize - startOffset;
             while (remaining > 0L) {
                 if (isCancelled != null && isCancelled.getAsBoolean()) {
                     sendPullAbort(transferId, "Transfer cancelled", pullSender);
@@ -527,20 +583,19 @@ public final class RemoteFileManager {
                 int toRead = (int) Math.min(buf.length, remaining);
                 int read = fis.read(buf, 0, toRead);
                 if (read < 0) {
-                    // File shrank while reading: terminate cleanly with END frame
-                    byte[] endFrame = OpalCastProtocol.encodeFilePullChunk(
-                            transferId,
-                            (isFirst ? OpalCastProtocol.FILE_FLAG_START : 0) | OpalCastProtocol.FILE_FLAG_END,
-                            totalSize,
-                            isFirst ? name : "",
-                            OpalCastProtocol.EMPTY_BYTES, 0, 0);
-                    pullSender.sendChunk(endFrame);
+                    sendPullAbort(transferId, "Remote file shrank", pullSender);
                     return;
                 }
                 remaining -= read;
                 int flags = OpalCastProtocol.FILE_FLAG_DATA;
                 if (isFirst) flags |= OpalCastProtocol.FILE_FLAG_START;
-                if (remaining == 0L) flags |= OpalCastProtocol.FILE_FLAG_END;
+                if (remaining == 0L) {
+                    if (file.length() != totalSize || file.lastModified() != modifiedMs) {
+                        sendPullAbort(transferId, "Remote file changed", pullSender);
+                        return;
+                    }
+                    flags |= OpalCastProtocol.FILE_FLAG_END;
+                }
 
                 byte[] chunkPayload = OpalCastProtocol.encodeFilePullChunk(
                         transferId, flags, totalSize, isFirst ? name : "", buf, 0, read);

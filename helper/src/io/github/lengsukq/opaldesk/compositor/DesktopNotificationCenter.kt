@@ -1,5 +1,7 @@
 package io.github.lengsukq.opaldesk.compositor
 
+import io.github.lengsukq.opaldesk.ui.OpalShapes
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -25,7 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import io.github.lengsukq.opaldesk.ui.desktopVerticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -156,7 +158,7 @@ private fun SwipeableNotificationContainer(
     val dismissThresholdPx = with(density) { 72.dp.toPx() }
     val flyOutPx = with(density) { 360.dp.toPx() }
     val offsetX = remember(itemKey) { Animatable(0f) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberDesktopCommandScope()
     var isDragging by remember(itemKey) { mutableStateOf(false) }
 
     Box(
@@ -230,7 +232,7 @@ fun DesktopNotificationBanner(
         onDismiss()
     }
 
-    val shape = RoundedCornerShape(18.dp)
+    val shape = OpalShapes.card
     SwipeableNotificationContainer(
         itemKey = "${item.key}:${item.postTimeMs}",
         swipeEnabled = true,
@@ -324,16 +326,16 @@ fun DesktopNotificationCenterPopover(
     onRequestAccess: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = OpalShapes.panel
     Column(
         modifier = modifier
             .widthIn(min = 290.dp, max = 360.dp)
             .heightIn(max = maxHeight)
             .liquidGlassSurface(
                 shape = shape,
-                fill = OpalPalette.LiquidPopoverFill,
-                rim = OpalPalette.LiquidGlassRim,
-                elevation = 24.dp,
+                fill = OpalPalette.SolidPopoverFill,
+                rim = OpalPalette.SolidPopoverRim,
+                elevation = 16.dp,
             )
             .pointerInput(Unit) { detectTapGestures {} }
             .padding(14.dp),
@@ -443,12 +445,12 @@ fun DesktopNotificationCenterPopover(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .desktopVerticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 notifications.forEach { item ->
                     key(item.key) {
-                    val itemShape = RoundedCornerShape(15.dp)
+                    val itemShape = OpalShapes.card
                     SwipeableNotificationContainer(
                         itemKey = item.key,
                         swipeEnabled = item.clearable,

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +40,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.res.stringResource
+import io.github.lengsukq.opaldesk.R
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,11 +95,15 @@ object ConsoleSectionKeys {
     const val SLOTS_AUTO_LAYOUT = "tab2_slots_auto_layout"
     const val AUDIO_MEDIA = "tab2_audio_media"
     const val USB_TETHER_BETA = "tab2_usb_tether_beta"
+    const val LANGUAGE = "tab2_language"
+    const val AUTOMATION = "tab2_automation"
+    const val MAINTENANCE = "tab2_maintenance"
     const val ENGINE_LOWLEVEL = "tab2_engine_lowlevel"
 
     // Tab 3: 诊断日志
     const val DIAGNOSTICS_LOGS = "tab3_diagnostics_logs"
     const val FEEDBACK_TRACKING = "tab3_feedback_tracking"
+    const val PLUGINS = "tab4_plugins"
 
     val ALL_KEYS: Set<String> = setOf(
         HERO,
@@ -118,8 +128,12 @@ object ConsoleSectionKeys {
         AUDIO_MEDIA,
         USB_TETHER_BETA,
         ENGINE_LOWLEVEL,
+        LANGUAGE,
+        AUTOMATION,
+        MAINTENANCE,
         DIAGNOSTICS_LOGS,
         FEEDBACK_TRACKING,
+        PLUGINS,
     )
 }
 
@@ -133,7 +147,7 @@ class ConsoleNavigationController(
     initialTab: Int = 0,
     private val scope: CoroutineScope,
 ) {
-    var selectedTab by mutableIntStateOf(initialTab.coerceIn(0, 3))
+    var selectedTab by mutableIntStateOf(initialTab.coerceIn(0, 4))
 
     var expandedSections by mutableStateOf<Set<String>>(emptySet())
         private set
@@ -186,7 +200,7 @@ class ConsoleNavigationController(
      * border pulse highlight.
      */
     fun jumpToSection(tabIndex: Int, sectionKey: String) {
-        val targetTab = tabIndex.coerceIn(0, 3)
+        val targetTab = tabIndex.coerceIn(0, 4)
         selectedTab = targetTab
         setExpanded(sectionKey, true)
         activeJumpJob?.cancel()
@@ -300,6 +314,7 @@ fun OpalCollapsibleSectionCard(
 ) {
     var localExpanded by remember(sectionKey, defaultExpanded) { mutableStateOf(defaultExpanded) }
     val expanded = controller?.isExpanded(sectionKey, defaultExpanded) ?: localExpanded
+    val disclosureState = stringResource(if (expanded) R.string.console_expanded else R.string.console_collapsed)
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
@@ -317,9 +332,9 @@ fun OpalCollapsibleSectionCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .consoleSearchAnchor(controller = controller, sectionKey = sectionKey, shape = shape)
-            .liquidGlassSurface(
+            .consoleGroupSurface(
                 shape = shape,
+                accent = accentBorder,
                 fill = OpalPalette.LiquidDockFill,
                 rim = rimBrush,
                 elevation = if (isDark) 12.dp else 9.dp,
@@ -328,7 +343,10 @@ fun OpalCollapsibleSectionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable {
+                // Anchor the header, not the entire expanded card. Its controls can exceed the viewport.
+                .consoleSearchAnchor(controller, sectionKey, shape)
+                .semantics { stateDescription = disclosureState }
+                .clickable(role = Role.Button) {
                     val next = !expanded
                     if (controller != null) {
                         controller.setExpanded(sectionKey, next)
@@ -349,14 +367,14 @@ fun OpalCollapsibleSectionCard(
                     text = title,
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
+                    maxLines = 2,
                 )
                 if (subtitle.isNotBlank()) {
                     OpalText(
                         text = subtitle,
                         fontSize = 11.5.sp,
                         color = OpalPalette.TextSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                     )
                 }
             }
@@ -368,6 +386,7 @@ fun OpalCollapsibleSectionCard(
                 if (summaryText.isNotBlank()) {
                     Box(
                         modifier = Modifier
+                            .widthIn(max = 116.dp)
                             .clip(CircleShape)
                             .background(summaryAccent.copy(alpha = if (isDark) 0.18f else 0.11f))
                             .border(0.75.dp, summaryAccent.copy(alpha = if (isDark) 0.40f else 0.28f), CircleShape)

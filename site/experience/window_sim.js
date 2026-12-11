@@ -3,6 +3,7 @@
    ========================================================================== */
 
 import { POOL_SLOTS, WAFER_SPECS } from './scene_data.js';
+import { makeWorkspaceTexture, makePhoneCanvas } from './workspace_texture.js';
 
 export function roundedRectShape(THREE, w, h, r) {
   const s = new THREE.Shape();
@@ -176,24 +177,28 @@ export function makeDockTexture(THREE, isLight) {
 }
 
 export function buildStageEntities(THREE, { scene, renderer, state, themeBlend }) {
-  const loader = new THREE.TextureLoader();
   const maxAniso = renderer.capabilities.getMaxAnisotropy ? Math.min(8, renderer.capabilities.getMaxAnisotropy()) : 4;
-  function loadShot(file) {
-    const tex = loader.load(`./assets/screenshots/${file}`);
+  function workspace(mode, light, active = 0) {
+    const tex = makeWorkspaceTexture(THREE, mode, light, state.lang, { active });
+    tex.anisotropy = maxAniso;
+    return tex;
+  }
+  function phone(mode) {
+    const tex = new THREE.CanvasTexture(makePhoneCanvas(mode, state.theme === 'pure-frost', state.lang));
     if ('colorSpace' in tex && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = maxAniso;
     return tex;
   }
   const SHOTS = {
-    dexLight: loadShot('dex-workstation-light.jpg'),
-    dexDark: loadShot('dex-workstation-dark.jpg'),
-    dexCtrlDark: loadShot('dex-control-dark.jpg'),
-    castDesktop: loadShot('cast-desktop-phone-to-tablet.jpg'),
-    castFloat: loadShot('cast-floating-app.jpg'),
-    phoneTrackpad: loadShot('phone-trackpad.jpg'),
-    phoneCasting: loadShot('phone-casting-console.jpg'),
-    console: loadShot('tablet-console.jpg'),
-    settings: loadShot('tablet-settings.jpg')
+    dexLight: workspace('desktop', true),
+    dexDark: workspace('desktop', false),
+    dexCtrlDark: workspace('stage', false, 3),
+    castDesktop: workspace('split', false),
+    castFloat: workspace('desktop', false, 2),
+    phoneTrackpad: phone('trackpad'),
+    phoneCasting: phone('cast'),
+    console: workspace('stage', false, 1),
+    settings: workspace('stage', true, 3)
   };
 
   const haloUniforms = { uMorph: { value: 0 }, uLight: { value: themeBlend }, uPulse: { value: 0 } };
@@ -261,7 +266,7 @@ export function buildStageEntities(THREE, { scene, renderer, state, themeBlend }
     envMapIntensity: 1.35
   });
   const tabletBody = new THREE.Mesh(bodyGeo, metalChassisMat);
-  tabletBody.userData = { label: 'Xiaomi Pad 8 Pro · 3040×1904 @ 120Hz' };
+  tabletBody.userData = { label: 'Xiaomi Pad 8 Pro · 3040×1904 · device reference' };
   raycastTargets.push(tabletBody);
   tabletRig.add(tabletBody);
 
@@ -279,7 +284,7 @@ export function buildStageEntities(THREE, { scene, renderer, state, themeBlend }
   const tabletScreenMat = new THREE.MeshBasicMaterial({ map: state.theme === 'pure-frost' ? SHOTS.dexLight : SHOTS.dexDark });
   const tabletScreen = new THREE.Mesh(makeRoundedPlaneGeo(THREE, scrW, scrH, 0.13), tabletScreenMat);
   tabletScreen.position.z = tabDepth * 0.5 + 0.039;
-  tabletScreen.userData = { label: 'OpalDesk · 单 RenderNode 120fps 合成画面' };
+  tabletScreen.userData = { label: 'OpalDesk · Compositor layout illustration' };
   raycastTargets.push(tabletScreen);
   tabletRig.add(tabletScreen);
 
@@ -354,7 +359,7 @@ export function buildStageEntities(THREE, { scene, renderer, state, themeBlend }
   const layerCtrl = makeCroppedWindowPlane(
     scrW * (0.992 - 0.652), scrH * (0.96 - 0.03), 0.105, SHOTS.dexCtrlDark,
     0.652, 0.03, 0.992, 0.96,
-    'Control Center · 120Hz / DPI 热刷新 / 7 套分屏'
+    'Control Center · Display modes / DPI / split layouts'
   );
   layerCtrl.grp.position.set(scrW * 0.31, 0.01, 0.12);
   tabletRig.add(layerCtrl.grp);
@@ -404,7 +409,7 @@ export function buildStageEntities(THREE, { scene, renderer, state, themeBlend }
   const phScreenMat = new THREE.MeshBasicMaterial({ map: SHOTS.phoneTrackpad });
   const phScreen = new THREE.Mesh(makeRoundedPlaneGeo(THREE, phScrW, phScrH, 0.13), phScreenMat);
   phScreen.position.z = phDepth * 0.5 + 0.034;
-  phScreen.userData = { label: 'Xiaomi 14 Pro · 120Hz 液态毛玻璃精密触控板' };
+  phScreen.userData = { label: 'Xiaomi 14 Pro · Trackpad layout illustration' };
   raycastTargets.push(phScreen);
   phoneRig.add(phScreen);
 
@@ -419,7 +424,7 @@ export function buildStageEntities(THREE, { scene, renderer, state, themeBlend }
   );
   root.add(floatAppCard.grp);
 
-  /* 3. External 2K / OpalDeskMac Monitor */
+  /* 3. External 2K / OpalCast macOS Monitor */
   const macRig = new THREE.Group();
   root.add(macRig);
   const macScrH = 2.28;
@@ -437,7 +442,7 @@ export function buildStageEntities(THREE, { scene, renderer, state, themeBlend }
   const macScreenMat = new THREE.MeshBasicMaterial({ map: SHOTS.dexDark, transparent: true, opacity: 0 });
   const macScreen = new THREE.Mesh(makeRoundedPlaneGeo(THREE, macScrW, macScrH, 0.10), macScreenMat);
   macScreen.position.z = 0.072;
-  macScreen.userData = { label: 'OpalDeskMac (Swift 6) · 2K/4K 100Hz+ 独立外接工作站' };
+  macScreen.userData = { label: 'OpalCast macOS (Swift 6) · External display example' };
   raycastTargets.push(macScreen);
   macRig.add(macScreen);
   const standMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.88, roughness: 0.22, transparent: true, opacity: 0 });

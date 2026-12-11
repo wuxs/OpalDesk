@@ -50,6 +50,8 @@ import kotlinx.coroutines.delay
 fun PairingConsentModal(
     request: PendingPairingRequest,
     modifier: Modifier = Modifier,
+    qrProof: String = "",
+    onResolved: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     var busy by remember(request.requestId) { mutableStateOf(false) }
@@ -61,7 +63,10 @@ fun PairingConsentModal(
         while (true) {
             val left = ((request.expiresAtMs - System.currentTimeMillis() + 999L) / 1000L).toInt().coerceAtLeast(0)
             remainingSec = left
-            if (left <= 0) break
+            if (left <= 0) {
+                onResolved?.invoke()
+                break
+            }
             delay(500L)
         }
     }
@@ -69,8 +74,12 @@ fun PairingConsentModal(
     fun submit(decision: Int) {
         if (busy) return
         busy = true
-        BridgeClient.respondToPairingAsync(request.requestId, decision, ctx = ctx) {
+        BridgeClient.respondToPairingAsync(request.requestId, decision, ctx = ctx, qrProof = qrProof) { ok ->
             busy = false
+            if (ok || request.requiresQrProof) {
+                if (!ok) android.widget.Toast.makeText(ctx, ctx.getString(R.string.interconnect_reverse_invalid), android.widget.Toast.LENGTH_SHORT).show()
+                onResolved?.invoke()
+            }
         }
     }
 
@@ -154,7 +163,7 @@ fun PairingConsentModal(
             OpalButton(
                 label = stringResource(if (busy) R.string.pairing_processing else R.string.pairing_allow_permanent),
                 accent = OpalPalette.AccentEmerald,
-                enabled = !busy,
+                enabled = !busy && remainingSec > 0 && (!request.requiresQrProof || qrProof.isNotEmpty()),
                 onClick = { submit(BridgeProtocol.PairingDecision.APPROVE_PERMANENT) },
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -166,7 +175,7 @@ fun PairingConsentModal(
                 OpalButton(
                     label = stringResource(R.string.pairing_allow_once),
                     accent = OpalPalette.AccentBlue,
-                    enabled = !busy,
+                    enabled = !busy && remainingSec > 0 && (!request.requiresQrProof || qrProof.isNotEmpty()),
                     onClick = { submit(BridgeProtocol.PairingDecision.APPROVE_ONCE) },
                     modifier = Modifier.weight(1f),
                 )

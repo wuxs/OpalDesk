@@ -54,6 +54,8 @@ import io.github.lengsukq.opaldesk.ui.LocalOpalColors
 import io.github.lengsukq.opaldesk.ui.OpalPalette
 import io.github.lengsukq.opaldesk.ui.OpalText
 import io.github.lengsukq.opaldesk.widgets.DesktopWidgetInstance
+import io.github.lengsukq.opaldesk.widgets.DockTelemetryMath
+import io.github.lengsukq.opaldesk.widgets.readBatteryPowerWatts
 import io.github.lengsukq.opaldesk.widgets.WidgetSizeClass
 import io.github.lengsukq.opaldesk.widgets.options
 import kotlinx.coroutines.Dispatchers
@@ -81,6 +83,8 @@ private data class SystemMonitorSample(
     val txBytesPerSec: Long = 0L,
     val batteryTempC: Float = 0f,
     val batteryLevel: Int = 100,
+    val batteryPowerWatts: Float = Float.NaN,
+    val isCharging: Boolean = false,
 )
 
 @Composable
@@ -155,7 +159,7 @@ fun SystemMonitorWidgetContent(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            // Header bar: title + live battery temperature badge
+            // Header bar: title + battery power and temperature.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -167,12 +171,18 @@ fun SystemMonitorWidgetContent(
                     dotColor = colors.accentEmerald,
                 )
                 WidgetGlassBadge(
-                    text = if (sample.batteryTempC > 0f) {
-                        String.format(Locale.US, "%.1f°C", sample.batteryTempC)
-                    } else {
-                        "${sample.batteryLevel}%"
+                    text = buildString {
+                        if (sample.batteryPowerWatts.isFinite()) {
+                            append(DockTelemetryMath.formatWatts(sample.batteryPowerWatts, sample.isCharging))
+                            append(" · ")
+                        }
+                        if (sample.batteryTempC > 0f) {
+                            append(String.format(Locale.US, if (isCompact) "%.0f°" else "%.1f°C", sample.batteryTempC))
+                        } else {
+                            append("${sample.batteryLevel}%")
+                        }
                     },
-                    accent = tempColor,
+                    accent = if (sample.batteryPowerWatts.isFinite() && sample.isCharging) colors.accentEmerald else tempColor,
                 )
             }
 
@@ -402,9 +412,15 @@ private fun collectSystemMetrics(
 
     var tempC = 0f
     var levelPct = 100
+    var powerWatts = Float.NaN
+    var isCharging = false
     runCatching {
         val batteryIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         if (batteryIntent != null) {
+            powerWatts = readBatteryPowerWatts(context, batteryIntent)
+            val status = batteryIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
             val tempTenths = batteryIntent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)
             if (tempTenths > 0) tempC = tempTenths / 10f
             val level = batteryIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
@@ -424,6 +440,8 @@ private fun collectSystemMetrics(
         txBytesPerSec = txBytesPerSec,
         batteryTempC = tempC,
         batteryLevel = levelPct,
+        batteryPowerWatts = powerWatts,
+        isCharging = isCharging,
     )
 }
 

@@ -68,7 +68,7 @@ struct OpalDeskMacApp: App {
 
     var body: some Scene {
         let resolvedLocale = model.preferences.resolvedLocale
-        WindowGroup("OpalDesk", id: WindowID.main) {
+        WindowGroup("OpalCast", id: WindowID.main) {
             MainWindowRootView(model: model, appDelegate: appDelegate)
                 .environment(\.locale, resolvedLocale)
         }
@@ -82,6 +82,20 @@ struct OpalDeskMacApp: App {
                 .environment(\.locale, resolvedLocale)
         }
         .defaultSize(width: 980, height: 640)
+
+        WindowGroup(OpalL10n.text("window.file_browser"), id: "device-files", for: String.self) { $fingerprint in
+            if let fingerprint {
+                DeviceFileWorkspaceView(model: model, fingerprint: fingerprint)
+                    .environment(\.locale, resolvedLocale)
+            }
+        }
+        .defaultSize(width: 760, height: 540)
+
+        Window(OpalL10n.text("hub.device.notifications"), id: "device-notifications") {
+            DeviceNotificationsView(model: model)
+                .environment(\.locale, resolvedLocale)
+        }
+        .defaultSize(width: 560, height: 600)
 
         MenuBarExtra {
             MenuBarHostView(model: model, appDelegate: appDelegate)
@@ -145,7 +159,8 @@ private struct ApkInstallerSheetHostModifier: ViewModifier {
                 packageURL: ctx.packageURL,
                 preloadedInfo: ctx.preloadedInfo,
                 installState: model.apkInstallState,
-                targetDeviceName: model.isAnyChannelConnected ? model.activeChannelDeviceName : nil,
+                targetDeviceName: model.isFileDeviceConnected ? model.fileDeviceName : nil,
+                targetPicker: AnyView(DeviceFileTargetPicker(model: model, allowSelection: ctx.remoteFilePath == nil)),
                 onInstall: { info, replaceExisting, allowDowngrade in
                     model.startApkInstallation(
                         info: info,
@@ -189,7 +204,7 @@ private struct MainWindowRootView: View {
                     .navigationTitle(windowTitle)
             } else {
                 DeviceHubView(model: model)
-                    .navigationTitle("OpalDesk")
+                    .navigationTitle("OpalCast")
                     .modifier(OpalTitleFreeToolbar())
             }
         }
@@ -216,7 +231,7 @@ private struct MainWindowRootView: View {
     }
 
     private var windowTitle: String {
-        guard let conn = model.activeConnection else { return "OpalDesk" }
+        guard let conn = model.activeConnection else { return "OpalCast" }
         let appLabel = model.deviceState.topAppLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         return appLabel.isEmpty ? conn.deviceName : "\(conn.deviceName) · \(appLabel)"
     }
@@ -238,8 +253,8 @@ private struct FileBrowserWindowHostView: View {
 
     var body: some View {
         RemoteFileBrowserWindowView(
-            deviceName: model.activeChannelDeviceName,
-            isConnected: model.isAnyChannelConnected,
+            deviceName: model.fileDeviceName.isEmpty ? OpalL10n.text("common.android_device") : model.fileDeviceName,
+            isConnected: model.isFileDeviceConnected,
             currentPath: model.fileBrowserCurrentPath,
             items: model.fileBrowserItems,
             isLoadingFiles: model.isLoadingFileBrowser,
@@ -251,17 +266,22 @@ private struct FileBrowserWindowHostView: View {
             finderMountState: model.finderMountState,
             quickLookLoadingPath: model.quickLookLoadingPath,
             directOpenMaxMB: model.preferences.fileDirectOpenMaxMB,
-            actions: model.makeFileBrowserActions()
+            actions: model.makeFileBrowserActions(),
+            devicePicker: AnyView(DeviceFileTargetPicker(model: model))
         )
+        .id(model.fileDeviceFingerprint ?? "")
         .modifier(OpalTitleFreeToolbar())
         .background(WindowChromeConfigurator(isImmersiveCanvas: false))
         .onAppear {
             model.ensureFileBrowserInitialLoad()
         }
-        .onChange(of: model.isAnyChannelConnected) { _, connected in
+        .onChange(of: model.isFileDeviceConnected) { _, connected in
             if connected {
                 model.ensureFileBrowserInitialLoad()
             }
+        }
+        .onChange(of: model.fileDeviceChoices) { _, _ in
+            model.ensureFileBrowserInitialLoad()
         }
         .modifier(ApkInstallerSheetHostModifier(model: model, targetWindow: .fileBrowser))
     }

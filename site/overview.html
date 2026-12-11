@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OpalDesk — 2D 真机实拍画廊、多窗模拟器与架构详解</title>
-  <meta name="description" content="OpalDesk 全品牌安卓通用 Wayland 式 120fps 液态毛玻璃多窗工作站：浏览小米平板 8 Pro & 小米 14 Pro 真实实机截图、在线体验多窗分屏模拟器、架构对比与四通道免 Root 激活指南。" />
-  <meta property="og:title" content="OpalDesk — 全品牌安卓通用 120fps 液态毛玻璃多窗工作站" />
-  <meta property="og:description" content="一窗一独立虚拟屏 · 120fps 单 RenderNode 皮肉合一 · VirtualDisplayPool LRU 快照休眠 · 跨设备无线投屏与独立悬浮小窗 · 原生 Swift 6 Mac 伴侣端。" />
+  <title>OpalDesk — Android 桌面工作站、真机画廊与布局示意</title>
+  <meta name="description" content="OpalDesk Android 桌面工作站：查看真机截图、交互式布局示意、VirtualDisplay 窗口架构，以及 Android、macOS、Windows 和 Web 接收端。" />
+  <meta property="og:title" content="OpalDesk — Android 桌面工作站与跨设备接收端" />
+  <meta property="og:description" content="独立 VirtualDisplay 窗口、Compose 工作区、外接显示器、跨设备投屏与免 Root 优先激活。" />
   <meta property="og:type" content="website" />
   <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
   <script>
@@ -65,7 +65,7 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.5 3.5 7.25v9.5L12 21.5l8.5-4.75v-9.5L12 2.5Z"/><path d="M3.5 7.25 12 12l8.5-4.75"/><path d="M12 21.5V12"/></svg>
           <span data-i18n="nav_3d">3D 舞台</span>
         </a>
-        <a href="./cast/" class="pill-btn nav-web-pill" title="打开 OpalDesk Web 被投屏端与局域网激活中心">
+        <a href="./cast/" class="pill-btn nav-web-pill" title="打开 OpalCast Web 控制端与局域网激活中心">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="18" x2="12" y2="21"/></svg>
           <span data-i18n="nav_web">Web 投屏端</span>
         </a>
@@ -95,24 +95,24 @@
   </header>
 
   <main>
-    <!-- ACT I · HERO & INTERACTIVE 120FPS MULTI-WINDOW COMPOSITOR SIMULATOR -->
+    <!-- ACT I · HERO & INTERACTIVE LAYOUT ILLUSTRATION -->
     <section class="hero-section" id="simulator">
       <div class="container">
         <div class="hero-copy">
           <div class="hero-status-row">
             <span class="hero-status-capsule">
-              <i class="status-live-dot" aria-hidden="true"></i>
-              <span class="mono" data-i18n="hero_badge">ANDROID 11–17 · 95%+ 免 ROOT · 120FPS GPU 合成 · MIT 开源</span>
+              <i class="status-source-dot" aria-hidden="true"></i>
+              <span class="mono" data-i18n="hero_badge">双工作模式 · ANDROID 11–17 · 免 ROOT 优先 · Web Cast</span>
             </span>
           </div>
 
           <h1 class="hero-title">
             <span class="hero-title-primary" data-i18n="hero_t1">一窗一独立虚拟屏，</span><br />
-            <span class="hero-title-accent" data-i18n="hero_t2">全品牌安卓通用桌面工作站。</span>
+            <span class="hero-title-accent" data-i18n="hero_t2">Android 桌面工作站。</span>
           </h1>
 
           <p class="hero-subtitle" data-i18n="hero_sub">
-            彻底告别厂商私有 Freeform 小窗与撕裂悬浮标题栏。120fps 单 RenderNode 皮肉合一液态毛玻璃桌面、LRU 快照休眠、外接 2K/4K 满屏与手机↔平板↔Mac 无线互联。
+            使用独立 VirtualDisplay 与客户端工作区管理 Android 窗口。可使用后台快照、外接显示器和跨设备接收端；具体显示、刷新率、编解码与输入能力取决于设备。
           </p>
 
           <div class="hero-cta-row">
@@ -131,11 +131,17 @@
               <span data-i18n="cta_3d">前往 3D 交互舞台 →</span>
             </a>
           </div>
+          <aside class="release-note-card elevated-surface">
+            <span class="section-eyebrow mono" data-i18n="release_tag">WORKSPACE · 双工作模式</span>
+            <h2 data-i18n="release_title">自由桌面，专注调度</h2>
+            <p data-i18n="release_desc">普通桌面提供图标、小组件和自由窗口；台前调度（预览）提供独立任务组、智能分屏、布局记忆和自动隐藏 Dock。主题中心、设置搜索和控制中心让工作区更易掌控。台前调度仍需进一步真机验证。</p>
+            <a href="https://github.com/lengsukq/OpalDesk/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" data-i18n="release_link">查看完整更新日志</a>
+          </aside>
         </div>
 
-        <!-- Interactive Multi-Window Layout Controls -->
+        <!-- Browser-only illustrative layout controls -->
         <div class="sim-controls" role="tablist" aria-label="交互式多窗布局切换">
-          <span class="sim-controls-label" data-i18n="sim_label">在线试玩多窗合成器：</span>
+          <span class="sim-controls-label" data-i18n="sim_label">交互式布局示意（未连接 Android 设备）：</span>
           <button type="button" class="preset-chip active" data-layout="split2" data-i18n="lay_split2">左右二分</button>
           <button type="button" class="preset-chip" data-layout="master21" data-i18n="lay_master">主副 2:1</button>
           <button type="button" class="preset-chip" data-layout="cols3" data-i18n="lay_cols3">三列分屏</button>
@@ -144,17 +150,17 @@
           <button type="button" class="preset-chip chip-emerald" id="simHibernateBtn" data-i18n="lay_hib">模拟 LRU 快照休眠 / 唤醒</button>
         </div>
 
-        <!-- Live Interactive 120fps OpalDesk Desktop Simulator -->
+        <!-- Browser-only layout illustration; it is not connected to an Android device -->
         <div class="sim-frame liquid-glass-layer" id="simFrame">
           <div class="sim-menubar">
             <div class="sim-menubar-left">
               <span class="sim-dot"></span>
               <strong>OpalDesk</strong>
               <span class="sim-muted" id="simFocusedApp">桌面工作站</span>
-              <span class="sim-pill mono" id="simResPill">3040×1904 · 120Hz</span>
+              <span class="sim-pill mono" id="simResPill" data-i18n="sim_canvas_label">布局示意 · 非设备画面</span>
             </div>
             <div class="sim-menubar-right mono">
-              <span id="simTelemetry">RenderNode: 120fps · Drag IPC: 0 · Active VD: 3/6</span>
+              <span id="simTelemetry" data-i18n="sim_demo_status">示意状态 · 未连接真实设备</span>
               <span>11/23 14:51</span>
             </div>
           </div>
@@ -194,7 +200,7 @@
             <div class="hw-card-top">
               <div>
                 <span class="hw-badge mono">Xiaomi Pad 8 Pro · 3040×1904 · Android 17</span>
-                <h3 data-i18n="hw_tab_title">本机 120fps 液态毛玻璃多窗工作站</h3>
+                <h3 data-i18n="hw_tab_title">本机液态毛玻璃多窗工作站</h3>
               </div>
               <div class="hw-switcher" role="tablist" aria-label="切换平板实拍视图">
                 <button type="button" class="hw-tab active" data-hw-tablet="light" data-i18n="hw_tab_light">晴空浅色</button>
@@ -235,7 +241,7 @@
               />
             </div>
             <p class="hw-caption" id="featuredPhoneCaption" data-i18n="hw_ph_cap_tp">
-              投屏期间手机秒变 120Hz 精密触控板：50/50 硬件按键条 +「拖拽锁定 | 显示桌面 | 一键息屏」，支持外接键鼠自由切本机/投屏端。
+              投屏期间可将手机用作远端触控板，并切换实体鼠标目标；可用操作取决于设备与会话模式。
             </p>
           </div>
         </div>
@@ -279,39 +285,39 @@
               <tbody>
                 <tr>
                   <td class="row-dim" data-i18n="cmp_r1_d">窗口运行模式</td>
-                  <td class="col-highlight" data-i18n="cmp_r1_o"><strong>100% 标准 AOSP FULLSCREEN (1)</strong>，一窗一独立 VirtualDisplay</td>
+                  <td class="col-highlight" data-i18n="cmp_r1_o"><strong>标准 AOSP FULLSCREEN (1)</strong>，每个受管窗口使用独立 VirtualDisplay</td>
                   <td data-i18n="cmp_r1_old">魔改 Freeform (5) / ITaskOrganizer，升级即易失效</td>
                   <td data-i18n="cmp_r1_oem">深度绑定特定厂商框架，换品牌即不可用</td>
                 </tr>
                 <tr>
                   <td class="row-dim" data-i18n="cmp_r2_d">画面与标题栏合成</td>
                   <td class="col-highlight" data-i18n="cmp_r2_o"><strong>单 RenderNode 皮肉合一</strong>：纯拖拽 0 IPC、0 虚拟屏重绘</td>
-                  <td data-i18n="cmp_r2_old">悬浮窗外挂标题栏，拖拽撕裂、掉帧、热区错位</td>
+                  <td data-i18n="cmp_r2_old">内容与窗口装饰的协调方式依具体实现而异</td>
                   <td data-i18n="cmp_r2_oem">系统自带，但外观/阴影/分屏模板难以自由定制</td>
                 </tr>
                 <tr>
                   <td class="row-dim" data-i18n="cmp_r3_d">多窗并发上限</td>
-                  <td class="col-highlight" data-i18n="cmp_r3_o"><strong>VirtualDisplayPool LRU 休眠</strong>：突破 Android 14+ 配额，点击 150ms 唤醒</td>
-                  <td data-i18n="cmp_r3_old">受系统小窗数硬上限约束，容易互相挤掉</td>
-                  <td data-i18n="cmp_r3_oem">多为固定 3–5 窗，不支持自定义快照池容量</td>
+                  <td class="col-highlight" data-i18n="cmp_r3_o"><strong>VirtualDisplayPool 快照休眠</strong>：后台窗口可释放虚拟屏槽位；容量和恢复时间因设备而异</td>
+                  <td data-i18n="cmp_r3_old">窗口并发与资源策略取决于系统与应用</td>
+                  <td data-i18n="cmp_r3_oem">窗口上限和恢复策略由厂商实现</td>
                 </tr>
                 <tr>
                   <td class="row-dim" data-i18n="cmp_r4_d">跨设备无线互联</td>
                   <td class="col-highlight" data-i18n="cmp_r4_o"><strong>手机↔平板桌面/独立小窗 + 原生 Swift 6 Mac 伴侣端</strong> + 远端输入法自动转发</td>
-                  <td data-i18n="cmp_r4_old">几乎无原生跨端协议，依赖第三方投屏拼凑</td>
-                  <td data-i18n="cmp_r4_oem">仅限同生态全家桶，跨品牌安卓与 Mac 受限</td>
+                  <td data-i18n="cmp_r4_old">常见方案通过各自协议或第三方应用连接</td>
+                  <td data-i18n="cmp_r4_oem">功能依厂商生态开放情况而异</td>
                 </tr>
                 <tr>
                   <td class="row-dim" data-i18n="cmp_r5_d">外接屏与物理键鼠</td>
-                  <td class="col-highlight" data-i18n="cmp_r5_o"><strong>2K/4K 100Hz+ 满屏不中断</strong> + 鼠标一键切本机/投屏端 + <code>/dev/uhid</code> 回退</td>
-                  <td data-i18n="cmp_r5_old">切出 App 外接屏即黑屏，跨屏鼠标常被 ROM 拦截</td>
-                  <td data-i18n="cmp_r5_oem">部分机型仅支持 60Hz 镜像或缺少硬件鼠标切换</td>
+                  <td class="col-highlight" data-i18n="cmp_r5_o"><strong>外接显示与跨屏输入策略</strong>；可用分辨率、刷新率和输入回退取决于设备</td>
+                  <td data-i18n="cmp_r5_old">外接屏和输入行为因 ROM 而异</td>
+                  <td data-i18n="cmp_r5_oem">显示器与外设支持范围各不相同</td>
                 </tr>
                 <tr>
                   <td class="row-dim" data-i18n="cmp_r6_d">权限与安全模型</td>
-                  <td class="col-highlight" data-i18n="cmp_r6_o"><strong>零无障碍 · 95%+ 免 Root</strong>，守护进程强制降权 <code>uid=2000</code> + APK SHA-256 校验</td>
-                  <td data-i18n="cmp_r6_old">强依赖敏感无障碍服务与常驻悬浮窗权限</td>
-                  <td data-i18n="cmp_r6_oem">闭源系统内置，不开放架构与源码审计</td>
+                  <td class="col-highlight" data-i18n="cmp_r6_o"><strong>免 Root 优先</strong>，shell 守护进程校验调用方 APK 签名</td>
+                  <td data-i18n="cmp_r6_old">权限要求取决于具体实现</td>
+                  <td data-i18n="cmp_r6_oem">由设备厂商提供系统级实现</td>
                 </tr>
               </tbody>
             </table>
@@ -327,7 +333,7 @@
           <span class="section-eyebrow mono" data-i18n="feat_eyebrow">UNIVERSAL COMPOSITOR ARCHITECTURE</span>
           <h2 class="section-title" data-i18n="feat_title">六大核心能力，稳如原生系统</h2>
           <p class="section-desc" data-i18n="feat_desc">
-            每一项特性均围绕真实高频痛点迭代，配套纯 JVM 确定性单元测试与多机型实机回归验证。
+            页面展示主要能力；实际支持会受 Android 版本、ROM、网络和接收端影响。
           </p>
         </div>
 
@@ -336,9 +342,9 @@
             <div class="bento-icon icon-blue">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="14" rx="3"/><line x1="9" y1="4" x2="9" y2="18"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
             </div>
-            <h3 data-i18n="f1_t">宿主 DPI 超采样 · 小窗清晰零裁切</h3>
-            <p data-i18n="f1_d">新增 <code>resolveWindowBufferSpec</code> 与 <code>resolveStandaloneStreamSpec</code>，在保持逻辑 dp 不变的前提下按比例向宿主机密度超采样，彻底解决微信等兼容应用字体 2× 爆炸与拼多多小窗极小字/闪动问题。</p>
-            <span class="bento-tag mono">DisplayGeometryUtil · 1:1 Sharp</span>
+            <h3 data-i18n="f1_t">自适应窗口与独立应用缩放</h3>
+            <p data-i18n="f1_d">无需选择手机或平板模式。自由调整窗口大小，以百分比独立缩放应用界面并记忆设置。支持响应式布局的应用可利用大屏空间；部分应用需要重新加载才能切换布局。</p>
+            <span class="bento-tag mono">Adaptive layout · App scale</span>
           </article>
 
           <article class="bento-card elevated-surface">
@@ -346,34 +352,34 @@
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
             </div>
             <h3 data-i18n="f2_t">VirtualDisplayPool LRU 智能休眠</h3>
-            <p data-i18n="f2_d">动态探测严苛 ROM 单 UID 虚拟屏上限，前台窗口持有实时屏幕，后台旧窗自动捕获 <code>HardwareBuffer</code> 高清快照并释放槽位；点击休眠卡片 150ms 原地挂载无缝续跑。</p>
-            <span class="bento-tag mono">3–8 Live Slots · 150ms Wake</span>
+            <p data-i18n="f2_d">活动窗口使用实时虚拟屏；非活动窗口可保存 <code>TaskSnapshot</code> 并释放槽位。恢复时重新取得显示屏，耗时受设备、ROM 和应用状态影响。</p>
+            <span class="bento-tag mono">Live display / saved snapshot</span>
           </article>
 
           <article class="bento-card elevated-surface">
             <div class="bento-icon icon-indigo">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="4" width="13" height="10" rx="2"/><rect x="14" y="10" width="8" height="10" rx="2"/><path d="M7 18h4"/></svg>
             </div>
-            <h3 data-i18n="f3_t">跨设备无线投屏 &amp; 单应用全局悬浮小窗</h3>
-            <p data-i18n="f3_d">免 PIN 交互弹窗授权 + TLS 1.3 直连与 <code>OpalPeerCastMutex</code> 单向防环锁；手机↔平板支持完整桌面投屏或任选单个应用以 macOS 液态毛玻璃小窗悬浮运行，自带 <code>TYPE_IME_REQUEST</code> 远端输入法自动转发。</p>
-            <span class="bento-tag mono">2560×1600 @ 120Hz · TLS 1.3</span>
+            <h3 data-i18n="f3_t">Android、桌面端与 Web 接收</h3>
+            <p data-i18n="f3_d">通过授权和加密连接共享桌面或单个应用；可选 Android、macOS、Windows 或 Web 接收端。编解码、剪贴板和输入能力因接收端而异。</p>
+            <span class="bento-tag mono">Device-dependent display · TLS 1.3</span>
           </article>
 
           <article class="bento-card elevated-surface">
             <div class="bento-icon icon-cyan">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="5" y="2" width="14" height="20" rx="3"/><line x1="5" y1="15" x2="19" y2="15"/><line x1="12" y1="15" x2="12" y2="22"/></svg>
             </div>
-            <h3 data-i18n="f4_t">液态毛玻璃精密触控板 + 一键物理息屏</h3>
-            <p data-i18n="f4_d">无线或 USB-C 投屏时本机即刻化为 120Hz 精密触控板，配备 50/50「左键·按住拖拽 | 右键·返回」硬件按键条与「拖拽锁定 | 显示桌面 | 一键息屏」胶囊，支持 <code>SurfaceControl</code> 物理灭屏省电与双击亮屏。</p>
-            <span class="bento-tag mono">120Hz Oneway · Double-Tap Wake</span>
+            <h3 data-i18n="f4_t">触控板、键鼠路由与屏幕控制</h3>
+            <p data-i18n="f4_d">投屏时可将主机用作触控板，并切换实体鼠标的输入目标。可用动作和刷新率由设备与会话模式决定。</p>
+            <span class="bento-tag mono">Input behavior depends on device</span>
           </article>
 
           <article class="bento-card elevated-surface">
             <div class="bento-icon icon-amber">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5l5 5"/><path d="M14.5 9.5l-5 5"/></svg>
             </div>
-            <h3 data-i18n="f5_t">全局物理鼠标跨屏路由 &amp; /dev/uhid 内核回退</h3>
-            <p data-i18n="f5_d">蓝牙/USB 物理鼠标一键自由切换归属本机或投屏端，0.50×–3.00× 无级变速并自动隐藏虚拟光标；遇 OEM 封锁跨屏触摸注入时自动创建 Linux <code>/dev/uhid</code> 内核虚拟外设穿透限制。</p>
+            <h3 data-i18n="f5_t">跨屏输入与兼容回退</h3>
+            <p data-i18n="f5_d">支持触摸、键盘、鼠标、滚轮和手写笔路由。ROM 限制跨屏注入时，设备条件允许的情况下可尝试 <code>/dev/uhid</code> 回退。</p>
             <span class="bento-tag mono">ExternalMouseRouter · /dev/uhid</span>
           </article>
 
@@ -381,7 +387,7 @@
             <div class="bento-icon icon-rose">
               <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
             </div>
-            <h3 data-i18n="f6_t">95%+ 免 Root 降权 + GitHub 直连安全更新</h3>
+            <h3 data-i18n="f6_t">免 Root 优先激活 + GitHub 更新校验</h3>
             <p data-i18n="f6_d">内置无线调试（<code>libadb.so</code>）免电脑激活，守护进程 fail-closed 降权至 <code>uid=2000</code> 并严格校验 APK 签名；内置应用更新直连 GitHub Releases，自动执行 SHA-256 摘要与包名双重校验。</p>
             <span class="bento-tag mono">uid=2000 · SHA-256 Verified OTA</span>
           </article>
@@ -396,7 +402,7 @@
           <span class="section-eyebrow mono" data-i18n="arch_eyebrow">CLEAN MODULAR ARCHITECTURE</span>
           <h2 class="section-title" data-i18n="arch_title">三端分层架构蓝图（点击模块查看详情）</h2>
           <p class="section-desc" data-i18n="arch_desc">
-            核心几何、虚拟屏池、排序器与防环锁完全剥离 Android 单例依赖，保证高确定性纯 JVM 单元测试覆盖。
+            图示展示主要运行模块与接收端；平台适配和能力差异由各端代码处理。
           </p>
         </div>
 
@@ -427,7 +433,7 @@
               <div class="tier-nodes">
                 <button type="button" class="arch-node" data-arch="compositor">
                   <strong>OpalCompositorWorkspace</strong>
-                  <span class="mono">120fps 单 RenderNode</span>
+                  <span class="mono">Compose GPU Workspace</span>
                 </button>
                 <button type="button" class="arch-node" data-arch="cast">
                   <strong>OpalCast &amp; Floating</strong>
@@ -443,14 +449,22 @@
             <div class="arch-bus mono" data-i18n="arch_bus_stream">↕ HEVC/H.264 + AAC · Wi-Fi TLS 1.3 / WSS WebSocket / USB ADB 端口转发 ↕</div>
 
             <div class="arch-tier">
-              <span class="tier-label mono">COMPANION RECEIVERS · macOS (Swift 6) &amp; WEB (GitHub Pages)</span>
+              <span class="tier-label mono">RECEIVERS · ANDROID · macOS · WINDOWS · WEB</span>
               <div class="tier-nodes tier-nodes-2">
+                <button type="button" class="arch-node" data-arch="receiver">
+                  <strong>OpalCast</strong>
+                  <span class="mono">Android API 21+ · Receiver APK</span>
+                </button>
                 <button type="button" class="arch-node" data-arch="macos">
-                  <strong>OpalDeskMac (Swift 6)</strong>
-                  <span class="mono">HEVC 硬解 · 剪贴板 · Command→Ctrl</span>
+                  <strong>OpalCast macOS (Swift 6)</strong>
+                  <span class="mono">macOS 14+ · USB / LAN</span>
+                </button>
+                <button type="button" class="arch-node" data-arch="windows">
+                  <strong>OpalCast Windows</strong>
+                  <span class="mono">Tauri v2 · WebView2</span>
                 </button>
                 <button type="button" class="arch-node" data-arch="web">
-                  <strong>OpalDesk Web Cast &amp; LAN Hub</strong>
+                  <strong>OpalCast Web &amp; LAN Hub</strong>
                   <span class="mono">WebCodecs · WSS/USB · 扫码局域网激活</span>
                 </button>
               </div>
@@ -461,7 +475,7 @@
             <span class="inspector-badge mono" id="archPath">bridge/src/.../OpalDeskDaemon.java</span>
             <h3 id="archTitle">OpalDeskDaemon · 免 Root 降权守护进程</h3>
             <p id="archDesc">
-              以 Pure Java 11 编译为仅 165 KB 的 <code>assets/opaldesk.jar</code>。即便通过 Root 拉起，也会在打开 Socket 或注册 Binder 前立即执行 <code>dropRootFailClosed()</code> 降权至 <code>uid=2000 (u:r:shell:s0)</code>，并通过抽象命名空间单实例锁与 APK 签名证书 SHA-256 双向验证确保安全边界。
+              Java daemon 通过签名校验的 Binder 与主机 APK 通信。若通过 Root 启动，会在注册服务前尝试降权到 Android shell 身份。
             </p>
             <ul class="inspector-bullets" id="archBullets"></ul>
           </aside>
@@ -469,22 +483,22 @@
       </div>
     </section>
 
-    <!-- ACT VI · DOWNLOAD & 4-CHANNEL ACTIVATION CODE STUDIO -->
+    <!-- ACT VI · DOWNLOAD & ACTIVATION CODE STUDIO -->
     <section class="download-section section-band" id="download">
       <div class="container">
         <div class="section-head">
-          <span class="section-eyebrow mono" data-i18n="dl_eyebrow">FREE · MIT OPEN SOURCE · ZERO SUBSCRIPTION</span>
-          <h2 class="section-title" data-i18n="dl_title">下载 OpalDesk 最新版，30 秒免 Root 激活</h2>
+          <span class="section-eyebrow mono" data-i18n="dl_eyebrow">MIT OPEN SOURCE</span>
+          <h2 class="section-title" data-i18n="dl_title">被控设备选 OpalDesk，控制设备选 OpalCast</h2>
           <p class="section-desc" data-i18n="dl_desc">
-            支持 Android 11–17 全品牌手机与平板（内置无线调试免电脑激活）以及 Apple Silicon macOS 14+ 原生伴侣端。
+            主机端支持 Android 11–17；另有 Android、macOS、Windows 和 Web 接收端。请查看各客户端的系统要求。
           </p>
         </div>
 
         <div class="dl-cards-grid">
           <div class="dl-card elevated-surface">
             <div class="dl-card-head">
-              <span class="dl-platform mono">ANDROID 11–17</span>
-              <span class="dl-size mono">~5.4 MB · V3 Signed</span>
+              <span class="dl-platform mono">ANDROID 11–17 · HOST</span>
+              <span class="dl-size mono">APK · Releases</span>
             </div>
             <h3 data-i18n="dl_android_t">OpalDesk Android 安装包 (APK)</h3>
             <p data-i18n="dl_android_d">已内嵌同签名守护进程 <code>opaldesk.jar</code>，支持手机/平板本机多窗、外接显示器、跨设备互投及应用内 GitHub 直连自动校验更新。</p>
@@ -495,10 +509,22 @@
 
           <div class="dl-card elevated-surface">
             <div class="dl-card-head">
-              <span class="dl-platform mono">MACOS 14+ · SWIFT 6</span>
-              <span class="dl-size mono">~2.5 MB · Native</span>
+              <span class="dl-platform mono">ANDROID 5.0+ · RECEIVER</span>
+              <span class="dl-size mono">APK · Releases</span>
             </div>
-            <h3 data-i18n="dl_mac_t">OpalDesk macOS 伴侣端 (ZIP)</h3>
+            <h3 data-i18n="dl_cast_t">OpalCast Android 控制端 (APK)</h3>
+            <p data-i18n="dl_cast_d">独立 Android 接收应用，Android 5.0 及以上；接收设备无需激活 OpalDesk daemon。</p>
+            <a href="https://github.com/lengsukq/OpalDesk/releases/latest" target="_blank" rel="noopener noreferrer" class="btn-hero-secondary dl-btn">
+              <span data-i18n="dl_cast_btn">前往 Releases 下载 OpalCast</span>
+            </a>
+          </div>
+
+          <div class="dl-card elevated-surface">
+            <div class="dl-card-head">
+              <span class="dl-platform mono">MACOS 14+ · SWIFT 6</span>
+              <span class="dl-size mono">Native · Releases</span>
+            </div>
+            <h3 data-i18n="dl_mac_t">OpalCast macOS 控制端 (ZIP)</h3>
             <p data-i18n="dl_mac_d">纯原生 Swift 6 macOS 接收伴侣端，支持 USB / Wi-Fi TLS 低延迟 HEVC 视频与 AAC 音频串流、双向剪贴板与快捷映射。</p>
             <a href="https://github.com/lengsukq/OpalDesk/releases/latest" target="_blank" rel="noopener noreferrer" class="btn-hero-secondary dl-btn">
               <span data-i18n="dl_mac_btn">前往 Releases 下载 macOS 伴侣端</span>
@@ -507,10 +533,22 @@
 
           <div class="dl-card elevated-surface">
             <div class="dl-card-head">
+              <span class="dl-platform mono">WINDOWS 10/11 · X64</span>
+              <span class="dl-size mono">Tauri · WebView2</span>
+            </div>
+            <h3 data-i18n="dl_windows_t">OpalCast Windows 控制端</h3>
+            <p data-i18n="dl_windows_d">Windows 10/11 x64 桌面客户端，使用 Tauri v2 与 WebView2。</p>
+            <a href="https://github.com/lengsukq/OpalDesk/releases/latest" target="_blank" rel="noopener noreferrer" class="btn-hero-secondary dl-btn">
+              <span data-i18n="dl_windows_btn">前往 Releases 下载 Windows 客户端</span>
+            </a>
+          </div>
+
+          <div class="dl-card elevated-surface">
+            <div class="dl-card-head">
               <span class="dl-platform mono">WEB · GITHUB PAGES</span>
               <span class="dl-size mono">Zero Install · WebCodecs</span>
             </div>
-            <h3 data-i18n="dl_web_t">OpalDesk Web 被投屏端 &amp; 局域网激活</h3>
+            <h3 data-i18n="dl_web_t">OpalCast Web 控制端 &amp; 局域网激活</h3>
             <p data-i18n="dl_web_d">Windows / Linux / macOS / 平板浏览器打开即用：支持 H.264/HEVC 硬件直解、AAC 音频、键鼠触控与中文输入法，以及免数据线扫码远程激活引擎。</p>
             <a href="./cast/" class="btn-hero-primary dl-btn">
               <span data-i18n="dl_web_btn">立即打开 Web 投屏端 →</span>

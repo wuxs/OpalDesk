@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -29,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.lengsukq.opaldesk.R
 import io.github.lengsukq.opaldesk.external.ExternalDisplayPolicy
+import io.github.lengsukq.opaldesk.external.MouseTargetSelectionPolicy
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationConfig
 import io.github.lengsukq.opaldesk.prefs.DockCustomizationStore
@@ -56,6 +59,8 @@ import kotlin.math.abs
 @Composable
 internal fun ControlCenterWindowsTab(
     totalWindows: Int,
+    stageMode: Boolean = false,
+    stageAvailable: Boolean = true,
     canvasW: Int,
     canvasH: Int,
     showMoreTiling: Boolean,
@@ -109,7 +114,7 @@ internal fun ControlCenterWindowsTab(
             primaryTiles.forEach { layout ->
                 TilingPresetTile(
                     layout = layout,
-                    enabled = totalWindows > 0,
+                    enabled = totalWindows > 0 && (!stageMode || stageAvailable && StageQuickLayoutPolicy.canApplyPreset(layout, totalWindows)),
                     onClick = { onApplyTilingLayout(layout) },
                     modifier = Modifier.weight(1f),
                 )
@@ -129,7 +134,7 @@ internal fun ControlCenterWindowsTab(
                     row.forEach { layout ->
                         TilingPresetTile(
                             layout = layout,
-                            enabled = totalWindows > 0,
+                            enabled = totalWindows > 0 && (!stageMode || stageAvailable && StageQuickLayoutPolicy.canApplyPreset(layout, totalWindows)),
                             onClick = { onApplyTilingLayout(layout) },
                             modifier = Modifier.weight(1f),
                         )
@@ -155,7 +160,7 @@ internal fun ControlCenterWindowsTab(
             modifier = Modifier.weight(1f),
         )
         OpalButton(
-            label = stringResource(R.string.taskbar_cc_minimize_all),
+            label = stringResource(if (stageMode) R.string.stage_minimize_group else R.string.taskbar_cc_minimize_all),
             compact = true,
             filled = false,
             enabled = totalWindows > 0,
@@ -164,7 +169,7 @@ internal fun ControlCenterWindowsTab(
             modifier = Modifier.weight(1f),
         )
         OpalButton(
-            label = stringResource(R.string.dash_hero_close_all_windows),
+            label = stringResource(if (stageMode) R.string.stage_close_group else R.string.dash_hero_close_all_windows),
             compact = true,
             filled = false,
             enabled = totalWindows > 0,
@@ -231,6 +236,9 @@ internal fun ControlCenterDisplayTab(
     onToggleAutoBlackout: (Boolean) -> Unit,
     onSelectUiScale: (Float) -> Unit,
     onSelectMouseTarget: (Int) -> Unit,
+    canAutoMouseTarget: Boolean = false,
+    inputRescueActive: Boolean = false,
+    onToggleInputRescue: (() -> Unit)? = null,
 ) {
     val effActualHz = actualRefreshHz.coerceAtLeast(24)
     val effMaxHz = maxSupportedRefreshHz.coerceAtLeast(effActualHz)
@@ -373,12 +381,11 @@ internal fun ControlCenterDisplayTab(
                     fontWeight = FontWeight.SemiBold,
                     color = OpalPalette.TextSecondary,
                 )
-                val scaleOpts = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-                val scaleIdx = scaleOpts.indexOfFirst { abs(it - externalUiScale) < 0.08f }.let { if (it >= 0) it else 1 }
-                OpalSegmentedRow(
-                    options = listOf("100%", "125%", "150%", "175%", "200%"),
-                    selectedIndex = scaleIdx,
-                    onSelect = { onSelectUiScale(scaleOpts[it]) },
+                io.github.lengsukq.opaldesk.ui.OpalNumericControl(
+                    value = externalUiScale,
+                    range = io.github.lengsukq.opaldesk.prefs.DesktopScalePolicy.externalRange,
+                    defaultValue = 1.25f, suffix = "%", displayFactor = 100f, decimals = 1,
+                    onCommit = onSelectUiScale,
                 )
 
                 OpalText(
@@ -391,10 +398,34 @@ internal fun ControlCenterDisplayTab(
                     options = listOf(
                         stringResource(R.string.display_mouse_opt_local),
                         stringResource(R.string.display_mouse_ext_short),
+                    ) + (if (canAutoMouseTarget) listOf(stringResource(R.string.display_mouse_opt_auto)) else emptyList()),
+                    selectedIndex = mouseTargetMode.coerceIn(
+                        MouseTargetSelectionPolicy.OPTION_LOCAL,
+                        if (canAutoMouseTarget) MouseTargetSelectionPolicy.OPTION_AUTO else MouseTargetSelectionPolicy.OPTION_EXTERNAL,
                     ),
-                    selectedIndex = mouseTargetMode.coerceIn(AppPrefs.MOUSE_TARGET_LOCAL, AppPrefs.MOUSE_TARGET_EXTERNAL),
                     onSelect = onSelectMouseTarget,
                 )
+                if (onToggleInputRescue != null) {
+                    val rescue by io.github.lengsukq.opaldesk.external.ExternalInputRescue.session.collectAsState()
+                    val phase = rescue?.phase
+                    OpalButton(
+                        label = stringResource(if (inputRescueActive) R.string.input_rescue_restore else R.string.input_rescue_start),
+                        compact = true,
+                        filled = inputRescueActive,
+                        enabled = phase != io.github.lengsukq.opaldesk.external.ExternalInputRescue.Phase.RESTORING,
+                        onClick = onToggleInputRescue,
+                    )
+                    OpalText(
+                        when (phase) {
+                            io.github.lengsukq.opaldesk.external.ExternalInputRescue.Phase.SWITCHING -> stringResource(R.string.input_rescue_switching)
+                            io.github.lengsukq.opaldesk.external.ExternalInputRescue.Phase.RESTORING -> stringResource(R.string.input_rescue_restoring)
+                            io.github.lengsukq.opaldesk.external.ExternalInputRescue.Phase.ACTIVE -> stringResource(R.string.input_rescue_countdown, rescue?.remainingSeconds ?: 0)
+                            null -> stringResource(R.string.input_rescue_hint)
+                        },
+                        fontSize = 11.sp,
+                        color = OpalPalette.TextSecondary,
+                    )
+                }
 
                 if (!isRemoteCast) {
                     Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(OpalPalette.DividerColor))
@@ -428,6 +459,7 @@ internal fun ControlCenterDisplayTab(
  */
 @Composable
 internal fun ControlCenterDesktopTab(
+    stageEnabled: Boolean = false,
     topBarVisible: Boolean,
     dockVisible: Boolean,
     dockCustom: DockCustomizationConfig,
@@ -527,7 +559,7 @@ internal fun ControlCenterDesktopTab(
         )
 
         Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(OpalPalette.DividerColor))
-        OpalSwitchRow(
+        if (!stageEnabled) OpalSwitchRow(
             title = stringResource(R.string.taskbar_cc_dock_visible),
             subtitle = stringResource(
                 if (dockVisible) R.string.taskbar_cc_dock_visible_on else R.string.taskbar_cc_dock_visible_off,
@@ -621,7 +653,7 @@ internal fun ControlCenterDesktopTab(
                     stringResource(R.string.dock_size_standard),
                     stringResource(R.string.dock_size_large),
                 ),
-                selectedIndex = DockSizePreset.entries.indexOf(dockCustom.sizePreset).coerceAtLeast(1),
+                selectedIndex = DockSizePreset.entries.indexOf(dockCustom.sizePreset),
                 onSelect = { idx ->
                     onSelectDockSizePreset(DockSizePreset.entries.getOrElse(idx) { DockSizePreset.STANDARD })
                 },
@@ -639,7 +671,7 @@ internal fun ControlCenterDesktopTab(
                     stringResource(R.string.dock_glass_balanced),
                     stringResource(R.string.dock_glass_frosted),
                 ),
-                selectedIndex = DockGlassStyle.entries.indexOf(dockCustom.glassStyle).coerceAtLeast(1),
+                selectedIndex = DockGlassStyle.entries.indexOf(dockCustom.glassStyle),
                 onSelect = { idx ->
                     onSelectDockGlassStyle(DockGlassStyle.entries.getOrElse(idx) { DockGlassStyle.BALANCED })
                 },
@@ -648,7 +680,7 @@ internal fun ControlCenterDesktopTab(
     }
 
     // 2. Desktop Widgets & Layout Edit Quick Tiles
-    Row(
+    if (!stageEnabled) Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

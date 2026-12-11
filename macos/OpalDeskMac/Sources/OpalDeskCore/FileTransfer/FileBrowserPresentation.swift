@@ -343,6 +343,9 @@ public enum RemoteFileTransferState: Sendable, Equatable, Hashable {
 public struct RemoteFileTransferItem: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let direction: RemoteFileTransferDirection
+    public var deviceFingerprint: String? = nil
+    public var deviceName: String? = nil
+    public var resumeToken: String? = nil
     public let fileName: String
     public let localURL: URL?
     public let remotePath: String
@@ -368,6 +371,13 @@ public struct RemoteFileTransferItem: Identifiable, Sendable, Equatable, Hashabl
         self.totalBytes = max(totalBytes, 0)
         self.transferredBytes = max(transferredBytes, 0)
         self.state = state
+    }
+
+    public var canRetry: Bool {
+        switch state {
+        case .failed, .cancelled: return deviceFingerprint != nil && localURL != nil
+        default: return false
+        }
     }
 
     public var fractionCompleted: Double {

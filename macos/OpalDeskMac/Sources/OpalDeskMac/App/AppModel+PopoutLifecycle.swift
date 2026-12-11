@@ -71,7 +71,8 @@ extension AppModel {
             let usedByUpgrade = wifiUpgrade.isRetainingForwardPort(forward.localPort)
             let usedByPopout = popoutManager.hasActiveController(usingLocalPort: forward.localPort)
             let usedByPicker = isForwardPortUsedByPicker(forward.localPort)
-            return !usedByMain && !usedByUpgrade && !usedByPopout && !usedByPicker
+            let usedByBackground = isForwardPortUsedByBackground(forward.localPort)
+            return !usedByMain && !usedByUpgrade && !usedByPopout && !usedByPicker && !usedByBackground
         }
         guard !unused.isEmpty else { return }
         for forward in unused {

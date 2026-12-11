@@ -169,7 +169,7 @@ extension AppModel {
                     Self.unlinkEphemeralFinderServiceFiles(urls)
                     return
                 }
-                guard self.isAnyChannelConnected else {
+                guard self.isAnyChannelConnected || self.backgroundOnlineCount > 0 else {
                     Self.unlinkEphemeralFinderServiceFiles(urls)
                     self.onRequestOpenMainWindow?()
                     NSApp.activate(ignoringOtherApps: true)
@@ -272,6 +272,7 @@ extension AppModel {
         deviceName: String?,
         directory: URL = AppShortcutBuilder.defaultShortcutsDirectory
     ) {
+        ensureFileDeviceSelection()
         let spec = AppShortcutSpec(
             packageName: app.pkg,
             activityClass: app.cls.isEmpty ? nil : app.cls,
@@ -405,6 +406,7 @@ extension AppModel {
     }
 
     public func presentApkInstaller(forRemoteItem item: RemoteFileItem) {
+        guard isFileDeviceConnected else { return }
         guard let detectedFormat = AndroidPackageFormat.detect(fileExtension: item.fileExtension) else {
             showToast(OpalL10n.format("app.tools.apk_unsupported_fmt", item.name))
             return
@@ -449,7 +451,7 @@ extension AppModel {
         allowDowngrade: Bool
     ) {
         guard let context = apkInstallerContext else { return }
-        guard isAnyChannelConnected else {
+        guard let channel = deviceFileChannel, channel.isConnected else {
             apkInstallState = .failed(message: OpalL10n.text("app.tools.apk_disconnected"))
             return
         }
@@ -460,9 +462,10 @@ extension AppModel {
 
         activeApkInstallTask?.cancel()
         let installLabel = info.appName.isEmpty ? info.fileName : info.appName
+        apkInstallState = .uploading(progress: 0, message: nil)
 
         activeApkInstallTask = Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, !Task.isCancelled, self.apkInstallerContext?.id == context.id else { return }
             do {
                 let remotePath: String
                 if let existingRemotePath = context.remoteFilePath, !existingRemotePath.isEmpty {
@@ -471,13 +474,15 @@ extension AppModel {
                     let cleanName = info.fileName
                         .replacingOccurrences(of: "/", with: "_")
                         .replacingOccurrences(of: "\\", with: "_")
-                    let stagedRemoteName = "@apk_stage/\(cleanName)"
+                    let stagedRemoteName = "@apk_stage/\(UUID().uuidString)-\(cleanName)"
                     self.apkInstallState = .uploading(progress: 0.0, message: OpalL10n.format("app.tools.apk_uploading_fmt", info.fileName))
                     remotePath = try await self.uploadFileAwaitingAck(
                         url: context.packageURL,
                         remoteFileNameOverride: stagedRemoteName,
+                        channel: channel,
                         onProgress: { [weak self] progress in
-                            guard let self else { return }
+                            guard let self, self.apkInstallerContext?.id == context.id,
+                                  self.deviceFileChannel === channel, self.apkInstallState.isInProgress else { return }
                             switch progress.status {
                             case .sending:
                                 let pct = Int((progress.fractionCompleted * 100).rounded())
@@ -498,9 +503,13 @@ extension AppModel {
                 }
 
                 try Task.checkCancellation()
+                guard channel.isConnected, self.deviceFileChannel === channel,
+                      self.apkInstallerContext?.id == context.id else {
+                    throw RemoteFileBrowserError.notConnected
+                }
                 self.apkInstallState = .installing(progress: 0.05, message: OpalL10n.text("app.tools.apk_request_sent"))
 
-                let statusStream = self.fileBrowserClient.requestApkInstall(
+                let statusStream = channel.client.requestApkInstall(
                     filePath: remotePath,
                     format: wireFormat,
                     replaceExisting: replaceExisting,
@@ -510,6 +519,7 @@ extension AppModel {
                 var reachedTerminal = false
                 for try await status in statusStream {
                     try Task.checkCancellation()
+                    guard self.apkInstallerContext?.id == context.id, self.deviceFileChannel === channel else { return }
                     let fraction = Double(status.progress) / 100.0
                     let detail = status.message.isEmpty ? nil : status.message
                     switch status.knownStage {
@@ -523,7 +533,7 @@ extension AppModel {
                         reachedTerminal = true
                         let msg = detail ?? OpalL10n.format("app.tools.apk_installed_fmt", status.packageName.isEmpty ? installLabel : status.packageName)
                         self.apkInstallState = .succeeded(message: msg)
-                        self.showToast(OpalL10n.format("app.tools.apk_installed_toast_fmt", installLabel, self.activeChannelDeviceName))
+                        self.showToast(OpalL10n.format("app.tools.apk_installed_toast_fmt", installLabel, channel.deviceName))
                     case .failed:
                         reachedTerminal = true
                         self.apkInstallState = .failed(message: detail ?? OpalL10n.text("app.tools.apk_failed_default"))
@@ -531,13 +541,16 @@ extension AppModel {
                 }
 
                 if !reachedTerminal && !Task.isCancelled {
-                    self.apkInstallState = .succeeded(message: OpalL10n.text("app.tools.apk_done_default"))
+                    self.apkInstallState = .failed(message: OpalL10n.text("app.tools.apk_failed_default"))
                 }
             } catch is CancellationError {
-                self.apkInstallState = .idle
+                if self.deviceFileChannel === channel, self.apkInstallerContext?.id == context.id,
+                   self.apkInstallState.isInProgress { self.apkInstallState = .idle }
             } catch {
                 OpalDeskLog.file.error("APK installation failed for \(info.fileName, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                self.apkInstallState = .failed(message: error.localizedDescription)
+                if self.apkInstallerContext?.id == context.id, self.deviceFileChannel === channel {
+                    self.apkInstallState = .failed(message: error.localizedDescription)
+                }
             }
         }
     }
@@ -545,10 +558,12 @@ extension AppModel {
     func uploadFileAwaitingAck(
         url: URL,
         remoteFileNameOverride: String,
+        channel: DeviceFileChannel,
         trackAsApkUpload: Bool = true,
         onProgress: @escaping @MainActor (FileTransferProgress) -> Void
     ) async throws -> String {
         try Task.checkCancellation()
+        guard channel.isConnected else { throw RemoteFileBrowserError.notConnected }
         struct CancelState {
             var isCancelled: Bool = false
             var transferId: UInt32?
@@ -565,9 +580,8 @@ extension AppModel {
                     let transferId = try fileSender.sendFile(
                         at: url,
                         remoteFileNameOverride: remoteFileNameOverride,
-                        sendFrame: { [weak self] frame in
-                            guard let self else { return }
-                            _ = await self.sendPacedFileFrameOnActiveChannel(frame)
+                        sendFrame: { frame in
+                            guard await channel.sendPaced(frame) else { throw RemoteFileBrowserError.notConnected }
                         },
                         onProgress: { [weak self] progress in
                             Task { @MainActor [weak self] in
@@ -582,6 +596,7 @@ extension AppModel {
                     if trackAsApkUpload {
                         activeApkUploadTransferId = transferId
                     }
+                    deviceUploadChannels[transferId] = channel
                     pendingFileTransferAckWaiters[transferId] = continuation
                     pendingFileTransferProgressHandlers[transferId] = onProgress
                     if cancelledDuringStart {
@@ -605,7 +620,17 @@ extension AppModel {
 
     // MARK: - Unified FileSender Progress & `0x13 FILE_TRANSFER_ACK` Routing
 
-    func handleInboundFileTransferAck(_ ack: FileTransferAckPayload) {
+    func handleInboundFileTransferAck(_ ack: FileTransferAckPayload, fromCompanion: Bool = false, deviceFingerprint: String? = nil) {
+        if let channel = deviceUploadChannels[ack.transferId] {
+            guard channel.isConnected, channel.isCompanion == fromCompanion else { return }
+            if fromCompanion {
+                guard let deviceFingerprint, channel.fingerprint == FingerprintUtil.normalize(deviceFingerprint) else { return }
+            }
+        } else if fromCompanion, let deviceFingerprint,
+                  companionManager.activeTarget?.certFingerprint != deviceFingerprint {
+            // Auxiliary managers never own the legacy unscoped canvas transfers.
+            return
+        }
         fileSender.handleAck(ack) { [weak self] progress in
             Task { @MainActor [weak self] in
                 self?.handleFileSenderProgress(progress)
@@ -615,8 +640,10 @@ extension AppModel {
 
     func handleFileSenderProgress(_ progress: FileTransferProgress) {
         let tid = progress.transferId
+        let sourceChannel = deviceUploadChannels[tid]
         switch progress.status {
         case .completed, .failed, .cancelled:
+            deviceUploadChannels.removeValue(forKey: tid)
             if let tempURL = ephemeralTempFilesByTransferId.removeValue(forKey: tid) {
                 try? FileManager.default.removeItem(at: tempURL)
             }
@@ -661,7 +688,8 @@ extension AppModel {
             updateFileBrowserUploadProgress(itemId: mapped.transferItemId, progress: progress)
             if case .completed = progress.status {
                 fileBrowserUploadTransferMap.removeValue(forKey: tid)
-                if FileBrowserPresentation.normalizePath(fileBrowserCurrentPath)
+                if sourceChannel === deviceFileChannel,
+                   FileBrowserPresentation.normalizePath(fileBrowserCurrentPath)
                     == FileBrowserPresentation.normalizePath(mapped.remoteDirectory)
                 {
                     refreshFileBrowser(path: fileBrowserCurrentPath)

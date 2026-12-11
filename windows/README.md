@@ -1,33 +1,42 @@
-# OpalDesk Windows Companion Client (`windows/`)
+# OpalCast Windows 控制端
 
-基于 **Tauri v2 (Rust + Edge WebView2)** 的轻量化 Windows 伴侣客户端：零重复维护地复用 `site/cast/` 的全套 **OpalCast v1.1** WebCodecs 硬件解码（H.264 / HEVC + 48kHz AAC-LC）、键鼠/10指触控/中文输入法桥、剪贴板/文件拖拽与远程麦克风/摄像头能力，同时在 Rust 原生层补齐浏览器沙箱缺失的四项桌面核心能力：
+Windows 客户端面向 Windows 10/11 x64，基于 Tauri v2 与 WebView2。它复用 `site/cast/` 的 Web 接收界面，并通过 Rust 原生层增加局域网发现、证书信任、USB ADB 转发、文件与剪贴板等桌面集成。
 
-1. **局域网 mDNS 自动发现（`src/mdns.rs`）**：监听 `_opaldesk._tcp.local.` 服务，自动解析手机 IPv4、端口、型号与 SHA-256 证书指纹前缀（`fp`）。
-2. **TLS 1.3 TOFU 证书固定与本地回环桥接（`src/fingerprint.rs`、`src/trust.rs`、`src/tls_bridge.rs`）**：无需在浏览器手动点击自签名证书警告，由 `rustls` 执行严格 SHA-256 叶子证书指纹固定（防降级持久化至 `%APPDATA%\io.github.lengsukq.opaldesk.desktop\trust-store.json`），并在 `127.0.0.1:<随机端口>` 提供零拷贝 WebSocket 桥接（同时覆盖 `:19878/ws` 投屏与 `:19879/activate` 免线激活）。
-3. **静默 ADB 探测、守护进程一键引导与 USB 免证书直连（`src/adb.rs`）**：自动检索系统 / Android SDK / 自定义路径下的 `adb.exe`（全程 `CREATE_NO_WINDOW` 无黑框闪烁），复刻 macOS 端的 APK 签名校验引导脚本（`--verify-helper`）与 `adb forward tcp:0 localabstract:opaldesk_stream`，退出时自动清理转发端口。
-4. **原生系统托盘与独立应用窗口（`src/lib.rs`）**：支持将单个手机应用弹出为独立的原生 Windows 窗口（`SESSION_ROLE_STANDALONE_APP`），共享 WebView2 硬件解码参数与 HTML5 文件拖拽支持。
+当前源码版本为 **1.0.33**。已发布安装包请查看 [GitHub Releases](https://github.com/lengsukq/OpalDesk/releases/latest)；发布构建版本可能暂时落后于仓库源码。
 
-## 本地开发与打包（Windows 10 / 11 x64）
+## 功能
 
-### 环境依赖
-- [Node.js 20+](https://nodejs.org/)
-- [Rust stable (`x86_64-pc-windows-msvc`)](https://rustup.rs/) + Visual Studio C++ Build Tools
-- Windows 10/11 自带 Microsoft Edge WebView2 Runtime（安装包在缺失机器上会自动按需引导安装）
-- （可选，用于 USB 有线一键激活/直连）Android SDK Platform-Tools (`adb.exe`)
+- 通过 mDNS 发现局域网内的 OpalDesk 主机，也可以手动连接。
+- 用户确认首次连接后固定主机 TLS 证书指纹。
+- 在 WebView2 与主机 TLS/WebSocket 会话间建立本地桥接，无需用户绕过浏览器证书提示。
+- 从常见 SDK 路径或用户配置的位置查找 ADB，并支持通过 USB forwarding 连接主机守护进程。
+- 复用 Web 接收界面处理视频、音频、输入、剪贴板、文件及可选远端媒体功能。
+- 在独立原生 Windows 窗口中打开远端单应用会话。
 
-### 常用命令
-```powershell
-cd windows
+HEVC 解码、摄像头/麦克风、剪贴板和全屏行为会受 Windows 版本、WebView2、设备硬件与主机设置影响。v1.0.31 已知 Windows 全屏冻结问题仍在排查，详见 [v1.0.31 更新说明](../scripts/v1.0.31-notes.md)。
 
-# 1. 同步 site/cast 前端静态资源与 helper/build.gradle.kts 版本号，并运行 Node 单元测试
-npm test
+## 开发环境
 
-# 2. 运行 Rust 核心单元测试（指纹核验、防降级 TrustStore、ADB 设备解析与引导脚本校验）
-cargo test --manifest-path src-tauri/Cargo.toml
+- Windows 10/11 x64
+- Node.js 20 或更高版本
+- Rust stable，目标 `x86_64-pc-windows-msvc`
+- Visual Studio C++ Build Tools
+- Microsoft Edge WebView2 Runtime
+- 可选：Android Platform Tools（`adb.exe`），用于 USB 连接
 
-# 3. 启动桌面端热重载开发模式
-npx @tauri-apps/cli@^2.5.0 dev
+## 构建与开发
 
-# 4. 构建正式版 NSIS (.exe) 与 MSI (.msi) 安装包
-npx @tauri-apps/cli@^2.5.0 build
-```
+在 Windows 终端中执行：
+
+    cd windows
+
+    # 同步共享 Web 接收端资源与项目版本
+    npm run sync-frontend
+
+    # 开发模式
+    npm run dev
+
+    # 构建 NSIS 与 MSI 安装包
+    npm run build
+
+`npm run build` 会先同步 `site/cast/` 前端资源，再调用 Tauri 打包器。Windows 安装包需要在 Windows 环境构建；macOS 或 Linux 不会产出 Windows 安装包。修改客户端逻辑后，可分别运行 `npm test` 与 `cargo test --manifest-path src-tauri/Cargo.toml`。

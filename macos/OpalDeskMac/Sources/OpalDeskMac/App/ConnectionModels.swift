@@ -54,6 +54,7 @@ public struct PairingPromptContext: Identifiable, Sendable, Equatable {
     public let expectedFingerprint: String
     public var errorMessage: String?
     public var isSubmitting: Bool = false
+    public var reverseSecret: String? = nil
 
     public var shortFingerprint: String {
         FingerprintUtil.formatShort(expectedFingerprint)

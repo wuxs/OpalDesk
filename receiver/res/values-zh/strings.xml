@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="usb_adb_forward_title">USB ADB 设备（测试版）</string>
+    <string name="usb_adb_forward_hint">通过 OTG 数据线连接已开启 USB 调试的安卓发送端。</string>
+    <string name="usb_adb_forward_empty">未发现 USB ADB 设备，请检查数据线、USB Host 角色及 USB 调试。</string>
     <string name="app_name">OpalCast</string>
 
     <!-- Common -->
@@ -59,6 +62,46 @@
     <string name="home_action_cast_desktop">投屏桌面</string>
     <string name="home_action_mirror">主屏镜像</string>
     <string name="home_action_app_window">应用小窗</string>
+    <string name="background_connect">仅后台连接</string>
+    <string name="background_online">后台在线 · 断开连接</string>
+    <string name="background_connecting">后台连接中 · 取消</string>
+    <string name="background_failed">后台连接失败 · 移除</string>
+    <string name="background_offline">后台离线 · 移除</string>
+    <string name="background_limit">后台连接数量已达上限</string>
+    <string name="remote_files_title">文件管理</string>
+    <string name="device_notifications">多设备通知</string>
+    <string name="device_notifications_hint">显示通知来源，操作仅发送至原设备。</string>
+    <string name="device_notification_dismiss">清除通知</string>
+    <string name="device_notification_copy">复制验证码</string>
+    <string name="device_notification_reply">回复</string>
+    <string name="device_clipboard">设备剪贴板</string>
+    <string name="device_clipboard_receive">复制最近收到的远程文本</string>
+    <string name="device_clipboard_send">发送本机文本到设备</string>
+    <string name="device_clipboard_empty">暂无可用文本或连接</string>
+    <string name="device_clipboard_receive_image">复制远程 PNG</string>
+    <string name="device_clipboard_send_image">选择 PNG 发送</string>
+    <string name="device_clipboard_image_invalid">请选择不超过 8 MiB 的 PNG 图片，并确认原设备在线。</string>
+    <string name="remote_files_up">上一级</string>
+    <string name="remote_files_refresh">刷新</string>
+    <string name="remote_files_folder">新建文件夹</string>
+    <string name="remote_files_upload">上传</string>
+    <string name="remote_files_retry">重试 / 保存</string>
+    <string name="remote_files_discard">移除任务</string>
+    <string name="remote_files_queue">传输任务</string>
+    <string name="remote_files_all_tasks">全部设备传输任务</string>
+    <string name="remote_files_all_hint">打开未完成任务，在原设备上重试或保存。</string>
+    <string name="remote_files_task_ready">待保存</string>
+    <string name="remote_files_task_completed">已完成</string>
+    <string name="remote_files_task_interrupted">已中断</string>
+    <string name="remote_files_task_queued">待执行</string>
+    <string name="remote_files_rename">重命名</string>
+    <string name="remote_files_delete">删除</string>
+    <string name="remote_files_delete_confirm">删除 %1$s？</string>
+    <string name="remote_files_pending">未完成任务：%1$s</string>
+    <string name="remote_files_offline">请重新连接原设备</string>
+    <string name="remote_files_working">处理中…</string>
+    <string name="remote_files_transfer_busy">文件传输繁忙，请在其他任务结束后重试。</string>
+    <string name="remote_files_failed">文件操作失败</string>
     <string name="home_recent_title">最近连接（点击填入地址）</string>
     <string name="home_invalid_ip_toast">请输入有效的主机 IP（例如 192.168.31.88）</string>
     <string name="home_enter_ip_for_app_toast">请先输入主机 IP 再打开远端应用小窗</string>
@@ -119,8 +162,8 @@
     <string name="viewer_chip_app_window">应用小窗</string>
     <string name="viewer_chip_collapse">收起</string>
     <string name="viewer_chip_disconnect">断开</string>
-    <string name="viewer_exit_fullscreen">退出全屏</string>
-    <string name="viewer_exit_fullscreen_fmt">退出全屏 · %1$s</string>
+    <string name="viewer_exit_fullscreen">退出应用全屏</string>
+    <string name="viewer_exit_fullscreen_fmt">退出应用全屏 · %1$s</string>
     <string name="viewer_connecting_tls">正在建立 TLS 加密连接…</string>
     <string name="viewer_back_home">返回主页</string>
     <string name="viewer_waiting_approval">等待对方设备点击「允许」…</string>
@@ -191,4 +234,30 @@
     <string name="mic_err_permission">本地麦克风初始化失败，请检查录音权限</string>
     <string name="mic_err_start_fmt">启动本地麦克风失败：%1$s</string>
     <string name="mic_err_read_fmt">麦克风采集异常 (err=%1$d)</string>
+    <string name="home_ipv6_scan_qr">扫码连接 IPv6</string>
+    <string name="home_ipv6_scan_hint">将摄像头对准 OpalDesk 的 IPv6 配对二维码。</string>
+    <string name="home_ipv6_camera_error">摄像头不可用，请允许摄像头权限后重试。</string>
+    <string name="workspace_device_search">搜索设备</string>
+    <string name="workspace_no_matches">未找到匹配设备</string>
+    <string name="workspace_settings_search">搜索设置</string>
+    <string name="workspace_favorite">添加收藏</string>
+    <string name="workspace_unfavorite">取消收藏</string>
+    <string name="workspace_performance">性能监控</string>
+    <string name="workspace_decoded_fps">解码输出：%1$d fps</string>
+    <string name="workspace_details">设备详情</string>
+    <string name="workspace_back_devices">返回设备</string>
+    <string name="workspace_list">列表</string>
+    <string name="workspace_grid">网格</string>
+    <string name="workspace_large">大图</string>
+    <string name="workspace_recent_apps">收藏与最近应用</string>
+    <string name="workspace_recent_apps_hint">通过当前设备的应用目录快速打开应用。</string>
+    <string name="workspace_no_recent_apps">暂无收藏或最近应用。</string>
+    <string name="workspace_more_controls">更多控制</string>
+    <string name="workspace_fewer_controls">收起控制</string>
+    <string name="workspace_bitrate_auto">码率：自动</string>
+    <string name="workspace_auto">自动</string>
+    <string name="workspace_bitrate_value">码率：%1$d Mbps</string>
+    <string name="workspace_connection_category">连接</string>
+    <string name="workspace_security_category">安全</string>
+    <string name="workspace_no_settings">未找到匹配设置</string>
 </resources>

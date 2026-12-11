@@ -20,6 +20,7 @@ import {
 } from './protocol.js';
 import { MAX_STANDALONE_WINDOWS, recordStandaloneLaunch } from './standalone_history.js';
 import { t } from './i18n.js';
+import { formatEndpointAuthority } from './endpoint.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -146,6 +147,7 @@ export function buildWebStandalonePopupUrl({
   u.searchParams.set('port', String(target.transport === 'usb' ? (usbLocalPort || target.port || 19878) : (target.port || 19878)));
   if (target.transport === 'usb') u.searchParams.set('transport', 'usb');
   u.searchParams.set('role', SESSION_ROLE_STANDALONE_APP);
+  if (target.deviceKey) u.searchParams.set('deviceKey', target.deviceKey);
   u.searchParams.set('pkg', pkg);
   if (cls) u.searchParams.set('cls', cls);
   u.searchParams.set('appLabel', label);
@@ -171,7 +173,8 @@ export function collectWebPopupWindows(webPopups) {
       next.push({
         label: `standalone-${appKey}`,
         pkg: rec.pkg || appKey,
-        appKey,
+        appKey: rec.appKey || appKey,
+        deviceKey: rec.deviceKey || '',
         userId: rec.userId || 0,
         title: rec.title,
         alwaysOnTop: false,
@@ -181,11 +184,11 @@ export function collectWebPopupWindows(webPopups) {
   return next;
 }
 
-export function resolveActiveWindowForKey(activeWindows, pkg, userId = 0) {
+export function resolveActiveWindowForKey(activeWindows, pkg, userId = 0, deviceKey = null) {
   const targetKey = formatAppKey(pkg, userId);
   return activeWindows.find((w) => {
     const winKey = w.appKey || formatAppKey(w.pkg, w.userId || 0);
-    return winKey === targetKey;
+    return winKey === targetKey && (deviceKey == null || w.deviceKey === deviceKey);
   }) || null;
 }
 
@@ -198,8 +201,7 @@ export async function prepareDesktopStandaloneTransport(ctrl, target) {
       const serial = target.adbSerial || ctrl.app.selectedAdbSerial;
       const devices = await ctrl.desktop.scanAdbDevices();
       const chosen =
-        devices.find((d) => d.serial === serial && d.state === 'device') ||
-        devices.find((d) => d.state === 'device');
+        serial ? devices.find((d) => d.serial === serial && d.state === 'device') : devices.find((d) => d.state === 'device');
       if (!chosen) {
         throw new Error(t('standalone.errNoUsb'));
       }
@@ -225,18 +227,19 @@ export async function launchWebStandalonePopup(ctrl, {
   pkg, cls, label, userId, profileType, appKey, windowTitle, target, usbLocalPort, resolvedDeviceKey, resolvedPin, forceReload,
 }) {
   await ctrl.refreshActiveWindows();
-  const existingPopup = ctrl.webPopups.get(appKey);
+  const popupKey = JSON.stringify([resolvedDeviceKey, appKey]);
+  const existingPopup = ctrl.webPopups.get(popupKey);
   if (existingPopup && existingPopup.win && !existingPopup.win.closed && !forceReload) {
     ctrl.openReloadConfirmModal({
       appInfo: { pkg, cls, label: windowTitle, userId, profileType, appKey },
-      target,
+      target: {...target, deviceKey: resolvedDeviceKey},
       alwaysOnTop: resolvedPin,
     });
     return;
   }
   if (forceReload && existingPopup && existingPopup.win && !existingPopup.win.closed) {
     try { existingPopup.win.close(); } catch {}
-    ctrl.webPopups.delete(appKey);
+    ctrl.webPopups.delete(popupKey);
   }
   if (ctrl.webPopups.size >= MAX_STANDALONE_WINDOWS) {
     ctrl.app.showToast(t('standalone.limitReachedToast', { max: MAX_STANDALONE_WINDOWS }));
@@ -246,10 +249,9 @@ export async function launchWebStandalonePopup(ctrl, {
   const popupUrl = buildWebStandalonePopupUrl({
     target, usbLocalPort, pkg, cls, label, userId, profileType,
   });
-  const popup = window.open(popupUrl, `opal_app_${appKey.replace(/[^a-zA-Z0-9_]/g, '_')}`, 'width=440,height=880');
-  if (popup) {
-    ctrl.webPopups.set(appKey, { win: popup, title: windowTitle, pkg, userId });
-  }
+  const popup = window.open(popupUrl, `opal_app_${Array.from(new TextEncoder().encode(popupKey), b => b.toString(16).padStart(2, '0')).join('')}`, 'width=440,height=880');
+  if (!popup) return;
+  ctrl.webPopups.set(popupKey, { win: popup, title: windowTitle, pkg, userId, appKey, deviceKey: resolvedDeviceKey });
   ctrl.historyEntries = recordStandaloneLaunch({
     pkg, cls, label, userId, profileType,
     deviceKey: resolvedDeviceKey,
@@ -257,6 +259,8 @@ export async function launchWebStandalonePopup(ctrl, {
     transport: target.transport,
     host: target.host,
     port: target.port || 19878,
+    adbSerial: target.adbSerial || '',
+    certFingerprint: target.certFingerprint || '',
     pinnedOnTop: resolvedPin,
   });
   await ctrl.refreshActiveWindows();
@@ -285,7 +289,7 @@ export async function resolveAppCatalogWsUrl(ctrl, target) {
   return {
     wsUrl: isUsb
       ? `ws://127.0.0.1:${target.port || 19878}/ws`
-      : `wss://${target.host}:${target.port || 19878}/ws`,
+      : `wss://${formatEndpointAuthority(target.host, target.port || 19878)}/ws`,
     isUsb,
   };
 }
@@ -311,7 +315,7 @@ export function fetchAppCatalogOverWs(ctrl, wsUrl, isUsb, authToken) {
         : t('standalone.modalStatusReading');
     }
     const hello = encodeHello({
-      clientName: 'OpalDesk Desktop',
+      clientName: 'OpalCast Desktop',
       clientId: ctrl.app.clientId,
       width: 720,
       height: 1280,

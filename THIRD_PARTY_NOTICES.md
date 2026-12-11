@@ -46,3 +46,28 @@
 4. **Shizuku API (`dev.rikka.shizuku:aidl` / `api` / `provider` `13.1.5`)**
    - Copyright (C) RikkaW and Shizuku Contributors (<https://github.com/RikkaApps/Shizuku-API>)
    - License: [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+5. **ZXing Core (`com.google.zxing:core:3.5.3`)**
+   - ZXing Authors (<https://github.com/zxing/zxing>)
+   - License: [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)
+   - Used only for local QR decoding; no network service, native library, or camera-frame upload.
+
+## 4. GameStream audio codec
+
+- **libopus 1.6.1**: https://opus-codec.org/downloads/; official source archive SHA-256 `6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1`.
+- BSD-3-Clause upstream license retained in `bridge/native/opus-1.6.1/COPYING` and packaged in APK assets. Statically linked into the optional GameStream JNI library; no GPL host implementation is included.
+
+- **Concentus 1.0.2** (`io.github.jaredmdobson:concentus:1.0.2`), a portable Java implementation of Opus.
+- Source: [jaredmdobson/concentus](https://github.com/jaredmdobson/concentus); upstream: [lostromb/concentus](https://github.com/lostromb/concentus).
+- BSD-style license and copyright notice: [helper/assets/licenses/concentus.txt](helper/assets/licenses/concentus.txt), packaged in the Android APK.
+- The dependency is included in the daemon DEX and instantiated only for a GameStream audio session. Existing OpalCast AAC encoding is unchanged.
+
+## 5. GameStream ENet control transport
+
+- **ENet Moonlight fork**: https://github.com/cgutman/enet, revision `dc2b340ad5014bdda041b331a118410569475e04`.
+- MIT license, retained at [bridge/native/enet/LICENSE](bridge/native/enet/LICENSE) and packaged in APK assets when distributed.
+- Vendored Unix C sources and headers; native compilation is isolated behind the GameStream preview build flag.
+
+## 6. GameStream video FEC
+
+- **nanors**: https://github.com/sleepybishop/nanors, revision `5438d0e7a3740edd3986b3d844a0988113bfa228` (Moonlight client dependency).
+- MIT license retained in bridge/native/nanors/LICENSE and helper/assets/licenses/nanors.txt.

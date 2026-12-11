@@ -79,6 +79,8 @@ const BLOCKING_OVERLAY_IDS = [
 ];
 
 export function hasBlockingModalOpen() {
+  if (typeof document !== 'undefined' && (document.getElementById?.('fmTransferDialog')?.open ||
+      document.getElementById?.('companionClipboardDialog')?.open)) return true;
   if (typeof document === 'undefined' || typeof document.getElementById !== 'function') {
     return false;
   }

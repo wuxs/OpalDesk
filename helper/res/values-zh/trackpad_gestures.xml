@@ -1,0 +1,4 @@
+<resources>
+    <string name="trackpad_edge_scroll">侧边滚轮</string>
+    <string name="trackpad_hold_drag">长按拖动</string>
+</resources>

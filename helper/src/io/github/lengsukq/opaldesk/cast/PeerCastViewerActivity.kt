@@ -43,6 +43,18 @@ import io.github.lengsukq.opaldesk.ui.rememberNativeImeHostController
 class PeerCastViewerActivity : ComponentActivity() {
     companion object {
         private const val MUTEX_TAG = "desktop_viewer"
+        private val activeViewers = java.util.Collections.newSetFromMap(
+            java.util.WeakHashMap<PeerCastViewerActivity, Boolean>()
+        )
+
+        /** Called from the console main thread; each viewer owns its normal teardown. */
+        fun stopAll() {
+            activeViewers.toList().forEach { it.finish() }
+        }
+        @JvmStatic
+        fun canStartUsbReceiver(): Boolean =
+            activeViewers.isEmpty() && !OpalPeerCastMutex.roleFlow.value.isReceiving &&
+                !BridgeClient.remoteStatusFlow.value.blocksPeerReceiving
         const val EXTRA_HOST = "peer_host"
         const val EXTRA_PORT = "peer_port"
         const val EXTRA_LABEL = "peer_label"
@@ -55,6 +67,8 @@ class PeerCastViewerActivity : ComponentActivity() {
     private var cameraCapturer: PeerCameraCapturer? = null
     private var activeSurface: android.view.Surface? = null
     private var targetHost: String = ""
+    private var usbAdbFingerprint = ""
+    private var usbAdbSecret = ""
     private var targetPort: Int = 19878
     private var targetLabel: String = ""
     private var initialDisplayMode: Int = OpalCastPeerClient.DISPLAY_MODE_DEX
@@ -74,7 +88,9 @@ class PeerCastViewerActivity : ComponentActivity() {
     private var remoteBlackout by mutableStateOf(false)
     private var remoteFullscreenTitle by mutableStateOf("")
     private var selectedBitrateKbps by mutableIntStateOf(0)
+    private var lowFpsMode by mutableStateOf(false)
     private var toolbarInteractTick by mutableIntStateOf(0)
+    private var toolbarDragging by mutableStateOf(false)
     private var micEnabled by mutableStateOf(false)
     private var cameraEnabled by mutableStateOf(false)
     private var cameraFacing by mutableStateOf("front")
@@ -122,6 +138,15 @@ class PeerCastViewerActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         val host = intent.getStringExtra(EXTRA_HOST).orEmpty().trim()
+        usbAdbFingerprint = intent.getStringExtra(io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.EXTRA_FINGERPRINT).orEmpty()
+        usbAdbSecret = intent.getStringExtra(io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.EXTRA_SECRET).orEmpty()
+        val trustedUsbEntry = usbAdbFingerprint.isNotEmpty() && host == "127.0.0.1" &&
+            io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.validSecret(usbAdbSecret) &&
+            io.github.lengsukq.opaldesk.net.UsbAdbReceiverLaunch.validFingerprint(usbAdbFingerprint)
+        if (usbAdbFingerprint.isNotEmpty() && !trustedUsbEntry) {
+            finish()
+            return
+        }
         val port = intent.getIntExtra(EXTRA_PORT, 19878).coerceIn(1, 65535)
         val label = intent.getStringExtra(EXTRA_LABEL).orEmpty().ifBlank { host }
         val initMode = intent.getIntExtra(EXTRA_INITIAL_DISPLAY_MODE, OpalCastPeerClient.DISPLAY_MODE_DEX)
@@ -138,8 +163,9 @@ class PeerCastViewerActivity : ComponentActivity() {
 
         // Strict one-way guard: refuse if currently sending out or targeting self
         val remoteSt = BridgeClient.remoteStatusFlow.value
-        val check = OpalPeerCastMutex.validateStartReceiving(
-            daemonSending = remoteSt.connected,
+        val check = if (trustedUsbEntry && !remoteSt.blocksPeerReceiving) OpalPeerCastMutex.ValidationResult(true)
+        else OpalPeerCastMutex.validateStartReceiving(
+            daemonSending = remoteSt.blocksPeerReceiving,
             sendingPeerName = remoteSt.peerName,
             targetHost = host,
             selfLanIp = remoteSt.lanIp,
@@ -149,6 +175,7 @@ class PeerCastViewerActivity : ComponentActivity() {
             finish()
             return
         }
+        activeViewers.add(this)
 
         // Auto-pause local Wi-Fi sender & mDNS broadcast so mutual simultaneous casting is impossible
         OpalPeerDiscovery.stopAdvertise()
@@ -195,8 +222,8 @@ class PeerCastViewerActivity : ComponentActivity() {
             OpalTheme {
                 val imeController = rememberNativeImeHostController()
                 activeImeController = imeController
-                LaunchedEffect(connected, toolbarExpanded, toolbarInteractTick, showAppPicker) {
-                    if (connected && toolbarExpanded && !showAppPicker) {
+                LaunchedEffect(connected, toolbarExpanded, toolbarInteractTick, showAppPicker, toolbarDragging) {
+                    if (connected && toolbarExpanded && !showAppPicker && !toolbarDragging) {
                         kotlinx.coroutines.delay(if (toolbarInteractTick == 0) 2_200L else 5_000L)
                         toolbarExpanded = false
                     }
@@ -239,6 +266,7 @@ class PeerCastViewerActivity : ComponentActivity() {
                         remoteBlackout = remoteBlackout,
                         remoteFullscreenTitle = remoteFullscreenTitle,
                         selectedBitrateKbps = selectedBitrateKbps,
+                        lowFpsMode = lowFpsMode,
                         micEnabled = micEnabled,
                         cameraEnabled = cameraEnabled,
                         cameraFacing = cameraFacing,
@@ -308,13 +336,21 @@ class PeerCastViewerActivity : ComponentActivity() {
                             toolbarExpanded = false
                             imeController.hideKeyboard()
                             client?.requestAppList()
-                            showAppPicker = true
+                            showAppPicker = usbAdbFingerprint.isEmpty()
                         },
                         onRetryConnect = { startPeerSession() },
+                        onRemoteBack = {
+                            toolbarInteractTick += 1
+                            client?.sendSystemAction(OpalCastPeerClient.SYS_BACK)
+                        },
+                        onToolbarDrag = { dragging ->
+                            toolbarDragging = dragging
+                            toolbarInteractTick += 1
+                        },
                         onExitRemoteFullscreen = {
                             toolbarInteractTick += 1
                             remoteFullscreenTitle = ""
-                            client?.sendSystemAction(OpalCastPeerClient.SYS_HOME)
+                            client?.sendSystemAction(OpalCastPeerClient.SYS_HOME, OpalCastPeerClient.SYS_HOME_EXIT_FULLSCREEN_ONLY)
                         },
                         onToggleDisplayMode = {
                             toolbarInteractTick += 1
@@ -348,7 +384,12 @@ class PeerCastViewerActivity : ComponentActivity() {
                             toolbarInteractTick += 1
                             selectedBitrateKbps = kbps
                             AppPrefs.setCastBitrateKbps(this@PeerCastViewerActivity, kbps)
-                            client?.sendResizeConfig(videoW, videoH, reqDpi, videoFps, kbps)
+                            client?.sendResizeConfig(videoW, videoH, reqDpi, if (lowFpsMode) 30 else videoFps, kbps)
+                        },
+                        onToggleLowFps = {
+                            toolbarInteractTick += 1
+                            lowFpsMode = !lowFpsMode
+                            client?.sendResizeConfig(videoW, videoH, reqDpi, if (lowFpsMode) 30 else reqFps, selectedBitrateKbps)
                         },
                         onDisconnect = { finish() },
                     )
@@ -378,7 +419,8 @@ class PeerCastViewerActivity : ComponentActivity() {
         errorText = ""
         statusText = "正在建立 TLS 加密连接…"
 
-        val boundNet = if (AppPrefs.isUsbTetherCastEnabled(this)) {
+        val usbForward = io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.isRoute(targetHost)
+        val boundNet = if (!usbForward && usbAdbFingerprint.isEmpty() && AppPrefs.isUsbTetherCastEnabled(this)) {
             UsbTetherPeerDetector.resolveBoundNetworkForHost(targetHost)
         } else {
             null
@@ -386,7 +428,7 @@ class PeerCastViewerActivity : ComponentActivity() {
         val wifiLock = wifiLowLatencyLock ?: WifiLowLatencyLock(this, "OpalDesk:PeerCastRx").also {
             wifiLowLatencyLock = it
         }
-        if (boundNet == null) {
+        if (boundNet == null && !usbForward && usbAdbFingerprint.isEmpty()) {
             wifiLock.acquire()
         } else {
             wifiLock.release()
@@ -394,12 +436,15 @@ class PeerCastViewerActivity : ComponentActivity() {
         val peerClient = OpalCastPeerClient(
             host = targetHost,
             port = targetPort,
-            savedAuthToken = AppPrefs.getPeerAuthToken(this, targetHost),
+            savedAuthToken = if (usbAdbFingerprint.isEmpty()) AppPrefs.getPeerAuthToken(this, targetHost) else "",
+            usbAdbFingerprint = usbAdbFingerprint,
+            usbAdbSecret = usbAdbSecret,
+            pinContext = applicationContext,
             clientId = AppPrefs.getOrCreatePeerClientId(this),
             reqWidth = reqWidth,
             reqHeight = reqHeight,
             reqDpi = reqDpi,
-            reqFps = reqFps,
+            reqFps = if (lowFpsMode) 30 else reqFps,
             sessionRole = OpalCastPeerClient.SESSION_ROLE_DESKTOP,
             audioEnabled = true,
             initialDisplayMode = initialDisplayMode,
@@ -418,7 +463,9 @@ class PeerCastViewerActivity : ComponentActivity() {
                     permanent: Boolean,
                     certFingerprint: String,
                 ) {
-                    if (permanent && authToken.isNotBlank()) {
+                    if (usbAdbFingerprint.isNotEmpty()) {
+                        // USB reverse endpoints are not persistent network identities.
+                    } else if (permanent && authToken.isNotBlank()) {
                         AppPrefs.savePeerAuthToken(this@PeerCastViewerActivity, targetHost, authToken)
                     } else if (!permanent) {
                         AppPrefs.clearPeerAuthToken(this@PeerCastViewerActivity, targetHost)
@@ -539,6 +586,13 @@ class PeerCastViewerActivity : ComponentActivity() {
 
                 override fun onDisconnected(reason: String) {
                     runOnUiThread {
+                        if (usbAdbFingerprint.isNotEmpty()) {
+                            if (!isFinishing && !isDestroyed) {
+                                Toast.makeText(this@PeerCastViewerActivity, R.string.usb_adb_error, Toast.LENGTH_SHORT).show()
+                                finish()
+                            }
+                            return@runOnUiThread
+                        }
                         connected = false
                         remoteFullscreenTitle = ""
                         activeImeController?.hideKeyboard()
@@ -560,6 +614,7 @@ class PeerCastViewerActivity : ComponentActivity() {
     }
 
     private fun popOutMirrorToFloating() {
+        if (usbAdbFingerprint.isNotEmpty()) return
         if (!Settings.canDrawOverlays(this)) {
             Toast.makeText(this, "请先授予 OpalDesk 悬浮窗权限，授权后再点击「悬浮小窗」", Toast.LENGTH_LONG).show()
             try {
@@ -725,6 +780,7 @@ class PeerCastViewerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        val wasRegistered = activeViewers.remove(this)
         activeImeController?.hideKeyboard()
         stopLocalMicCaptureOnly()
         stopLocalCameraCaptureOnly()
@@ -732,7 +788,7 @@ class PeerCastViewerActivity : ComponentActivity() {
         client = null
         wifiLowLatencyLock?.release()
         wifiLowLatencyLock = null
-        OpalPeerCastMutex.endReceiving(MUTEX_TAG)
+        if (wasRegistered && activeViewers.isEmpty()) OpalPeerCastMutex.endReceiving(MUTEX_TAG)
         super.onDestroy()
     }
 

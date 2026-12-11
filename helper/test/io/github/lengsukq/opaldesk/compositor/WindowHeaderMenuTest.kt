@@ -1,10 +1,29 @@
 package io.github.lengsukq.opaldesk.compositor
 
 import androidx.compose.ui.geometry.Offset
+import io.github.lengsukq.opaldesk.bar.BarComponentRegistry
+import io.github.lengsukq.opaldesk.bar.BarKind
+import io.github.lengsukq.opaldesk.bar.BarRegion
 import org.junit.Assert.*
 import org.junit.Test
 
 class WindowHeaderMenuTest {
+    @Test fun configuredMoreAndVisibleActionsRespectWindowWidth() {
+        val layout = BarComponentRegistry.default(BarKind.WINDOW).move("more", BarRegion.LEFT, 0)
+        val available = WindowHeaderCommand.entries.toSet()
+        val wide = WindowHeaderPolicy.resolve(layout, 400f, true, true)
+        assertEquals("more", wide.layout.visibleItems(BarRegion.LEFT).first())
+        assertTrue(wide.overflowCommands(available).isEmpty())
+        val narrow = WindowHeaderPolicy.resolve(layout, 100f, true, true)
+        assertEquals(1, narrow.layout.visibleItems().count { it == "more" })
+        assertTrue(narrow.overflowCommands(available).contains(WindowHeaderCommand.DPI))
+        assertTrue(narrow.overflowCommands(available).all { it.id !in narrow.layout.visibleItems() })
+        val missing = WindowHeaderPolicy.resolve(layout.remove("more"), 400f, false, true)
+        assertEquals("more", missing.layout.visibleItems(BarRegion.RIGHT).last())
+        assertFalse("dpi" in missing.layout.visibleItems())
+        assertFalse(WindowHeaderCommand.DPI in missing.overflowCommands(available - WindowHeaderCommand.DPI))
+    }
+
     @Test fun narrowWindowsMoveDpiIntoMenu() {
         assertFalse(WindowHeaderPolicy.showInlineDpi(299f))
         assertTrue(WindowHeaderPolicy.showInlineDpi(300f))

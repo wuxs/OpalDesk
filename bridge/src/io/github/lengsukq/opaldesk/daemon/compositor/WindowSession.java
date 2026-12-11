@@ -19,15 +19,28 @@ public final class WindowSession {
     public final String intentDataUri;
     public String activityClass;
     public boolean pendingActivitySwitch = false;
+    /** Pending widget click supplies its own Activity, rather than the launcher intent. */
+    public long widgetActionUntilMs = 0L;
+    public boolean widgetActionOnly = false;
+    public boolean independentTask = false;
 
     public String title;
-    public WindowProfile profile;
     public String state;          // LIVE | HIBERNATED | MINIMIZED
     public String presentation;   // FLOATING | MAXIMIZED | SNAP_*
     public IntRect frame;         // Outer window frame on compositor canvas (includes header chrome)
     public IntRect restoreFrame;  // Saved floating frame prior to maximize/snap
     public IntRect preFullscreenFrame; // Exact frame immediately before entering fullscreen
     public String preFullscreenPresentation; // Exact presentation immediately before entering fullscreen
+    public IntRect preStageFrame;
+    public IntRect preStageRestoreFrame;
+    public String preStagePresentation;
+    /** Transient app-requested orientation never replaces the user's saved geometry. */
+    public IntRect preAutoOrientationFrame;
+    public boolean manualOrientationOverride;
+    /** User-chosen floating geometry, including explicitly restored task layouts. */
+    public boolean userAdjustedGeometry;
+    public String orientationActivityKey = "";
+    public int orientationRequest = Integer.MIN_VALUE;
 
     public int contentWidth;      // VirtualDisplay internal pixel width
     public int contentHeight;     // VirtualDisplay internal pixel height
@@ -36,8 +49,11 @@ public final class WindowSession {
     public int displayId = -1;
     public String vdUniqueId = "";
     public int taskId = -1;
+    public int taskConfirmedDisplayId = -1;
     public int zOrder = 0;
     public boolean focused = false;
+    /** Hidden by Stage Manager only; its live display and task remain attached. */
+    public boolean stageParked = false;
     public long lastActiveAtMs = 0L;
     public long lastLaunchAtMs = 0L;
     public long lastResizeAtMs = 0L;
@@ -52,14 +68,13 @@ public final class WindowSession {
             String pkg,
             String activityClass,
             String title,
-            WindowProfile profile,
             IntRect initialFrame,
             int contentWidth,
             int contentHeight,
             int contentDpi,
             long nowMs) {
         this(windowId, pkg, UserProfileAppPolicy.PRIMARY_USER_ID, UserProfileAppPolicy.PROFILE_PRIMARY,
-                activityClass, title, profile, initialFrame, contentWidth, contentHeight, contentDpi, nowMs);
+                activityClass, title, initialFrame, contentWidth, contentHeight, contentDpi, nowMs);
     }
 
     public WindowSession(
@@ -69,13 +84,12 @@ public final class WindowSession {
             String profileType,
             String activityClass,
             String title,
-            WindowProfile profile,
             IntRect initialFrame,
             int contentWidth,
             int contentHeight,
             int contentDpi,
             long nowMs) {
-        this(windowId, pkg, userId, profileType, activityClass, title, profile, initialFrame,
+        this(windowId, pkg, userId, profileType, activityClass, title, initialFrame,
                 contentWidth, contentHeight, contentDpi, nowMs, "", "", "");
     }
 
@@ -86,7 +100,6 @@ public final class WindowSession {
             String profileType,
             String activityClass,
             String title,
-            WindowProfile profile,
             IntRect initialFrame,
             int contentWidth,
             int contentHeight,
@@ -104,7 +117,6 @@ public final class WindowSession {
         this.intentDataUri = intentDataUri != null ? intentDataUri.trim() : "";
         this.activityClass = activityClass != null ? activityClass : "";
         this.title = (title != null && !title.isEmpty()) ? title : this.pkg;
-        this.profile = (profile != null) ? profile : WindowProfile.DESKTOP;
         // Start in LIVE so client mounts TextureView and calls attachWindowSurface() immediately;
         // isLive() remains false until displayId > 0 is assigned.
         this.state = BridgeProtocol.STATE_LIVE;
@@ -119,7 +131,7 @@ public final class WindowSession {
     }
 
     /**
-     * Records a live VirtualDisplay resize/profile transition and clears any transient
+     * Records a live VirtualDisplay resize transition and clears any transient
      * empty-display ticks accumulated while the display momentarily transitioned through STATE_OFF.
      */
     public void markResized(long nowMs) {
@@ -129,7 +141,7 @@ public final class WindowSession {
     }
 
     public boolean matchesApp(String targetPkg, int targetUserId) {
-        return matchesApp(targetPkg, targetUserId, "");
+        return targetPkg != null && targetPkg.equals(pkg) && userId == Math.max(0, targetUserId);
     }
 
     public boolean matchesApp(String targetPkg, int targetUserId, String targetInstanceKey) {
@@ -153,7 +165,11 @@ public final class WindowSession {
     }
 
     public boolean isMinimized() {
-        return BridgeProtocol.STATE_MINIMIZED.equals(state);
+        return stageParked || BridgeProtocol.STATE_MINIMIZED.equals(state);
+    }
+
+    public boolean isStageProtected() {
+        return stageParked || (!isMinimized() && preStageFrame != null);
     }
 
     public boolean isHibernated() {
@@ -167,9 +183,8 @@ public final class WindowSession {
                 .put("userId", userId)
                 .put("cls", activityClass)
                 .put("title", title)
-                .put("profile", profile.name())
-                .put("profileCode", profile.code)
                 .put("state", state)
+                .put("stageParked", stageParked)
                 .put("presentation", presentation)
                 .put("left", frame.left)
                 .put("top", frame.top)
@@ -179,7 +194,10 @@ public final class WindowSession {
                 .put("contentH", contentHeight)
                 .put("contentDpi", contentDpi)
                 .put("displayId", displayId)
+                .put("displayUniqueId", vdUniqueId)
                 .put("taskId", taskId)
+                .put("taskVerified", displayId > 0 && taskId > 0 && taskConfirmedDisplayId == displayId)
+                .put("widgetActionPending", widgetActionUntilMs > System.currentTimeMillis())
                 .put("zOrder", zOrder)
                 .put("focused", focused)
                 .put("snapshotVer", snapshotVersion)
@@ -195,6 +213,16 @@ public final class WindowSession {
         }
         if (!intentDataUri.isEmpty()) {
             b.put("intentDataUri", intentDataUri);
+        }
+        if (!manualOrientationOverride && orientationRequest != Integer.MIN_VALUE && preStageFrame == null
+                && !(userAdjustedGeometry && BridgeProtocol.PRES_FLOATING.equals(presentation))) {
+            b.put("appOrientationDirection", AppOrientationPolicy.direction(orientationRequest));
+        }
+        if (preAutoOrientationFrame != null) {
+            b.put("orientationBaseLeft", preAutoOrientationFrame.left)
+                .put("orientationBaseTop", preAutoOrientationFrame.top)
+                .put("orientationBaseRight", preAutoOrientationFrame.right)
+                .put("orientationBaseBottom", preAutoOrientationFrame.bottom);
         }
         return b.build();
     }

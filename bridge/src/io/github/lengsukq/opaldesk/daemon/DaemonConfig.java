@@ -1,10 +1,10 @@
 package io.github.lengsukq.opaldesk.daemon;
 
 import io.github.lengsukq.opaldesk.daemon.DisplayGeometryUtil.IntRect;
-import io.github.lengsukq.opaldesk.daemon.compositor.WindowProfile;
 import io.github.lengsukq.opaldesk.daemon.input.InputBindingRule;
 import io.github.lengsukq.opaldesk.daemon.ipc.BridgeProtocol;
 import io.github.lengsukq.opaldesk.daemon.util.AtomicFiles;
+import io.github.lengsukq.opaldesk.daemon.util.DaemonStorage;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -20,27 +20,26 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * OEM-agnostic persistent daemon configuration ({@code /data/local/tmp/opaldesk_v2.conf},
- * {@code /data/local/tmp/opaldesk_profiles.conf}, {@code /data/local/tmp/opaldesk_app_dpis.conf},
- * and {@code /data/local/tmp/opaldesk_app_bounds.conf}) and package safety policy.
+ * OEM-agnostic persistent daemon configuration ({@code /data/local/tmp/opaldesk/config/opaldesk_v2.conf},
+ * {@code /data/local/tmp/opaldesk/config/opaldesk_app_dpis.conf},
+ * and {@code /data/local/tmp/opaldesk/config/opaldesk_app_bounds.conf}) and package safety policy.
  *
  * <p>Contains zero vendor-specific (MIUI/HyperOS/ColorOS/OneUI) package hardcodes.
  */
 public final class DaemonConfig {
-    public static final String DEFAULT_CONF_PATH = "/data/local/tmp/opaldesk_v2.conf";
-    public static final String DEFAULT_PROFILE_CONF_PATH = "/data/local/tmp/opaldesk_profiles.conf";
-    public static final String DEFAULT_LAUNCH_COUNTS_PATH = "/data/local/tmp/opaldesk_app_counts.conf";
-    public static final String DEFAULT_APP_DPIS_PATH = "/data/local/tmp/opaldesk_app_dpis.conf";
-    public static final String DEFAULT_APP_BOUNDS_PATH = "/data/local/tmp/opaldesk_app_bounds.conf";
-    public static final String DEFAULT_IME_CONF_PATH = "/data/local/tmp/opaldesk_ime.conf";
-    public static final String DEFAULT_IME_BACKUP_PATH = "/data/local/tmp/opaldesk_ime_backup.conf";
-    public static final String DEFAULT_COMPAT_BACKUP_PATH = "/data/local/tmp/opaldesk_compat_backup.conf";
-    public static final String DEFAULT_AUDIO_BACKUP_PATH = "/data/local/tmp/opaldesk_audio_backup.conf";
-    public static final String DEFAULT_EXT_DISPLAY_BACKUP_PATH = "/data/local/tmp/opaldesk_ext_display_backup.conf";
-    public static final String DEFAULT_EXT_IME_POLICY_BACKUP_PATH = "/data/local/tmp/opaldesk_ext_ime_policy_backup.conf";
-    public static final String DEFAULT_BLACKOUT_BACKUP_PATH = "/data/local/tmp/opaldesk_blackout_backup.conf";
-    public static final String DEFAULT_ROOT_ENHANCE_BACKUP_PATH = "/data/local/tmp/opaldesk_root_enhance_backup.conf";
-    public static final String DEFAULT_INPUT_BINDINGS_PATH = "/data/local/tmp/opaldesk_input_bindings.json";
+    public static final String DEFAULT_CONF_PATH = DaemonStorage.CONFIG + "/opaldesk_v2.conf";
+    public static final String DEFAULT_LAUNCH_COUNTS_PATH = DaemonStorage.CONFIG + "/opaldesk_app_counts.conf";
+    public static final String DEFAULT_APP_DPIS_PATH = DaemonStorage.CONFIG + "/opaldesk_app_dpis.conf";
+    public static final String DEFAULT_APP_BOUNDS_PATH = DaemonStorage.CONFIG + "/opaldesk_app_bounds.conf";
+    public static final String DEFAULT_IME_CONF_PATH = DaemonStorage.CONFIG + "/opaldesk_ime.conf";
+    public static final String DEFAULT_IME_BACKUP_PATH = DaemonStorage.BACKUP + "/opaldesk_ime_backup.conf";
+    public static final String DEFAULT_COMPAT_BACKUP_PATH = DaemonStorage.BACKUP + "/opaldesk_compat_backup.conf";
+    public static final String DEFAULT_AUDIO_BACKUP_PATH = DaemonStorage.BACKUP + "/opaldesk_audio_backup.conf";
+    public static final String DEFAULT_EXT_DISPLAY_BACKUP_PATH = DaemonStorage.BACKUP + "/opaldesk_ext_display_backup.conf";
+    public static final String DEFAULT_EXT_IME_POLICY_BACKUP_PATH = DaemonStorage.BACKUP + "/opaldesk_ext_ime_policy_backup.conf";
+    public static final String DEFAULT_BLACKOUT_BACKUP_PATH = DaemonStorage.BACKUP + "/opaldesk_blackout_backup.conf";
+    public static final String DEFAULT_ROOT_ENHANCE_BACKUP_PATH = DaemonStorage.BACKUP + "/opaldesk_root_enhance_backup.conf";
+    public static final String DEFAULT_INPUT_BINDINGS_PATH = DaemonStorage.CONFIG + "/opaldesk_input_bindings.json";
     public static final int DEFAULT_ROOTLESS_MAX_VD = 6;
     public static final int DEFAULT_ROOT_ENHANCED_MAX_VD = 10;
     public static final int MIN_MAX_VD = 2;
@@ -53,6 +52,7 @@ public final class DaemonConfig {
         public final float rightRatio;
         public final float bottomRatio;
         public final String presentation;
+        public final boolean userAdjusted;
 
         public SavedWindowBounds(
                 float leftRatio,
@@ -60,12 +60,18 @@ public final class DaemonConfig {
                 float rightRatio,
                 float bottomRatio,
                 String presentation) {
+            this(leftRatio, topRatio, rightRatio, bottomRatio, presentation, true);
+        }
+
+        public SavedWindowBounds(float leftRatio, float topRatio, float rightRatio,
+                float bottomRatio, String presentation, boolean userAdjusted) {
             this.leftRatio = clampRatio(leftRatio, -0.5f, 0.95f);
             this.topRatio = clampRatio(topRatio, 0.0f, 0.95f);
             this.rightRatio = clampRatio(rightRatio, this.leftRatio + 0.10f, 1.5f);
             this.bottomRatio = clampRatio(bottomRatio, this.topRatio + 0.10f, 1.2f);
             this.presentation = (presentation != null && !presentation.isEmpty())
                     ? presentation : BridgeProtocol.PRES_FLOATING;
+            this.userAdjusted = userAdjusted;
         }
 
         private static float clampRatio(float v, float lo, float hi) {
@@ -89,13 +95,47 @@ public final class DaemonConfig {
 
         public static SavedWindowBounds fromCanvasRect(
                 IntRect frame, int canvasW, int canvasH, String presentation) {
+            return fromCanvasRect(frame, canvasW, canvasH, presentation, true);
+        }
+
+        public static SavedWindowBounds fromCanvasRect(
+                IntRect frame, int canvasW, int canvasH, String presentation, boolean userAdjusted) {
             if (frame == null || frame.isEmpty() || canvasW <= 0 || canvasH <= 0) return null;
             return new SavedWindowBounds(
                     frame.left / (float) canvasW,
                     frame.top / (float) canvasH,
                     frame.right / (float) canvasW,
                     frame.bottom / (float) canvasH,
-                    presentation);
+                    presentation, userAdjusted);
+        }
+    }
+
+    public boolean isPseudoBlackoutPreferred() {
+        synchronized (lock) { return pseudoBlackoutPreferred; }
+    }
+
+    public void setPseudoBlackoutPreferred(boolean preferred) {
+        synchronized (lock) { pseudoBlackoutPreferred = preferred; }
+        saveMainConf();
+    }
+
+    public int getCastAudioBitrate() {
+        synchronized (lock) { return castAudioBitrate; }
+    }
+
+    public void setCastAudioBitrate(int bitrate) {
+        synchronized (lock) {
+            castAudioBitrate = io.github.lengsukq.opaldesk.daemon.audio.AudioStreamCapturer.normalizeBitrate(bitrate);
+        }
+        saveMainConf();
+    }
+
+    public int resolveEffectiveWindowScalePct(String pkg) {
+        synchronized (lock) {
+            Integer perApp = appCustomDpis.get(pkg);
+            return perApp != null && io.github.lengsukq.opaldesk.input.DisplayTuningBounds.isAppScalePercent(perApp)
+                    ? io.github.lengsukq.opaldesk.input.DisplayTuningBounds.decodeAppScalePercent(perApp)
+                    : windowDpiScalePct;
         }
     }
 
@@ -160,7 +200,6 @@ public final class DaemonConfig {
     private final File blackoutBackupFile;
     private final File rootEnhanceBackupFile;
     private final WindowProfileStore profileStore;
-    private final Map<String, WindowProfile> appProfiles = new HashMap<>();
     private final Map<String, Integer> appLaunchCounts = new HashMap<>();
     private final Map<String, Integer> appCustomDpis = new LinkedHashMap<>();
     private final Map<String, SavedWindowBounds> appWindowBounds = new LinkedHashMap<>();
@@ -169,13 +208,22 @@ public final class DaemonConfig {
     private int canvasWidth = 1920;
     private int canvasHeight = 1200;
     private int canvasDpi = 240;
+    // Ephemeral negotiated desktop geometry, owned by the exclusive Moonlight lease.
+    private long gameStreamCanvasLease;
+    private int gameStreamCanvasWidth, gameStreamCanvasHeight, gameStreamCanvasDpi;
     private int dockReservedBottomDp = DisplayGeometryUtil.DOCK_RESERVED_BOTTOM_DP;
+    private int dockReservedLeftDp;
+    private int dockReservedRightDp;
     private int topBarReservedDp = DisplayGeometryUtil.TOP_BAR_HEIGHT_DP;
     private int maxActiveDisplays = DEFAULT_ROOTLESS_MAX_VD;
+    private int resourceMode = 0;
     private int inputBackendMode = BridgeProtocol.INPUT_BACKEND_AUTO;
     private int targetFps = 0; // 0 = auto match display refresh rate
     private int windowDpiScalePct = 100; // 85=compact, 100=standard/auto, 115=large
     private int windowSupersampleMode = DisplayGeometryUtil.WINDOW_SUPERSAMPLE_COMPAT;
+    private int defaultWindowPreset = WindowSnapGeometry.PRESET_PORTRAIT;
+    private boolean followAppOrientation = true;
+    private boolean mouseTouchCompatibility = false;
     private int globalCustomDpi = 0; // 0 = auto (use profile + scalePct), 120..560 = fixed global DPI
     private int mouseTargetMode = BridgeProtocol.MOUSE_TARGET_EXTERNAL;
     private boolean rootEnhanced = false;
@@ -183,6 +231,8 @@ public final class DaemonConfig {
     private boolean remoteMicEnabled = false;
     private boolean remoteCameraEnabled = false;
     private int audioRouteMode = BridgeProtocol.AUDIO_ROUTE_SPLIT_BY_APP;
+    private int castAudioBitrate = 256_000;
+    private boolean pseudoBlackoutPreferred;
     private boolean forcePhoneSpeaker = false;
     private boolean preferLocalAudio = false;
     private boolean excludeExternalAppsFromRecents = false;
@@ -194,17 +244,12 @@ public final class DaemonConfig {
     private String inputBindingsJson = InputBindingRule.toJsonList(InputBindingRule.defaultRules());
 
     public DaemonConfig() {
-        this(new File(DEFAULT_CONF_PATH), new File(DEFAULT_PROFILE_CONF_PATH), new File(DEFAULT_LAUNCH_COUNTS_PATH));
+        this(new File(DEFAULT_CONF_PATH));
     }
 
-    public DaemonConfig(File confFile, File profileFile) {
-        this(confFile, profileFile, deriveSiblingFile(confFile, "opaldesk_app_counts.conf", DEFAULT_LAUNCH_COUNTS_PATH));
-    }
-
-    public DaemonConfig(File confFile, File profileFile, File launchCountsFile) {
+    public DaemonConfig(File confFile) {
         this.confFile = (confFile != null) ? confFile : new File(DEFAULT_CONF_PATH);
-        File resolvedProfileFile = (profileFile != null) ? profileFile : new File(DEFAULT_PROFILE_CONF_PATH);
-        File resolvedCountsFile = (launchCountsFile != null) ? launchCountsFile : new File(DEFAULT_LAUNCH_COUNTS_PATH);
+        File resolvedCountsFile = deriveSiblingFile(this.confFile, "opaldesk_app_counts.conf", DEFAULT_LAUNCH_COUNTS_PATH);
         File appDpisFile = deriveSiblingFile(this.confFile, "opaldesk_app_dpis.conf", DEFAULT_APP_DPIS_PATH);
         File appBoundsFile = deriveSiblingFile(this.confFile, "opaldesk_app_bounds.conf", DEFAULT_APP_BOUNDS_PATH);
         File imeConfFile = deriveSiblingFile(this.confFile, "opaldesk_ime.conf", DEFAULT_IME_CONF_PATH);
@@ -222,12 +267,13 @@ public final class DaemonConfig {
         this.rootEnhanceBackupFile = deriveSiblingFile(
                 this.confFile, "opaldesk_root_enhance_backup.conf", DEFAULT_ROOT_ENHANCE_BACKUP_PATH);
         this.profileStore = new WindowProfileStore(
-                lock, ioLock, resolvedProfileFile, resolvedCountsFile,
+                lock, ioLock, resolvedCountsFile,
                 appDpisFile, appBoundsFile, imeConfFile, inputBindingsFile);
     }
 
     private static File deriveSiblingFile(File confFile, String fileName, String defaultPath) {
         if (confFile != null && confFile.getParentFile() != null) {
+            if (DEFAULT_CONF_PATH.equals(confFile.getAbsolutePath())) return new File(defaultPath);
             return new File(confFile.getParentFile(), fileName);
         }
         return new File(defaultPath);
@@ -235,7 +281,6 @@ public final class DaemonConfig {
 
     public void loadAll() {
         loadMainConf();
-        profileStore.loadAppProfiles(appProfiles);
         profileStore.loadAppLaunchCounts(appLaunchCounts);
         profileStore.loadAppCustomDpis(appCustomDpis);
         profileStore.loadAppWindowBounds(appWindowBounds);
@@ -369,19 +414,43 @@ public final class DaemonConfig {
     }
 
     public int getCanvasWidth() {
-        synchronized (lock) { return canvasWidth; }
+        synchronized (lock) { return gameStreamCanvasLease != 0 ? gameStreamCanvasWidth : canvasWidth; }
     }
 
     public int getCanvasHeight() {
-        synchronized (lock) { return canvasHeight; }
+        synchronized (lock) { return gameStreamCanvasLease != 0 ? gameStreamCanvasHeight : canvasHeight; }
     }
 
     public int getCanvasDpi() {
-        synchronized (lock) { return canvasDpi; }
+        synchronized (lock) { return gameStreamCanvasLease != 0 ? gameStreamCanvasDpi : canvasDpi; }
+    }
+
+    public boolean beginGameStreamCanvas(long lease, int width, int height, int dpi) {
+        synchronized (lock) {
+            if (lease <= 0 || gameStreamCanvasLease != 0 || width < 320 || height < 240
+                    || width > 4096 || height > 4096 || (width & 1) != 0 || (height & 1) != 0) return false;
+            gameStreamCanvasWidth = width;
+            gameStreamCanvasHeight = height;
+            gameStreamCanvasDpi = DisplayGeometryUtil.clampDpi(dpi);
+            gameStreamCanvasLease = lease;
+            return true;
+        }
+    }
+
+    public void endGameStreamCanvas(long lease) {
+        synchronized (lock) {
+            if (lease != 0 && gameStreamCanvasLease == lease) gameStreamCanvasLease = 0;
+        }
     }
 
     public int getDockReservedBottomDp() {
         synchronized (lock) { return dockReservedBottomDp; }
+    }
+    public int getDockReservedLeftDp() {
+        synchronized (lock) { return dockReservedLeftDp; }
+    }
+    public int getDockReservedRightDp() {
+        synchronized (lock) { return dockReservedRightDp; }
     }
 
     public int getTopBarReservedDp() {
@@ -390,6 +459,14 @@ public final class DaemonConfig {
 
     public int getMaxActiveDisplays() {
         synchronized (lock) { return maxActiveDisplays; }
+    }
+
+    public int getResourceMode() { synchronized (lock) { return resourceMode; } }
+
+    public void setResourceMode(int mode) {
+        if (mode < 0 || mode > 2) return;
+        synchronized (lock) { resourceMode = mode; }
+        saveMainConf();
     }
 
     public int getInputBackendMode() {
@@ -406,6 +483,18 @@ public final class DaemonConfig {
 
     public int getWindowSupersampleMode() {
         synchronized (lock) { return windowSupersampleMode; }
+    }
+
+    public int getDefaultWindowPreset() {
+        synchronized (lock) { return defaultWindowPreset; }
+    }
+
+    public boolean isFollowAppOrientation() {
+        synchronized (lock) { return followAppOrientation; }
+    }
+
+    public boolean isMouseTouchCompatibility() {
+        synchronized (lock) { return mouseTouchCompatibility; }
     }
 
     public int getGlobalCustomDpi() {
@@ -439,6 +528,7 @@ public final class DaemonConfig {
         synchronized (lock) {
             if (PackagePolicy.isValidPackageName(pkg)) {
                 Integer perApp = appCustomDpis.get(pkg);
+                if (perApp != null && io.github.lengsukq.opaldesk.input.DisplayTuningBounds.isAppScalePercent(perApp)) return 0;
                 if (perApp != null && perApp >= DisplayGeometryUtil.MIN_DPI && perApp <= DisplayGeometryUtil.MAX_DPI) {
                     return perApp;
                 }
@@ -450,11 +540,12 @@ public final class DaemonConfig {
 
     public void setAppCustomDpi(String pkg, int dpi) {
         if (!PackagePolicy.isValidPackageName(pkg)) return;
+        dpi = io.github.lengsukq.opaldesk.input.DisplayTuningBounds.normalizeAppDisplayPreference(dpi);
         synchronized (lock) {
             if (dpi <= 0) {
                 appCustomDpis.remove(pkg);
             } else if (appCustomDpis.size() < 512 || appCustomDpis.containsKey(pkg)) {
-                appCustomDpis.put(pkg, DisplayGeometryUtil.clampDpi(dpi));
+                appCustomDpis.put(pkg, dpi);
             }
         }
         profileStore.saveAppCustomDpis(appCustomDpis);
@@ -468,8 +559,9 @@ public final class DaemonConfig {
                     if (appCustomDpis.size() >= 512) break;
                     String pkg = e.getKey();
                     Integer v = e.getValue();
-                    if (PackagePolicy.isValidPackageName(pkg) && v != null && v > 0) {
-                        appCustomDpis.put(pkg, DisplayGeometryUtil.clampDpi(v));
+                    if (PackagePolicy.isValidPackageName(pkg) && v != null &&
+                            io.github.lengsukq.opaldesk.input.DisplayTuningBounds.normalizeAppDisplayPreference(v) > 0) {
+                        appCustomDpis.put(pkg, v);
                     }
                 }
             }
@@ -491,12 +583,31 @@ public final class DaemonConfig {
     }
 
     public void rememberWindowBounds(String pkg, IntRect frame, int curCanvasW, int curCanvasH, String presentation) {
+        rememberWindowBounds(pkg, frame, curCanvasW, curCanvasH, presentation, true);
+    }
+
+    public void rememberWindowBounds(String pkg, IntRect frame, int curCanvasW, int curCanvasH,
+            String presentation, boolean userAdjusted) {
         if (!PackagePolicy.isValidPackageName(pkg) || frame == null || frame.isEmpty()) return;
-        SavedWindowBounds bounds = SavedWindowBounds.fromCanvasRect(frame, curCanvasW, curCanvasH, presentation);
+        SavedWindowBounds bounds = SavedWindowBounds.fromCanvasRect(frame, curCanvasW, curCanvasH, presentation, userAdjusted);
         if (bounds == null) return;
         synchronized (lock) {
             if (appWindowBounds.size() < 512 || appWindowBounds.containsKey(pkg)) {
                 appWindowBounds.put(pkg, bounds);
+            }
+        }
+        profileStore.saveAppWindowBounds(appWindowBounds);
+    }
+
+    /** Slot synchronization overrides only apps that actually have saved bounds. */
+    public void mergeWindowBounds(Map<String, SavedWindowBounds> nextMap) {
+        if (nextMap == null || nextMap.isEmpty()) return;
+        synchronized (lock) {
+            for (Map.Entry<String, SavedWindowBounds> e : nextMap.entrySet()) {
+                if (PackagePolicy.isValidPackageName(e.getKey()) && e.getValue() != null
+                        && (appWindowBounds.size() < 512 || appWindowBounds.containsKey(e.getKey()))) {
+                    appWindowBounds.put(e.getKey(), e.getValue());
+                }
             }
         }
         profileStore.saveAppWindowBounds(appWindowBounds);
@@ -547,15 +658,37 @@ public final class DaemonConfig {
     }
 
     public void updateDisplayPrefs(int reqTargetFps, int reqDpiScalePct, int reqSupersampleMode) {
+        updateDisplayPrefs(reqTargetFps, reqDpiScalePct, reqSupersampleMode, -1);
+    }
+
+    public void updateDisplayPrefs(int reqTargetFps, int reqDpiScalePct, int reqSupersampleMode, int reqWindowPreset) {
+        updateDisplayPrefs(reqTargetFps, reqDpiScalePct, reqSupersampleMode, reqWindowPreset, -1);
+    }
+
+    public void updateDisplayPrefs(int reqTargetFps, int reqDpiScalePct, int reqSupersampleMode, int reqWindowPreset, int reqFollowOrientation) {
+        updateDisplayPrefs(reqTargetFps, reqDpiScalePct, reqSupersampleMode, reqWindowPreset, reqFollowOrientation, -1);
+    }
+
+    public void updateDisplayPrefs(int reqTargetFps, int reqDpiScalePct, int reqSupersampleMode, int reqWindowPreset, int reqFollowOrientation, int reqMouseTouchCompatibility) {
         synchronized (lock) {
             if (reqTargetFps == 0 || (reqTargetFps >= 30 && reqTargetFps <= 165)) {
                 this.targetFps = reqTargetFps;
             }
-            if (reqDpiScalePct >= 70 && reqDpiScalePct <= 160) {
+            if (reqDpiScalePct >= io.github.lengsukq.opaldesk.input.DisplayTuningBounds.MIN_DPI_SCALE_PERCENT && reqDpiScalePct <= io.github.lengsukq.opaldesk.input.DisplayTuningBounds.MAX_DPI_SCALE_PERCENT) {
                 this.windowDpiScalePct = reqDpiScalePct;
             }
             if (reqSupersampleMode >= 0) {
                 this.windowSupersampleMode = DisplayGeometryUtil.clampWindowSupersampleMode(reqSupersampleMode);
+            }
+            if (reqWindowPreset >= WindowSnapGeometry.PRESET_PORTRAIT
+                    && reqWindowPreset <= WindowSnapGeometry.PRESET_DESKTOP) {
+                this.defaultWindowPreset = reqWindowPreset;
+            }
+            if (reqFollowOrientation == 0 || reqFollowOrientation == 1) {
+                followAppOrientation = reqFollowOrientation == 1;
+            }
+            if (reqMouseTouchCompatibility == 0 || reqMouseTouchCompatibility == 1) {
+                mouseTouchCompatibility = reqMouseTouchCompatibility == 1;
             }
         }
         saveMainConf();
@@ -656,6 +789,12 @@ public final class DaemonConfig {
 
     public void updateRuntimeConfig(
             int inputMode, int maxVd, int workW, int workH, int workDpi, int dockInsetDp, int topBarInsetDp) {
+        updateRuntimeConfig(inputMode, maxVd, workW, workH, workDpi, dockInsetDp, topBarInsetDp, -1, -1);
+    }
+
+    public void updateRuntimeConfig(
+            int inputMode, int maxVd, int workW, int workH, int workDpi, int dockInsetDp, int topBarInsetDp,
+            int leftDockInsetDp, int rightDockInsetDp) {
         synchronized (lock) {
             if (inputMode >= BridgeProtocol.INPUT_BACKEND_AUTO && inputMode <= BridgeProtocol.INPUT_BACKEND_UHID) {
                 this.inputBackendMode = inputMode;
@@ -663,38 +802,31 @@ public final class DaemonConfig {
             if (maxVd >= MIN_MAX_VD && maxVd <= HARD_MAX_VD) {
                 this.maxActiveDisplays = maxVd;
             }
-            if (workW >= 360 && workH >= 360) {
+            if (gameStreamCanvasLease == 0 && workW >= 360 && workH >= 360) {
                 this.canvasWidth = DisplayGeometryUtil.alignEven(workW, 360, 4096);
                 this.canvasHeight = DisplayGeometryUtil.alignEven(workH, 360, 4096);
             }
-            if (workDpi >= DisplayGeometryUtil.MIN_DPI && workDpi <= DisplayGeometryUtil.MAX_DPI) {
+            if (gameStreamCanvasLease == 0 && workDpi >= DisplayGeometryUtil.MIN_DPI && workDpi <= DisplayGeometryUtil.MAX_DPI) {
                 this.canvasDpi = workDpi;
             }
-            if (dockInsetDp >= 0) {
+            // Ignore competing phone-view layout/inset updates during a negotiated desktop.
+            // Resource limits and input backend updates above still apply.
+            boolean matchingCanvas = gameStreamCanvasLease == 0
+                    || (workW == gameStreamCanvasWidth && workH == gameStreamCanvasHeight);
+            if (gameStreamCanvasLease != 0 && matchingCanvas
+                    && workDpi >= DisplayGeometryUtil.MIN_DPI && workDpi <= DisplayGeometryUtil.MAX_DPI) {
+                gameStreamCanvasDpi = workDpi;
+            }
+            if (matchingCanvas && dockInsetDp >= 0) {
                 this.dockReservedBottomDp = Math.min(200, dockInsetDp);
             }
-            if (topBarInsetDp >= 0) {
+            if (matchingCanvas && topBarInsetDp >= 0) {
                 this.topBarReservedDp = Math.min(160, topBarInsetDp);
             }
+            if (matchingCanvas && leftDockInsetDp >= 0) this.dockReservedLeftDp = Math.min(200, leftDockInsetDp);
+            if (matchingCanvas && rightDockInsetDp >= 0) this.dockReservedRightDp = Math.min(200, rightDockInsetDp);
         }
         saveMainConf();
-    }
-
-    public WindowProfile getSavedProfile(String pkg) {
-        if (!PackagePolicy.isValidPackageName(pkg)) return null;
-        synchronized (lock) {
-            return appProfiles.get(pkg);
-        }
-    }
-
-    public void rememberProfile(String pkg, WindowProfile profile) {
-        if (!PackagePolicy.isValidPackageName(pkg) || profile == null) return;
-        synchronized (lock) {
-            if (appProfiles.size() < 512 || appProfiles.containsKey(pkg)) {
-                appProfiles.put(pkg, profile);
-            }
-        }
-        profileStore.saveAppProfiles(appProfiles);
     }
 
     public int getAppLaunchCount(String pkg) {
@@ -749,7 +881,7 @@ public final class DaemonConfig {
                 }
                 if (parts.length >= 7) {
                     int dpiPct = Integer.parseInt(parts[6].trim());
-                    if (dpiPct >= 70 && dpiPct <= 160) windowDpiScalePct = dpiPct;
+                    if (dpiPct >= io.github.lengsukq.opaldesk.input.DisplayTuningBounds.MIN_DPI_SCALE_PERCENT && dpiPct <= io.github.lengsukq.opaldesk.input.DisplayTuningBounds.MAX_DPI_SCALE_PERCENT) windowDpiScalePct = dpiPct;
                 }
                 if (parts.length >= 8) {
                     int mt = Integer.parseInt(parts[7].trim());
@@ -785,7 +917,26 @@ public final class DaemonConfig {
                     preferLocalAudio = Integer.parseInt(parts[14].trim()) != 0;
                 }
                 if (parts.length >= 16) {
-                    excludeExternalAppsFromRecents = Integer.parseInt(parts[15].trim()) != 0;
+                    int mode = Integer.parseInt(parts[15].trim());
+                    if (mode >= 0 && mode <= 2) resourceMode = mode;
+                }
+                if (parts.length >= 17) {
+                    castAudioBitrate = io.github.lengsukq.opaldesk.daemon.audio.AudioStreamCapturer.normalizeBitrate(Integer.parseInt(parts[16].trim()));
+                }
+                if (parts.length >= 18) {
+                    pseudoBlackoutPreferred = "1".equals(parts[17].trim());
+                }
+                if (parts.length >= 19) {
+                    defaultWindowPreset = WindowSnapGeometry.normalizeInitialWindowPreset(Integer.parseInt(parts[18].trim()));
+                }
+                if (parts.length >= 20) {
+                    followAppOrientation = "1".equals(parts[19].trim());
+                }
+                if (parts.length >= 21) {
+                    mouseTouchCompatibility = "1".equals(parts[20].trim());
+                }
+                if (parts.length >= 22) {
+                    excludeExternalAppsFromRecents = "1".equals(parts[21].trim());
                 }
             }
         } catch (IOException | NumberFormatException e) {
@@ -805,9 +956,10 @@ public final class DaemonConfig {
                         + (remoteCameraEnabled ? 1 : 0) + ","
                         + audioRouteMode + ","
                         + windowSupersampleMode + ","
-                        + (forcePhoneSpeaker ? 1 : 0) + ","
-                        + (preferLocalAudio ? 1 : 0) + ","
-                        + (excludeExternalAppsFromRecents ? 1 : 0) + "\n";
+                        + (forcePhoneSpeaker ? 1 : 0) + "," + (preferLocalAudio ? 1 : 0) + ","
+                        + resourceMode + "," + castAudioBitrate + "," + (pseudoBlackoutPreferred ? 1 : 0)
+                        + "," + defaultWindowPreset + "," + (followAppOrientation ? 1 : 0)
+                        + "," + (mouseTouchCompatibility ? 1 : 0) + "," + (excludeExternalAppsFromRecents ? 1 : 0) + "\n";
             }
             try {
                 AtomicFiles.writeAtomicUtf8(confFile, content, AtomicFiles.MODE_OWNER_RW);

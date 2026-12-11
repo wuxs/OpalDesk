@@ -38,7 +38,7 @@ import javax.net.ssl.SSLContext;
  * Works identically on Android ART (API 30+) and standard JVM without sun.security or BouncyCastle.
  */
 public final class SelfSignedCertGenerator {
-    public static final String DEFAULT_KEYSTORE_PATH = "/data/local/tmp/opaldesk_tls.p12";
+    public static final String DEFAULT_KEYSTORE_PATH = io.github.lengsukq.opaldesk.daemon.util.DaemonStorage.CONFIG + "/opaldesk_tls.p12";
     private static final String KEY_ALIAS = "opaldesk-tls";
     private static final char[] DEFAULT_PASSWORD = "opaldesk-tls-p12".toCharArray();
     private static final long ONE_DAY_MS = 24L * 60L * 60L * 1000L;
@@ -47,6 +47,7 @@ public final class SelfSignedCertGenerator {
 
     // Standard OIDs
     private static final int[] OID_ECDSA_WITH_SHA256 = {1, 2, 840, 10045, 4, 3, 2};
+    private static final int[] OID_RSA_WITH_SHA256 = {1, 2, 840, 113549, 1, 1, 11};
     private static final int[] OID_COMMON_NAME = {2, 5, 4, 3};
     private static final int[] OID_ORGANIZATION = {2, 5, 4, 10};
     private static final int[] OID_KEY_USAGE = {2, 5, 29, 15};
@@ -126,12 +127,44 @@ public final class SelfSignedCertGenerator {
     }
 
     public static ServerIdentity generate(String commonName, char[] password, List<String> extraSanIps) throws Exception {
+        return generateIdentity(commonName, password, extraSanIps, false);
+    }
+
+    /** Dedicated GameStream RSA identity; never point this at the existing OpalCast store. */
+    public static synchronized ServerIdentity loadOrCreateGameStreamIdentity(
+            File storeFile, String commonName, char[] password) throws Exception {
+        if (storeFile == null || password == null || password.length == 0) {
+            throw new IllegalArgumentException("GameStream requires a separate persistent identity");
+        }
+        if (storeFile.exists()) {
+            ServerIdentity loaded = loadFromFile(storeFile, password);
+            if (loaded == null || !isCertificateUsable(loaded.certificate)
+                    || !(loaded.certificate.getPublicKey() instanceof java.security.interfaces.RSAPublicKey)
+                    || !"RSA".equals(loaded.privateKey.getAlgorithm())) {
+                throw new java.security.GeneralSecurityException("Invalid GameStream identity; reset pairing explicitly");
+            }
+            loaded.certificate.verify(loaded.certificate.getPublicKey());
+            return loaded;
+        }
+        ServerIdentity fresh = generateIdentity(commonName, password, null, true);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        fresh.keyStore.store(out, password);
+        AtomicFiles.writeAtomic(storeFile, out.toByteArray(), AtomicFiles.MODE_OWNER_RW);
+        return fresh;
+    }
+
+    private static ServerIdentity generateIdentity(String commonName, char[] password,
+            List<String> extraSanIps, boolean rsa) throws Exception {
         String cn = (commonName == null || commonName.trim().isEmpty()) ? "OpalDesk" : commonName.trim();
         char[] pass = (password != null && password.length > 0) ? password : DEFAULT_PASSWORD;
 
         SecureRandom rng = new SecureRandom();
-        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
-        kpg.initialize(new ECGenParameterSpec("secp256r1"), rng);
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance(rsa ? "RSA" : "EC");
+        if (rsa) {
+            kpg.initialize(2048, rng);
+        } else {
+            kpg.initialize(new ECGenParameterSpec("secp256r1"), rng);
+        }
         KeyPair keyPair = kpg.generateKeyPair();
 
         Date now = new Date();
@@ -222,8 +255,11 @@ public final class SelfSignedCertGenerator {
         serialBytes[0] = (byte) ((serialBytes[0] & 0x7F) | 0x01);
         BigInteger serial = new BigInteger(1, serialBytes);
 
-        // RFC 5758 §3.2: AlgorithmIdentifier for ecdsa-with-SHA256 omits parameters (no NULL).
-        byte[] sigAlgId = derSequence(derOid(OID_ECDSA_WITH_SHA256));
+        // ECDSA omits parameters; sha256WithRSAEncryption requires NULL.
+        boolean rsa = "RSA".equals(keyPair.getPrivate().getAlgorithm());
+        byte[] sigAlgId = rsa
+                ? derSequence(derOid(OID_RSA_WITH_SHA256), new byte[]{0x05, 0x00})
+                : derSequence(derOid(OID_ECDSA_WITH_SHA256));
         byte[] name = derX500Name(commonName, "OpalDesk");
         byte[] validity = derSequence(derTime(notBefore), derTime(notAfter));
         byte[] spki = keyPair.getPublic().getEncoded();
@@ -240,7 +276,7 @@ public final class SelfSignedCertGenerator {
                 derExplicitTag(3, extensions)
         );
 
-        Signature signer = Signature.getInstance("SHA256withECDSA");
+        Signature signer = Signature.getInstance(rsa ? "SHA256withRSA" : "SHA256withECDSA");
         signer.initSign(keyPair.getPrivate(), rng);
         signer.update(tbsCert);
         byte[] signatureBytes = signer.sign();

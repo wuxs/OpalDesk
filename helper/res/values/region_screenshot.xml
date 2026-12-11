@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="region_shot_pending" type="id" />
+    <item name="desktop_shot_owner" type="id" />
+    <string name="region_shot_title">Capture region</string>
+    <string name="region_shot_hint">Drag over the frozen desktop to select an area. Nothing is saved until you confirm.</string>
+    <string name="region_shot_size">Selection: %1$d × %2$d px</string>
+    <string name="region_shot_save">Save selection</string>
+    <string name="region_shot_unavailable">This desktop is unavailable or protected and cannot be captured.</string>
+</resources>

@@ -7,6 +7,51 @@ import org.junit.Test
 
 class WindowStylusInputPolicyTest {
     @Test
+    fun nativeParcelRouteDoesNotSwitchMidGesture() {
+        val s = WindowHoverInputState()
+        assertTrue(s.selectContactTransport(0, 100L, WindowMotionTransport.NATIVE) == WindowMotionTransport.NATIVE)
+        assertTrue(s.hasNativeContact(100L))
+        assertTrue(s.selectContactTransport(5, 100L, WindowMotionTransport.COMPATIBILITY) == WindowMotionTransport.NATIVE)
+        assertTrue(s.selectContactTransport(2, 100L, WindowMotionTransport.COMPATIBILITY) == WindowMotionTransport.NATIVE)
+        assertFalse(s.selectContactTransport(1, 99L, WindowMotionTransport.NATIVE) == WindowMotionTransport.NATIVE)
+        assertTrue(s.selectContactTransport(1, 100L, WindowMotionTransport.COMPATIBILITY) == WindowMotionTransport.NATIVE)
+        assertFalse(s.hasNativeContact(100L))
+        assertFalse(s.selectContactTransport(0, 200L, WindowMotionTransport.COMPATIBILITY) == WindowMotionTransport.NATIVE)
+        assertFalse(s.selectContactTransport(2, 200L, WindowMotionTransport.NATIVE) == WindowMotionTransport.NATIVE)
+        assertFalse(s.selectContactTransport(3, 200L, WindowMotionTransport.NATIVE) == WindowMotionTransport.NATIVE)
+    }
+
+    @Test
+    fun rawScrollIsDeduplicatedAcrossNativeAndCompatibilityObservers() {
+        val s = WindowHoverInputState()
+        assertTrue(s.claimRawGeneric(8, 100L, 3, 0, 1))
+        assertFalse(s.claimRawGeneric(8, 100L, 3, 1, 1))
+        assertTrue(s.claimRawGeneric(8, 100L, 3, 0, 1))
+        assertTrue(s.claimRawGeneric(8, 100L, 3, 1, 2))
+        assertTrue(s.claimRawGeneric(7, 102L, 3, 0, 0))
+        assertTrue(s.claimRawGeneric(7, 103L, 3, 0, 0))
+    }
+    @Test
+    fun nativeContactsKeepSourceByDefaultWithoutChangingMouseOrLegacyHover() {
+        val p = WindowStylusInputPolicy
+        val finger = intArrayOf(p.TOOL_TYPE_FINGER)
+        val pen = intArrayOf(p.TOOL_TYPE_STYLUS)
+        val mixed = intArrayOf(p.TOOL_TYPE_FINGER, p.TOOL_TYPE_STYLUS)
+        assertEquals(p.SOURCE_TOUCHSCREEN, p.resolveNativeContactCandidate(false, finger, p.SOURCE_TOUCHSCREEN, false, false))
+        assertEquals(p.SOURCE_STYLUS, p.resolveNativeContactCandidate(false, pen, p.SOURCE_STYLUS, false, false))
+        assertEquals(p.SOURCE_TOUCHSCREEN, p.resolveNativeContactCandidate(false, mixed, p.SOURCE_TOUCHSCREEN, false, false))
+        assertEquals(p.SOURCE_MOUSE, p.resolveNativeContactCandidate(true, finger, p.SOURCE_TOUCHSCREEN, false, false))
+        assertEquals(p.SOURCE_STYLUS or p.SOURCE_TOUCHSCREEN, p.resolveNativeContactCandidate(false, pen, p.SOURCE_STYLUS, true, false))
+        assertEquals(p.SOURCE_STYLUS, p.resolveNativeContactCandidate(false, pen, p.SOURCE_STYLUS, true, true))
+        val state = WindowHoverInputState()
+        assertEquals(p.SOURCE_STYLUS, state.resolveContactSource(0, 10L, p.SOURCE_STYLUS))
+        assertEquals(p.SOURCE_STYLUS, state.resolveContactSource(5, 10L, p.SOURCE_TOUCHSCREEN))
+        assertEquals(p.SOURCE_STYLUS, state.resolveContactSource(6, 10L, p.SOURCE_TOUCHSCREEN))
+        assertEquals(p.SOURCE_STYLUS, state.resolveContactSource(p.ACTION_CANCEL, 10L, p.SOURCE_TOUCHSCREEN))
+        assertEquals(p.SOURCE_TOUCHSCREEN, state.resolveContactSource(0, 20L, p.SOURCE_TOUCHSCREEN))
+    }
+
+    @Test
     fun mixedContactKeepsSourceUntilGestureEndsAndHoverIsIndependent() {
         val state = WindowHoverInputState()
         val finger = WindowStylusInputPolicy.SOURCE_TOUCHSCREEN

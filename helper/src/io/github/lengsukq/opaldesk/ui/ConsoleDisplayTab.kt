@@ -97,7 +97,7 @@ fun ConsoleDisplaySettingsTab(
                     AppPrefs.setExternalUiScale(ctx, 1.25f)
                     ProfileConfigStore.resetSlotResolutionToAuto(ctx, activeSlot.id)
                     AppPrefs.setTrackpadSensitivity(ctx, AppPrefs.DEFAULT_TRACKPAD_SENSITIVITY)
-                    BridgeClient.setPointerSpeedAsync(AppPrefs.DEFAULT_TRACKPAD_SENSITIVITY)
+
                     BridgeClient.updateDisplayPrefsAsync(targetFps = 0, windowDpiScalePct = 100)
                     if (extDisplay != null) {
                         BridgeClient.setExternalDisplayModeAsync(
@@ -203,15 +203,10 @@ fun ConsoleDisplaySettingsTab(
             Spacer(Modifier.height(12.dp))
             OpalText(text = stringResource(R.string.display_ui_scale_title), fontSize = 12.sp, color = OpalPalette.TextSecondary)
             Spacer(Modifier.height(5.dp))
-            val scaleOpts = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
-            val scaleIdx = scaleOpts.indexOfFirst { abs(it - extUiScale) < 0.08f }.let { if (it >= 0) it else 1 }
-            OpalSegmentedRow(
-                options = listOf("100%", "125%", "150%", "175% TV", "200% TV"),
-                selectedIndex = scaleIdx,
-                onSelect = { idx ->
-                    AppPrefs.setExternalUiScale(ctx, scaleOpts[idx])
-                },
-            )
+            OpalNumericControl(value = extUiScale,
+                range = io.github.lengsukq.opaldesk.prefs.DesktopScalePolicy.externalRange,
+                defaultValue = 1.25f, suffix = "%", displayFactor = 100f, decimals = 1,
+                onCommit = { AppPrefs.setExternalUiScale(ctx, it) })
 
             Spacer(Modifier.height(12.dp))
             OpalText(text = stringResource(R.string.display_supersample_title), fontSize = 12.sp, color = OpalPalette.TextSecondary)
@@ -257,6 +252,8 @@ fun ConsoleDisplaySettingsTab(
                     AppPrefs.setAutoBlackoutOnCast(ctx, enabled)
                 },
             )
+            CastBlackoutModeSetting()
+            CastAudioQualitySetting()
         }
 
         ConsoleSectionTitle(stringResource(R.string.display_detail_section))

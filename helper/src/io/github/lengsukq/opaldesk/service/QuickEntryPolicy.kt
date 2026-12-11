@@ -1,5 +1,7 @@
 package io.github.lengsukq.opaldesk.service
 
+import io.github.lengsukq.opaldesk.DesktopSessionPolicy
+
 import io.github.lengsukq.opaldesk.protocol.CompositorScene
 import io.github.lengsukq.opaldesk.protocol.DaemonStatus
 import io.github.lengsukq.opaldesk.protocol.RemoteStreamStatus
@@ -49,8 +51,10 @@ object QuickEntryPolicy {
             input.bypassAutoEnter ||
             input.userManuallyCancelled ||
             input.userStopping ||
-            input.remoteCastConnected ||
-            input.physicalExternalActive ||
+            !DesktopSessionPolicy.canEnterLocal(DesktopSessionPolicy.resolve(
+                remoteConnected = input.remoteCastConnected, remoteDesktop = true,
+                moonlightActive = false, physicalActive = input.physicalExternalActive, wireless = false,
+            )) ||
             input.hasPendingPairing
         ) {
             return AutoEnterDecision.STAY_ON_CONSOLE
@@ -75,11 +79,15 @@ object QuickEntryPolicy {
         status: DaemonStatus,
         scene: CompositorScene,
         remote: RemoteStreamStatus,
+        physicalExternalActive: Boolean = false,
     ): QuickTileSpec {
         if (!status.connected) {
             return QuickTileSpec(QuickTileVisualState.INACTIVE, "未激活 · 点按激活")
         }
-        if (remote.connected) {
+        if (!DesktopSessionPolicy.canEnterLocal(DesktopSessionPolicy.resolve(
+                remote.connected, remote.hasActiveDesktopCast, remote.moonlightActive,
+                physicalExternalActive, wireless = false,
+            ))) {
             return QuickTileSpec(QuickTileVisualState.UNAVAILABLE, "投屏锁定中")
         }
         val winCount = scene.windows.size

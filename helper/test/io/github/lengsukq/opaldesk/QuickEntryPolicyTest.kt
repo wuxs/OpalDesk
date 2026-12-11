@@ -95,8 +95,6 @@ class QuickEntryPolicyTest {
                     pkg = "com.example.app",
                     activityClass = "",
                     title = "App",
-                    profileName = "DESKTOP",
-                    profileCode = 1,
                     state = "LIVE",
                     presentation = "FLOATING",
                     frame = WindowRect(0, 0, 800, 600),

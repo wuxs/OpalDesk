@@ -24,6 +24,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import io.github.lengsukq.opaldesk.wallpaper.VideoWallpaperStore
+import io.github.lengsukq.opaldesk.wallpaper.VideoWallpaperLayer
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -68,10 +71,13 @@ fun OpalAmbientBackdrop(
     wallpaperPreset: Int = 0,
     suspendBackdrop: Boolean = false,
     consoleScrim: Boolean = false,
+    playVideoWallpaper: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val isDark = OpalPalette.isDark
-    val customWallpaperPath by AppPrefs.customWallpaperPathFlow.collectAsState()
+    val storedPath by AppPrefs.customWallpaperPathFlow.collectAsState()
+    val video by VideoWallpaperStore.observe(LocalContext.current).collectAsState()
+    val customWallpaperPath = video?.poster?.absolutePath ?: storedPath
     var loadedWallpaper by remember(customWallpaperPath) {
         mutableStateOf(WallpaperStorage.getCachedWallpaperFast(customWallpaperPath))
     }
@@ -87,6 +93,12 @@ fun OpalAmbientBackdrop(
         }
     }
     val customBitmap = if (suspendBackdrop) null else loadedWallpaper
+    LaunchedEffect(video?.id, suspendBackdrop, consoleScrim, playVideoWallpaper, customBitmap != null) {
+        if (video != null && !consoleScrim) {
+            io.github.lengsukq.opaldesk.diagnostics.OpalLogStore.i("VideoWallpaper",
+                "backdrop enabled=$playVideoWallpaper suspended=$suspendBackdrop posterReady=${customBitmap != null}")
+        }
+    }
     val spec = resolveWallpaperGradientSpec(wallpaperPreset, isDark)
     var blurredWallpaper by remember(customBitmap) { mutableStateOf<ImageBitmap?>(null) }
     var rootSize by remember { mutableStateOf(IntSize.Zero) }
@@ -143,6 +155,7 @@ fun OpalAmbientBackdrop(
                     contentScale = ContentScale.Crop,
                     modifier = wallpaperModifier,
                 )
+                if (playVideoWallpaper && !consoleScrim) video?.let { VideoWallpaperLayer(it, Modifier.fillMaxSize()) }
                 val veilColor = when {
                     consoleScrim && isDark -> Color(0xBD0A101D)
                     consoleScrim -> Color(0xCCEEF3FA)
@@ -266,14 +279,14 @@ private fun fastBoxBlurInPlace(bitmap: Bitmap, radius: Int, passes: Int) {
     bitmap.setPixels(pix, 0, w, 0, 0, w, h)
 }
 
-private data class WallpaperGradientSpec(
+internal data class WallpaperGradientSpec(
     val stops: List<Color>,
     val glowA: Color,
     val glowB: Color,
     val glowC: Color,
 )
 
-private fun resolveWallpaperGradientSpec(wallpaperPreset: Int, isDark: Boolean): WallpaperGradientSpec {
+internal fun resolveWallpaperGradientSpec(wallpaperPreset: Int, isDark: Boolean): WallpaperGradientSpec {
     val stops = if (isDark) {
         when (wallpaperPreset) {
             1 -> listOf(Color(0xFF0E1324), Color(0xFF212950), Color(0xFF422D5C), Color(0xFF1A1628))

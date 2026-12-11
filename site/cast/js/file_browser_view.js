@@ -395,12 +395,12 @@ export function renderStorageApps(host, summary, onPopoutApp) {
   host.appendChild(list);
 }
 
-export function renderApkProgressCard({ stageLabel, progress, detail = '', tone = '' }) {
-  const card = $('fmApkProgressCard');
+export function renderApkProgressCard({ stageLabel, progress, detail = '', tone = '' }, lookup = $) {
+  const card = lookup('fmApkProgressCard');
   if (!card) return;
   card.hidden = false;
   card.className = `fm-apk-progress-card${tone ? ` tone-${tone}` : ''}`;
-  if ($('fmApkStageText')) $('fmApkStageText').textContent = stageLabel;
-  if ($('fmApkDetailText')) $('fmApkDetailText').textContent = detail;
-  if ($('fmApkProgressFill')) $('fmApkProgressFill').style.width = `${Math.max(0, Math.min(100, progress))}%`;
+  if (lookup('fmApkStageText')) lookup('fmApkStageText').textContent = stageLabel;
+  if (lookup('fmApkDetailText')) lookup('fmApkDetailText').textContent = detail;
+  if (lookup('fmApkProgressFill')) lookup('fmApkProgressFill').style.width = `${Math.max(0, Math.min(100, progress))}%`;
 }

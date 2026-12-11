@@ -54,7 +54,6 @@ import io.github.lengsukq.opaldesk.ui.OpalText
 import io.github.lengsukq.opaldesk.ui.OpalTheme
 import io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher
 import io.github.lengsukq.opaldesk.ui.liquidGlassSurface
-import kotlin.math.roundToInt
 
 internal fun dispatchExternalDesktopKeyEvent(
     event: KeyEvent,
@@ -171,19 +170,26 @@ internal fun DirectExtendedImeAndFocusEffects(
     defaultH: Int,
     getDirectComposeView: () -> ComposeView?,
     imeController: NativeImeHostController,
+    navigationEnabled: Boolean,
+    navigationEdgeDp: Int,
 ) {
     LaunchedEffect(status.targetFps) {
         applyPreferredPeakDisplayMode(activity.window, activity.display, status.targetFps)
     }
-    LaunchedEffect(overscanPct, curExtSession.isPhysicalDirectExtended, curExtSession.widthPx, curExtSession.heightPx) {
+    LaunchedEffect(overscanPct, curExtSession.isPhysicalDirectExtended, curExtSession.widthPx, curExtSession.heightPx,
+        curExtSession.isWirelessDisplay, navigationEnabled, navigationEdgeDp) {
         val targetView = getDirectComposeView() ?: return@LaunchedEffect
         val lp = targetView.layoutParams as? FrameLayout.LayoutParams ?: return@LaunchedEffect
         val effPct = if (curExtSession.isPhysicalDirectExtended) overscanPct else 0f
         val baseW = curExtSession.widthPx.takeIf { it > 0 } ?: defaultW
         val baseH = curExtSession.heightPx.takeIf { it > 0 } ?: defaultH
-        val (hPx, vPx) = ExternalDisplayPolicy.computeOverscanInsetsPx(baseW, baseH, effPct)
-        if (lp.leftMargin != hPx || lp.topMargin != vPx || lp.rightMargin != hPx || lp.bottomMargin != vPx) {
-            lp.setMargins(hPx, vPx, hPx, vPx)
+        val overscan = ExternalDisplayPolicy.computeOverscanInsetsPx(baseW, baseH, effPct)
+        val (hPx, vPx) = io.github.lengsukq.opaldesk.external.externalNavigationInsets(
+            baseW, baseH, activity.resources.displayMetrics.density,
+            overscan,
+            navigationEnabled && curExtSession.isPhysicalDirectExtended && !curExtSession.isWirelessDisplay, navigationEdgeDp)
+        if (lp.leftMargin != hPx || lp.topMargin != overscan.second || lp.rightMargin != hPx || lp.bottomMargin != vPx) {
+            lp.setMargins(hPx, overscan.second, hPx, vPx)
             targetView.layoutParams = lp
         }
     }
@@ -308,12 +314,11 @@ internal fun bindPresentationTrackpadContent(
             }
             val isWireless = getActiveIsWirelessDisplay()
             if (trackpadState.visible) {
-                val cursor = pres.cursorPosState.value
                 DexTrackpadScreen(
                     monitorSummary = getPresentationSummary(),
                     externalDisplayId = getTargetDisplayId(),
-                    cursorX = cursor.x.roundToInt(),
-                    cursorY = cursor.y.roundToInt(),
+                    sessionReady = pres.isShowing,
+                    allowSwitchToLocalDesktop = false,
                     badgePrefix = if (isWireless) "无线电视" else "独立满屏",
                     showOverscanControl = true,
                     isWirelessDisplay = isWireless,
@@ -326,16 +331,30 @@ internal fun bindPresentationTrackpadContent(
                     onCommitTextToFocusedWindow = { commitTextToFocusedExternalWindow(activity, it) },
                     onSwitchToLocalDesktop = {
                         onDismissPresentation()
-                        activity.startActivity(
-                            Intent(activity, DesktopActivity::class.java).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            },
-                        )
-                        activity.finishAndRemoveTask()
+                        exitExternalDesktopByUser(activity, getTargetDisplayId())
                     },
                     onOpenConsole = { openConsoleOnPrimaryDisplay(activity) },
                     onExitExternal = { exitExternalDesktopByUser(activity, getTargetDisplayId()) },
                     onImeBarVisibilityChanged = { trackpadImeBarVisible = it },
+                    airMouseSessionKey = pres,
+                    createAirMouseTarget = {
+                        val expected = getTargetDisplayId()
+                        io.github.lengsukq.opaldesk.external.LocalAirMouseTarget(
+                            valid = { pres.isShowing && getTargetDisplayId() == expected && expected > 0 },
+                            moveCursor = pres::moveCursorBy,
+                            button = pres::setPrimaryButton,
+                            rightClick = pres::tapAirSecondary,
+                            wheel = pres::scrollAtCursor,
+                            release = pres::hideCursor,
+                        )
+                    },
+                    onCancelTrackpad = pres::hideCursor,
+                    onMouseSecondary = pres::tapAirSecondary,
+                    onTouchSwipeStart = {
+                        if (pres.isShowing) { pres.setPrimaryButton(true); true } else false
+                    },
+                    onTouchSwipeMove = pres::moveCursorBy,
+                    onTouchSwipeEnd = { cancelled -> if (cancelled) pres.hideCursor() else pres.setPrimaryButton(false) },
                 )
             } else {
                 PresentationStandbyScreen(

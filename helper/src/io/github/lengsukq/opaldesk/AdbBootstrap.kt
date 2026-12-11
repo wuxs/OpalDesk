@@ -374,15 +374,29 @@ object AdbBootstrap {
 
         val script = DaemonBootstrapScripts.buildWirelessPostPushScript(remoteTmp, pushedOk, expectedSha256 = expectedSha)
         OpalLogStore.i("ADB", "Running wireless bootstrap script on $target (pushedOk=$pushedOk)")
-        val shRes = AdbProcessRunner.runAdb(appCtx, 24000, "-s", target, "shell", script)
-        if (shRes.code != 0 || !shRes.output.contains("LAUNCH_DONE")) {
-            OpalLogStore.e("ADB", "Wireless shell launch failed rc=${shRes.code}: ${shRes.output.take(400)}")
+        val previousBinder = BridgeClient.getService()
+        try {
+            val shRes = AdbProcessRunner.runAdb(appCtx, 24000, "-s", target, "shell", script)
+            if (!DaemonBootstrapScripts.shouldVerifyWirelessLaunch(shRes.code, shRes.output)) {
+                OpalLogStore.e("ADB", "Wireless shell launch failed rc=${shRes.code}: ${shRes.output.take(400)}")
+                val tail = AdbProcessRunner.runAdb(appCtx, 3000, "-s", target, "shell",
+                    DaemonBootstrapScripts.buildLogTailCommand()).output.trim()
+                postResult(listener, false, "远程 Shell 启动失败:\n${shRes.output}" +
+                    tail.takeIf { it.isNotEmpty() }?.let { "\n守护进程日志:\n$it" }.orEmpty())
+                return
+            }
+            if (shRes.output.lineSequence().any { it.trim() == "LAUNCH_DONE" }) {
+                OpalLogStore.i("ADB", "Wireless shell returned LAUNCH_DONE")
+            } else {
+                OpalLogStore.w("ADB", "Wireless shell rc=0 without LAUNCH_DONE; verifying fresh Binder")
+            }
+            awaitDaemonBinderReady(appCtx, DIAG_WIRELESS, listener, "无线调试激活成功，OpalDesk 服务已就绪！",
+                wirelessTarget = target, rejectedPreviousBinder = previousBinder)
+        } finally {
+            // Wait until verification completes before deleting the unique staging path.
             try { AdbProcessRunner.runAdb(appCtx, 2000, "-s", target, "shell", "rm -f '$remoteTmp' 2>/dev/null") }
             catch (_: Throwable) {}
-            postResult(listener, false, "远程 Shell 启动失败:\n${shRes.output}"); return
         }
-        OpalLogStore.i("ADB", "Wireless shell returned LAUNCH_DONE")
-        awaitDaemonBinderReady(appCtx, DIAG_WIRELESS, listener, "无线调试激活成功，OpalDesk 服务已就绪！", wirelessTarget = target)
     }
 
     internal fun formatBinderTimeoutMessage(tailDiag: String): String {
@@ -411,7 +425,7 @@ object AdbBootstrap {
             hints.append("\n提示：检测到安装包签名校验不匹配，请从官方渠道重新安装同一签名的 OpalDesk APK 后重试。")
         }
         val tailSection = if (cleanTail.isNotEmpty()) "\n日志摘要:\n$cleanTail" else ""
-        return "守护进程命令已下发，但暂未收到 Binder 握手，请稍等几秒或查看 /data/local/tmp/opaldesk.log$hints$tailSection"
+        return "守护进程命令已下发，但暂未收到 Binder 握手，请稍等几秒或查看 /data/local/tmp/opaldesk/logs/opaldesk.log$hints$tailSection"
     }
 
     private fun awaitDaemonBinderReady(
@@ -420,22 +434,26 @@ object AdbBootstrap {
         listener: ProgressListener?,
         successMsg: String,
         wirelessTarget: String? = null,
+        rejectedPreviousBinder: android.os.IBinder? = null,
     ) {
         postStep(listener, "守护进程已拉起，正在验证 Binder 连接...")
         val deadline = System.currentTimeMillis() + 12000
         while (System.currentTimeMillis() < deadline) {
             BridgeClient.requestBinder(appCtx)
-            if (BridgeClient.getStatus().connected) {
+            val status = BridgeClient.getStatus()
+            if (status.connected && !status.restartRequired &&
+                (rejectedPreviousBinder == null || BridgeClient.getService() !== rejectedPreviousBinder)) {
                 OpalLogStore.i("ADB", "Daemon Binder verified ready (source=$diagSource)")
                 cancelPairingNotification(appCtx); postResult(listener, true, successMsg); return
             }
             try { Thread.sleep(250) } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
         }
+        val logTailCommand = DaemonBootstrapScripts.buildLogTailCommand()
         val rawTail = when (diagSource) {
-            DIAG_ROOT -> AdbProcessRunner.runSu(3000, "tail -n 12 /data/local/tmp/opaldesk.log 2>/dev/null").output
-            DIAG_SHIZUKU -> ShizukuBootstrap.execShell(3000, null, "tail -n 12 /data/local/tmp/opaldesk.log 2>/dev/null").output
+            DIAG_ROOT -> AdbProcessRunner.runSu(3000, logTailCommand).output
+            DIAG_SHIZUKU -> ShizukuBootstrap.execShell(3000, null, logTailCommand).output
             DIAG_WIRELESS -> if (!wirelessTarget.isNullOrBlank()) {
-                AdbProcessRunner.runAdb(appCtx, 3000, "-s", wirelessTarget, "shell", "tail -n 12 /data/local/tmp/opaldesk.log 2>/dev/null").output
+                AdbProcessRunner.runAdb(appCtx, 3000, "-s", wirelessTarget, "shell", logTailCommand).output
             } else ""
             else -> ""
         }

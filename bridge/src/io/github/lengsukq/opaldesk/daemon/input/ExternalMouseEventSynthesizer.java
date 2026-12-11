@@ -35,6 +35,20 @@ class ExternalMouseEventSynthesizer {
         }
     }
 
+    boolean supportsDescriptorAssociation() {
+        if (services == null) return false;
+        return supportsMethod(services.iInputManager, "addUniqueIdAssociationByDescriptor", String.class, String.class)
+                && supportsMethod(services.iInputManager, "removeUniqueIdAssociationByDescriptor", String.class)
+                || supportsMethod(services.inputManager, "addUniqueIdAssociationByDescriptor", String.class, String.class)
+                && supportsMethod(services.inputManager, "removeUniqueIdAssociationByDescriptor", String.class);
+    }
+
+    private static boolean supportsMethod(Object target, String name, Class<?>... types) {
+        if (target == null) return false;
+        try { return target.getClass().getMethod(name, types) != null; }
+        catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
     static final class CandidateDevice {
         String name;
         final String descriptor;
@@ -44,6 +58,8 @@ class ExternalMouseEventSynthesizer {
         boolean isExternal;
         boolean isMouse;
         boolean isWindowKbd;
+        boolean absolutePen;
+        boolean absoluteTouch;
 
         CandidateDevice(
                 String name, String descriptor, String location, int sources,
@@ -185,9 +201,10 @@ class ExternalMouseEventSynthesizer {
 
             CandidateDevice prev = candidatesByKey.get(key);
             if (prev == null) {
-                candidatesByKey.put(key, new CandidateDevice(
+                prev = new CandidateDevice(
                         dev.getName(), descriptor, location, dev.getSources(),
-                        dev.getKeyboardType(), dev.isExternal(), isMouse, isWindowKbd));
+                        dev.getKeyboardType(), dev.isExternal(), isMouse, isWindowKbd);
+                candidatesByKey.put(key, prev);
             } else {
                 prev.sources |= dev.getSources();
                 if (dev.getKeyboardType() == MouseRoutingPolicy.KEYBOARD_TYPE_ALPHABETIC) {
@@ -198,6 +215,19 @@ class ExternalMouseEventSynthesizer {
                 if (isWindowKbd && !prev.isWindowKbd) prev.name = dev.getName();
                 prev.isWindowKbd |= isWindowKbd;
             }
+            // Keep one native association per descriptor even when EventHub exposes
+            // a combined mouse/pen/touch interface.
+            prev.absolutePen |= NativePeripheralCapabilities.hasSource(dev, InputDevice.SOURCE_STYLUS);
+            prev.absoluteTouch |= NativePeripheralCapabilities.hasSource(dev, InputDevice.SOURCE_TOUCHSCREEN);
+        }
+        // Android may enumerate several interfaces sharing one descriptor. Carry
+        // capabilities of all interfaces into the sole existing mouse owner.
+        for (InputDevice dev : liveDevices) {
+            String descriptor = dev.getDescriptor();
+            CandidateDevice candidate = descriptor == null ? null : candidatesByKey.get(descriptor);
+            if (candidate == null || !dev.isExternal() || dev.isVirtual()) continue;
+            candidate.absolutePen |= NativePeripheralCapabilities.hasSource(dev, InputDevice.SOURCE_STYLUS);
+            candidate.absoluteTouch |= NativePeripheralCapabilities.hasSource(dev, InputDevice.SOURCE_TOUCHSCREEN);
         }
         return new CandidateScanResult(candidatesByKey, hasDedicatedMouse);
     }
@@ -299,6 +329,11 @@ class ExternalMouseEventSynthesizer {
             default:
                 break;
         }
+    }
+
+    boolean unbindDescriptor(String descriptor) {
+        return invokeInputMethod("removeUniqueIdAssociationByDescriptor",
+                new Class<?>[]{String.class}, descriptor);
     }
 
     private boolean invokeInputMethod(String name, Class<?>[] paramTypes, Object... args) {

@@ -6,6 +6,7 @@ enum OpalSettingsCategory: String, CaseIterable, Identifiable {
     case display
     case companion
     case devices
+    case updates
 
     var id: String { rawValue }
 
@@ -14,6 +15,7 @@ enum OpalSettingsCategory: String, CaseIterable, Identifiable {
         case .display: return OpalL10n.text("settings.cat.display")
         case .companion: return OpalL10n.text("settings.cat.companion")
         case .devices: return OpalL10n.text("settings.cat.devices")
+        case .updates: return OpalL10n.text("settings.cat.updates")
         }
     }
 
@@ -22,6 +24,7 @@ enum OpalSettingsCategory: String, CaseIterable, Identifiable {
         case .display: return "display"
         case .companion: return "iphone.radiowaves.left.and.right"
         case .devices: return "lock.shield"
+        case .updates: return "arrow.down.circle"
         }
     }
 }
@@ -54,10 +57,38 @@ struct OpalSettingsContentView: View {
 
     @State private var activeCategory: OpalSettingsCategory = .display
     @State private var confirmRevokeAll: Bool = false
+    @State private var settingsQuery = ""
+
+    private var matchingCategories: [OpalSettingsCategory] {
+        let terms = settingsQuery.split(whereSeparator: \.isWhitespace)
+        guard !terms.isEmpty else { return OpalSettingsCategory.allCases }
+        return OpalSettingsCategory.allCases.filter { category in
+            let keys: [String]
+            switch category {
+            case .display: keys = ["lang.title", "settings.codec.label", "settings.fps.label", "settings.bitrate.label", "settings.display_mode.label", "settings.dpi.label", "settings.audio.toggle", "settings.hud.title"]
+            case .companion: keys = ["settings.companion.toggle", "settings.notifications.toggle", "settings.otp.toggle", "settings.section.calls", "settings.section.media", "settings.section.ble", "settings.direct_open.title", "settings.section.input_engine", "settings.cmd_ctrl.title", "settings.clipboard.title", "settings.section.gestures"]
+            case .devices: keys = ["settings.adb.detected_title", "settings.adb.custom_title", "settings.usb_tether.toggle", "settings.trusted.empty_title"]
+            case .updates: keys = ["settings.cat.updates"]
+            }
+            let haystack = ([category.title] + keys.map { OpalL10n.text($0) }).joined(separator: " ")
+            return terms.allSatisfy { haystack.localizedCaseInsensitiveContains(String($0)) }
+        }
+    }
 
     var body: some View {
         let _ = model.preferences.appLanguage
         VStack(alignment: .leading, spacing: OpalSpacing.xl) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField(OpalL10n.text("workspace.settings_search"), text: $settingsQuery)
+                    .textFieldStyle(.plain)
+                if !settingsQuery.isEmpty {
+                    Button { settingsQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless)
+                }
+            }
+            .padding(12)
+            .background(OpalFluidPalette.cardTop, in: RoundedRectangle(cornerRadius: 12))
             HStack {
                 OpalSegmentedControl(
                     selection: $activeCategory,
@@ -68,13 +99,15 @@ struct OpalSettingsContentView: View {
                 Spacer(minLength: 0)
             }
 
-            switch activeCategory {
-            case .display:
-                displaySettingsSections
-            case .companion:
-                inputAndCompanionSections
-            case .devices:
-                adbAndTrustedDevicesSections
+            if settingsQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                categoryContent(activeCategory)
+            } else if matchingCategories.isEmpty {
+                Text(OpalL10n.text("workspace.no_matches")).foregroundStyle(.secondary)
+            } else {
+                ForEach(matchingCategories) { category in
+                    Text(category.title).font(.headline)
+                    categoryContent(category)
+                }
             }
         }
         .confirmationDialog(
@@ -86,6 +119,16 @@ struct OpalSettingsContentView: View {
             Button(OpalL10n.text("common.cancel"), role: .cancel) {}
         } message: {
             Text(OpalL10n.text("settings.trusted.revoke_all_msg"))
+        }
+    }
+
+    @ViewBuilder
+    private func categoryContent(_ category: OpalSettingsCategory) -> some View {
+        switch category {
+        case .display: displaySettingsSections
+        case .companion: inputAndCompanionSections
+        case .devices: adbAndTrustedDevicesSections
+        case .updates: CastUpdateView()
         }
     }
 

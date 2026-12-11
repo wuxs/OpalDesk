@@ -1,9 +1,8 @@
 package io.github.lengsukq.opaldesk.daemon.sink;
 
-import android.view.Surface;
-
 /**
- * Unified abstraction over display output sinks (physical HDMI/DP vs remote USB/Wi-Fi stream).
+ * Common display output capabilities. Native HDMI/DP output is not required to
+ * implement video encoding or networking.
  */
 public interface DisplaySink {
     int SINK_NONE = 0;
@@ -33,16 +32,6 @@ public interface DisplaySink {
     int getDpi();
 
     float getFps();
-
-    int getBitrateKbps();
-
-    int getActualFpsX100();
-
-    Surface getInputSurface();
-
-    void requestKeyFrame();
-
-    void updateBitrateKbps(int bitrateKbps);
 
     void stop();
 }

@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import io.github.lengsukq.opalcast.policy.ReceiverPolicy
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Lightweight SharedPreferences persistence for OpalCast receiver settings, per-host
@@ -105,6 +107,31 @@ object ReceiverPrefs {
         val clean = host.trim()
         if (clean.isEmpty()) return
         prefs(ctx).edit().remove(PREFIX_TOKEN + clean).apply()
+        io.github.lengsukq.opaldesk.net.Ipv6TlsPinStore.forget(ctx, host)
+    }
+
+    /** Only use a management token when it is paired with a full certificate
+     * fingerprint for the same endpoint. Legacy host-only tokens remain
+     * available to the existing casting flow. */
+    data class BackgroundCredential(val fingerprint: String, val token: String)
+
+    fun backgroundCredential(ctx: Context, endpoint: String): BackgroundCredential? {
+        val sp = prefs(ctx)
+        val fingerprint = sp.getString("background_pin:" + endpoint, "").orEmpty()
+        val token = sp.getString("background_token:" + endpoint, "").orEmpty()
+        return if (fingerprint.matches(Regex("[0-9a-f]{64}")) && token.isNotBlank())
+            BackgroundCredential(fingerprint, token) else null
+    }
+
+    fun saveBackgroundCredential(ctx: Context, endpoint: String, fingerprint: String, token: String) {
+        if (!fingerprint.matches(Regex("[0-9a-f]{64}")) || token.isBlank()) return
+        prefs(ctx).edit().putString("background_pin:" + endpoint, fingerprint)
+            .putString("background_token:" + endpoint, token).apply()
+    }
+
+    fun clearBackgroundCredential(ctx: Context, endpoint: String) {
+        prefs(ctx).edit().remove("background_pin:" + endpoint)
+            .remove("background_token:" + endpoint).apply()
     }
 
     fun clearAllPeerAuthTokens(ctx: Context): Int {
@@ -112,12 +139,15 @@ object ReceiverPrefs {
         val editor = sp.edit()
         var count = 0
         for (k in sp.all.keys) {
-            if (k.startsWith(PREFIX_TOKEN)) {
+            if (k.startsWith(PREFIX_TOKEN) || k.startsWith("background_token:")) {
                 editor.remove(k)
                 count++
+            } else if (k.startsWith("background_pin:")) {
+                editor.remove(k)
             }
         }
         editor.apply()
+        io.github.lengsukq.opaldesk.net.Ipv6TlsPinStore.forgetAll(ctx)
         return count
     }
 
@@ -140,13 +170,77 @@ object ReceiverPrefs {
 
     fun recordRecentPeer(ctx: Context, host: String, port: Int, label: String) {
         val cleanHost = host.trim()
-        if (cleanHost.isEmpty()) return
+        if (cleanHost.isEmpty() || io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.isRoute(cleanHost)) return
         val safeLabel = label.trim().replace("|", "").replace("\n", "").ifBlank { cleanHost }
         val existing = getRecentPeers(ctx).filterNot { it.host == cleanHost && it.port == port }
         val merged = (listOf(RecentPeer(cleanHost, port.coerceIn(1, 65535), safeLabel)) + existing).take(MAX_RECENT_PEERS)
         val serialized = merged.joinToString("\n") { "${it.host}|${it.port}|${it.label}" }
         prefs(ctx).edit().putString(KEY_RECENT_PEERS, serialized).apply()
     }
+
+    private fun favoriteKey(host: String, port: Int, appKey: String): String =
+        "workspace_favorite_${host.length}:$host:$port:$appKey"
+
+    fun isWorkspaceFavorite(ctx: Context, host: String, port: Int, appKey: String): Boolean =
+        prefs(ctx).getBoolean(favoriteKey(host, port, appKey), false)
+
+    fun toggleWorkspaceFavorite(ctx: Context, host: String, port: Int, appKey: String) {
+        if (io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.isRoute(host)) return
+        val key = favoriteKey(host, port, appKey)
+        val sp = prefs(ctx)
+        if (sp.getBoolean(key, false)) sp.edit().remove(key).apply()
+        else sp.edit().putBoolean(key, true).apply()
+    }
+
+    private fun workspaceUsageKey(host: String, port: Int, appKey: String): String =
+        "workspace_usage_${host.trim().length}:${host.trim()}:$port:$appKey"
+
+    data class WorkspaceApp(val appKey: String, val label: String, val lastUsed: Long)
+    private fun workspaceAppsKey(host: String, port: Int): String =
+        "workspace_apps_${host.trim().length}:${host.trim()}:$port"
+
+    fun getWorkspaceApps(ctx: Context, host: String, port: Int): List<WorkspaceApp> {
+        val raw = prefs(ctx).getString(workspaceAppsKey(host, port), "[]") ?: "[]"
+        val array = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
+        return (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val key = item.optString("key")
+            if (key.isBlank()) null else WorkspaceApp(key, item.optString("label", key), item.optLong("lastUsed"))
+        }.sortedWith(compareByDescending<WorkspaceApp> {
+            isWorkspaceFavorite(ctx, host, port, it.appKey)
+        }.thenByDescending { it.lastUsed })
+    }
+
+    fun rememberWorkspaceApp(ctx: Context, host: String, port: Int, appKey: String, label: String, launched: Boolean) {
+        if (io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.isRoute(host)) return
+        val previous = getWorkspaceApps(ctx, host, port)
+        val old = previous.firstOrNull { it.appKey == appKey }
+        val current = WorkspaceApp(appKey, label, if (launched) System.currentTimeMillis() else old?.lastUsed ?: 0L)
+        val merged = (listOf(current) + previous.filterNot { it.appKey == appKey })
+            .filter { it.lastUsed > 0L || isWorkspaceFavorite(ctx, host, port, it.appKey) }
+        val favorites = merged.filter { isWorkspaceFavorite(ctx, host, port, it.appKey) }
+        val recents = merged.filterNot { isWorkspaceFavorite(ctx, host, port, it.appKey) }.sortedByDescending { it.lastUsed }.take(24)
+        val array = JSONArray()
+        (favorites + recents).forEach { app ->
+            array.put(JSONObject().put("key", app.appKey).put("label", app.label).put("lastUsed", app.lastUsed))
+        }
+        prefs(ctx).edit().putString(workspaceAppsKey(host, port), array.toString()).apply()
+    }
+
+    fun getWorkspaceLayout(ctx: Context): Int = prefs(ctx).getInt("workspace_layout", 1).coerceIn(0, 2)
+    fun setWorkspaceLayout(ctx: Context, mode: Int) {
+        prefs(ctx).edit().putInt("workspace_layout", mode.coerceIn(0, 2)).apply()
+    }
+
+    fun recordWorkspaceAppLaunch(ctx: Context, host: String, port: Int, appKey: String) {
+        if (io.github.lengsukq.opaldesk.net.UsbAdbForwardRoutes.isRoute(host)) return
+        val sp = prefs(ctx)
+        val key = workspaceUsageKey(host, port, appKey)
+        sp.edit().putInt(key, (sp.getInt(key, 0).coerceIn(0, 999999) + 1)).apply()
+    }
+
+    fun getWorkspaceAppLaunchCount(ctx: Context, host: String, port: Int, appKey: String): Int =
+        prefs(ctx).getInt(workspaceUsageKey(host, port, appKey), 0)
 
     fun recordAppLaunch(ctx: Context, pkg: String) {
         val clean = pkg.trim()

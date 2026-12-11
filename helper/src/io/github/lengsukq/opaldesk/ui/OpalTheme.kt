@@ -6,12 +6,24 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
+import android.app.ActivityManager
+import android.content.Context
+import io.github.lengsukq.opaldesk.prefs.DesktopChromeAppearance
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import io.github.lengsukq.opaldesk.compositor.DockAppearancePolicy
 import io.github.lengsukq.opaldesk.prefs.AppPrefs
+import io.github.lengsukq.opaldesk.prefs.DesktopThemePrefs
+import io.github.lengsukq.opaldesk.prefs.DesktopAccent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Semantic macOS Liquid Frosted Glass (液态毛玻璃) color tokens supporting:
@@ -68,10 +80,10 @@ data class OpalThemeColors(
 
 private val LightOpalColors = OpalThemeColors(
     isDark = false,
-    bgDeep = Color(0xFFE4ECF8),
-    bgElevated = Color(0xB8F5F8FE),
-    glassSurface = Color(0x96FFFFFF),
-    glassPopover = Color(0xBAFFFFFF),
+    bgDeep = Color(0xFFECEDEF),
+    bgElevated = Color(0xFFF5F5F7),
+    glassSurface = Color(0xF5FFFFFF),
+    glassPopover = Color(0xF2F8F8FA),
     glassMenuBarTop = Color(0x8AFFFFFF),
     glassMenuBarBottom = Color(0x66EAF1FC),
     glassDockTop = Color(0x8EFFFFFF),
@@ -83,12 +95,12 @@ private val LightOpalColors = OpalThemeColors(
     glassShadowColor = Color(0x2E1E3A5F),
     glassPopoverTop = Color(0xCCFFFFFF),
     glassPopoverBottom = Color(0xB4EBF2FC),
-    glassHeaderFocused = Color(0xCCFFFFFF),
-    glassHeaderUnfocused = Color(0x99EEF3FA),
-    windowCanvasBg = Color(0xFFF6F8FC),
+    glassHeaderFocused = Color(0xFFF2F2F4),
+    glassHeaderUnfocused = Color(0xFFECECEF),
+    windowCanvasBg = Color(0xFFF8F8FA),
     borderSubtle = Color(0x240F172A),
     borderHairline = Color(0x140F172A),
-    borderFocused = Color(0x5A007AFF),
+    borderFocused = Color(0x38000000),
     chipFill = Color(0x120F172A),
     chipActiveFill = Color(0x26007AFF),
     dividerColor = Color(0x1E0F172A),
@@ -114,10 +126,10 @@ private val LightOpalColors = OpalThemeColors(
 
 private val DarkOpalColors = OpalThemeColors(
     isDark = true,
-    bgDeep = Color(0xFF0B0E15),
-    bgElevated = Color(0xAA181C26),
-    glassSurface = Color(0x881D222E),
-    glassPopover = Color(0xB8181C26),
+    bgDeep = Color(0xFF202124),
+    bgElevated = Color(0xFF2C2C2E),
+    glassSurface = Color(0xF2363638),
+    glassPopover = Color(0xF22C2C2E),
     glassMenuBarTop = Color(0x7E181D2A),
     glassMenuBarBottom = Color(0x6210141F),
     glassDockTop = Color(0x762B344B),
@@ -129,12 +141,12 @@ private val DarkOpalColors = OpalThemeColors(
     glassShadowColor = Color(0x99000000),
     glassPopoverTop = Color(0xC222293B),
     glassPopoverBottom = Color(0xCC121724),
-    glassHeaderFocused = Color(0xC6232836),
-    glassHeaderUnfocused = Color(0x94191D28),
-    windowCanvasBg = Color(0xFF0A0B0F),
+    glassHeaderFocused = Color(0xFF38383A),
+    glassHeaderUnfocused = Color(0xFF2C2C2E),
+    windowCanvasBg = Color(0xFF242426),
     borderSubtle = Color(0x2EFFFFFF),
     borderHairline = Color(0x1AFFFFFF),
-    borderFocused = Color(0x58FFFFFF),
+    borderFocused = Color(0x40FFFFFF),
     chipFill = Color(0x16FFFFFF),
     chipActiveFill = Color(0x2CFFFFFF),
     dividerColor = Color(0x26FFFFFF),
@@ -158,7 +170,10 @@ private val DarkOpalColors = OpalThemeColors(
     textMuted = Color(0xFF737B8C),
 )
 
+internal fun defaultOpalColors(dark: Boolean): OpalThemeColors = if (dark) DarkOpalColors else LightOpalColors
+
 val LocalOpalColors = staticCompositionLocalOf { LightOpalColors }
+internal val LocalDesktopChromeAppearance = compositionLocalOf { DesktopChromeAppearance() }
 
 /**
  * Root theme provider subscribing live to [AppPrefs.themeModeFlow] so switching between
@@ -176,8 +191,26 @@ fun OpalTheme(content: @Composable () -> Unit) {
         AppPrefs.THEME_SYSTEM -> systemDark
         else -> false
     }
-    val colors = if (isDark) DarkOpalColors else LightOpalColors
-    CompositionLocalProvider(LocalOpalColors provides colors) {
+    val base = defaultOpalColors(isDark)
+    val customization by remember(ctx) { DesktopThemePrefs.observe(ctx) }.collectAsState()
+    val wallpaperPreset by AppPrefs.wallpaperPresetFlow.collectAsState()
+    val wallpaperPath by AppPrefs.customWallpaperPathFlow.collectAsState()
+    val extracted by produceState<DesktopAccent?>(null, wallpaperPath, customization.accent) {
+        value = if (customization.accent == DesktopAccent.WALLPAPER && wallpaperPath.isNotBlank()) {
+            withContext(Dispatchers.IO) { runCatching { DesktopAccent.fromWallpaper(wallpaperPath) }.getOrNull() }
+        } else null
+    }
+    val accent by animateColorAsState((extracted ?: customization.accent).color(isDark, wallpaperPreset), tween(200), label = "desktopAccent")
+    val colors = if (customization.accent == DesktopAccent.DEFAULT && accent == base.accentBlue) base else base.copy(
+        accentBlue = accent,
+        chipActiveFill = accent.copy(alpha = if (isDark) 0.24f else 0.15f),
+    )
+    val lowRam = remember(ctx) { (ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true }
+    val preview by DesktopThemePrefs.chromePreviewFlow.collectAsState()
+    val selectedChrome = preview ?: customization.chrome
+    val chrome = if (lowRam) selectedChrome.copy(glass = 0) else selectedChrome
+    CompositionLocalProvider(LocalOpalColors provides colors, LocalDesktopIconStyle provides customization.iconStyle,
+        LocalDesktopChromeAppearance provides chrome) {
         content()
     }
 }
@@ -284,9 +317,9 @@ object OpalPalette {
         @Composable get() {
             val c = LocalOpalColors.current
             return if (c.isDark) {
-                Brush.verticalGradient(listOf(Color(0xFF202533), Color(0xFF171B26)))
+                Brush.verticalGradient(listOf(Color(0xFF333335), Color(0xFF2C2C2E)))
             } else {
-                Brush.verticalGradient(listOf(Color(0xFFFCFDFE), Color(0xFFF3F6FB)))
+                Brush.verticalGradient(listOf(Color(0xFFFAFAFB), Color(0xFFF5F5F7)))
             }
         }
 
@@ -294,9 +327,9 @@ object OpalPalette {
         @Composable get() {
             val c = LocalOpalColors.current
             return if (c.isDark) {
-                Brush.verticalGradient(listOf(Color(0xFF3E475E), Color(0xFF2B3144)))
+                Brush.verticalGradient(listOf(Color(0xFF4B4B4D), Color(0xFF38383A)))
             } else {
-                Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFD5DEEC)))
+                Brush.verticalGradient(listOf(Color(0xFFFFFFFF), Color(0xFFDCDCE0)))
             }
         }
 

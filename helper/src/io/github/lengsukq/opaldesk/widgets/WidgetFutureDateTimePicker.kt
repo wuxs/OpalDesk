@@ -11,7 +11,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import io.github.lengsukq.opaldesk.ui.desktopVerticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,7 +87,7 @@ internal fun WidgetFutureDateTimePicker(
             ) {
                 OpalText(tr("选择日期和时间", "Choose date and time"), fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 OpalText(tr("只能选择未来时间", "Only future times are available"), fontSize = 11.sp, color = OpalPalette.TextSecondary)
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.weight(1f, fill = false).desktopVerticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         OpalButton(label = "‹", compact = true, filled = false, enabled = month > YearMonth.from(today), onClick = { month = month.minusMonths(1) })
                         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {

@@ -1,0 +1,16 @@
+<resources>
+    <string name="air_mouse_title">飞鼠</string>
+    <string name="air_mouse_back_trackpad">触摸板</string>
+    <string name="air_mouse_start">开始控制</string>
+    <string name="air_mouse_pause">暂停控制</string>
+    <string name="air_mouse_recenter">重新定位</string>
+    <string name="air_mouse_active">空中控制中</string>
+    <string name="air_mouse_paused">已暂停</string>
+    <string name="air_mouse_unavailable">设备不支持或无法启动姿态传感器</string>
+    <string name="air_mouse_disconnected">桌面已断开</string>
+    <string name="air_mouse_left">左键</string>
+    <string name="air_mouse_right">右键</string>
+    <string name="air_mouse_wheel">滚轮</string>
+    <string name="air_mouse_speed">灵敏度</string>
+    <string name="air_mouse_hint">转动手机移动光标，按住左键拖动。</string>
+</resources>

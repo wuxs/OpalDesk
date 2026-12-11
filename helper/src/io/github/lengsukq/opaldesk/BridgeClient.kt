@@ -51,10 +51,10 @@ object BridgeClient {
     }
 
     /**
-     * Serial executor for the `SET_MOUSE_TARGET` family only.
+     * Independent staleness domains for the `SET_MOUSE_TARGET` family.
      *
-     * The cached [ioExec] is intentionally left untouched. All pin/release/SET transactions are
-     * serialized here so their relative order is preserved, but they use **independent** staleness
+     * All pin/release/SET transactions use [desktopControlExec], so their relative order is
+     * preserved, but they use **independent** staleness
      * domains:
      * - manual target intents ([nextManualMouseTargetGeneration]) — UI selection + reconnect replay;
      * - automatic edge-switch intents ([nextAutoMouseTargetGeneration]) — validated against the live
@@ -63,9 +63,6 @@ object BridgeClient {
      * Sharing one generation previously let an `onPause` UNPIN cancel a queued SET (and vice versa),
      * breaking both the manual lifecycle and the automatic switch.
      */
-    internal val mouseTargetExec = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "OpalMouseTarget").apply { isDaemon = true }
-    }
     private val manualTargetGeneration = java.util.concurrent.atomic.AtomicLong(0L)
     private val autoTargetGeneration = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -145,6 +142,9 @@ object BridgeClient {
     internal val companionSyncExec = Executors.newSingleThreadExecutor { r ->
         Thread(r, "OpalCompanionSync").apply { isDaemon = true }
     }
+    internal val desktopControlExec = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "OpalDesktopControl").apply { isDaemon = true }
+    }
     internal val dpiExec = Executors.newSingleThreadExecutor { r ->
         Thread(r, "OpalDpiApply").apply { isDaemon = true }
     }
@@ -166,6 +166,16 @@ object BridgeClient {
 
     internal val _statusFlow = MutableStateFlow(DaemonStatus())
     val statusFlow: StateFlow<DaemonStatus> = _statusFlow.asStateFlow()
+
+    @Volatile private var embeddedDaemonSha256: String? = null
+    private fun expectedDaemonSha256(): String {
+        embeddedDaemonSha256?.let { return it }
+        val ctx = appContext ?: return ""
+        return synchronized(this) {
+            embeddedDaemonSha256 ?: io.github.lengsukq.opaldesk.adb.DaemonBootstrapScripts.computeAssetJarSha256(ctx)
+                .also { if (it.isNotEmpty()) embeddedDaemonSha256 = it }
+        }
+    }
 
     internal val _sceneFlow = MutableStateFlow(CompositorScene())
     val sceneFlow: StateFlow<CompositorScene> = _sceneFlow.asStateFlow()
@@ -243,6 +253,23 @@ object BridgeClient {
 
     fun isBinderAliveFast(): Boolean = binder?.isBinderAlive == true
 
+    internal fun isCurrentBinderFast(candidate: IBinder?): Boolean =
+        candidate != null && binder === candidate && candidate.isBinderAlive
+
+    internal fun currentBinderFast(): IBinder? = binder?.takeIf { it.isBinderAlive }
+    internal fun currentBinderIdentity(): IBinder? = binder
+
+    internal fun releaseLocalInputAsync(keysOnly: Boolean = false) {
+        val original = binder ?: return
+        val grant = DesktopSessionCoordinator.commandGrant()
+        inputExec.execute {
+            if (binder !== original || !DesktopSessionCoordinator.isControlOriginCurrent(grant)) return@execute
+            transact(original, BridgeProtocol.Tx.RELEASE_LOCAL_INPUT, oneway = false,
+                writeArgs = { it.writeInt(if (keysOnly) 1 else 0) }) { it.readInt() }
+        }
+    }
+
+
     fun getService(): IBinder? {
         val b = binder
         return if (b != null && b.pingBinder()) b else null
@@ -261,13 +288,20 @@ object BridgeClient {
         if (!IpcTrustVerifier.isValidDaemonBinder(candidate)) return
         val next = candidate ?: return
         if (binder === next) return
+        io.github.lengsukq.opaldesk.input.BetaPeripheralLockClient.reset()
+        io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher.clearKeyOwners()
         binder = next
+        DesktopSessionCoordinator.onDaemonIdentityChanged()
+        _statusFlow.value = DaemonStatus()
         OpalLogStore.i("IPC", "Daemon Binder connected")
         DaemonPostmortemCollector.onDaemonBinderConnected()
         try {
             next.linkToDeath({
                 if (binder === next) {
                     binder = null
+                    DesktopSessionCoordinator.onDaemonIdentityChanged()
+                    io.github.lengsukq.opaldesk.input.BetaPeripheralLockClient.reset()
+                    io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher.clearKeyOwners()
                     _statusFlow.value = DaemonStatus(connected = false)
                     _imeStateFlow.value = DexImeRuntimeState()
                     OpalLogStore.w("IPC", "Daemon Binder died (linkToDeath)")
@@ -278,11 +312,13 @@ object BridgeClient {
         } catch (_: Throwable) {
         }
         ioExec.execute {
+            val initialStatus = refreshStatus()
+            if (binder !== next || !initialStatus.connected || initialStatus.restartRequired) return@execute
             val ctx = appContext
             if (ctx != null) {
                 io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.hydrate(ctx)
                 io.github.lengsukq.opaldesk.prefs.AppPrefs.hydrateFlows(ctx)
-                syncProfileToDaemonSync(next, io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.workingConfig)
+                syncProfileToDaemonSync(next, io.github.lengsukq.opaldesk.prefs.ProfileConfigStore.workingConfig, reconnect = true)
                 val st = refreshStatus()
                 val micOn = io.github.lengsukq.opaldesk.prefs.AppPrefs.isRemoteMicEnabled(ctx)
                 val camOn = st.rootEnhanced && io.github.lengsukq.opaldesk.prefs.AppPrefs.isRemoteCameraEnabled(ctx)
@@ -344,7 +380,7 @@ object BridgeClient {
             val r = refreshRemoteStatus()
             refreshStatus()
             refreshDexImeState()
-            OpalPeerCastMutex.syncDaemonSendingState(r.connected, r.peerName)
+            OpalPeerCastMutex.syncDaemonSendingState(r.blocksPeerReceiving, if (r.moonlightEnabled || r.moonlightActive) "Moonlight" else r.peerName)
         }
     }
 
@@ -469,9 +505,13 @@ object BridgeClient {
             return disconnected
         }
         return transact(svc, BridgeProtocol.Tx.GET_DAEMON_STATUS, oneway = false, writeArgs = {}) { reply ->
+            val protocol = reply.readInt()
+            if (protocol != BridgeProtocol.PROTOCOL_VERSION) return@transact DaemonStatus(
+                connected = true, protocolVersion = protocol,
+                versionState = io.github.lengsukq.opaldesk.protocol.DaemonVersionState.RESTART_REQUIRED)
             DaemonStatus(
                 connected = true,
-                protocolVersion = reply.readInt(),
+                protocolVersion = protocol,
                 daemonUid = reply.readInt(),
                 injectStatus = reply.readInt(),
                 inputBackendMode = reply.readInt(),
@@ -482,24 +522,37 @@ object BridgeClient {
                 canvasWidth = reply.readInt(),
                 canvasHeight = reply.readInt(),
                 canvasDpi = reply.readInt(),
-                targetFps = if (reply.dataAvail() >= 4) reply.readInt() else 0,
-                windowDpiScalePct = if (reply.dataAvail() >= 4) reply.readInt() else 100,
-                mouseTargetMode = if (reply.dataAvail() >= 4) reply.readInt() else BridgeProtocol.MouseTarget.EXTERNAL,
-                boundMouseCount = if (reply.dataAvail() >= 4) reply.readInt() else 0,
-                connectedMouseCount = if (reply.dataAvail() >= 4) reply.readInt() else 0,
-                mouseRoutedDisplayId = if (reply.dataAvail() >= 4) reply.readInt() else -1,
-                hostScreenOff = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                globalCustomDpi = if (reply.dataAvail() >= 4) reply.readInt() else 0,
-                remoteMicEnabled = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                remoteCameraEnabled = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                audioRouteMode = if (reply.dataAvail() >= 4) reply.readInt() else BridgeProtocol.AudioRoute.SPLIT_BY_APP,
-                windowSupersampleMode = if (reply.dataAvail() >= 4) reply.readInt() else BridgeProtocol.WindowSupersample.COMPAT,
-                forcePhoneSpeaker = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
-                excludeExternalAppsFromRecents = if (reply.dataAvail() >= 4) reply.readInt() != 0 else false,
+                targetFps = reply.readInt(),
+                windowDpiScalePct = reply.readInt(),
+                mouseTargetMode = reply.readInt(),
+                boundMouseCount = reply.readInt(),
+                connectedMouseCount = reply.readInt(),
+                mouseRoutedDisplayId = reply.readInt(),
+                hostScreenOff = reply.readInt() != 0,
+                globalCustomDpi = reply.readInt(),
+                remoteMicEnabled = reply.readInt() != 0,
+                remoteCameraEnabled = reply.readInt() != 0,
+                audioRouteMode = reply.readInt(),
+                windowSupersampleMode = reply.readInt(),
+                forcePhoneSpeaker = reply.readInt() != 0,
+                daemonJarSha256 = reply.readString(),
+                defaultWindowPreset = reply.readInt().coerceIn(0, 2),
+                followAppOrientation = reply.readInt() != 0,
+                mouseTouchCompatibility = reply.readInt() != 0,
+                nativeMotionPassthrough = reply.readInt() != 0,
+                nativeKeyPassthrough = reply.readInt() != 0,
+                excludeExternalAppsFromRecents = reply.readInt() != 0,
             )
+        }?.let { st ->
+            st.copy(versionState = io.github.lengsukq.opaldesk.protocol.DaemonVersionPolicy.evaluate(
+                st.connected, st.protocolVersion, expectedDaemonSha256(), st.daemonJarSha256))
         }?.also { st ->
+            if (binder !== svc) return _statusFlow.value
+            if (st.restartRequired && !_statusFlow.value.restartRequired) {
+                OpalLogStore.w("IPC", "Running daemon differs from bundled engine; reactivation required")
+            }
             _statusFlow.value = st
-            if (st.connected && !st.rootEnhanced && io.github.lengsukq.opaldesk.prefs.AppPrefs.remoteCameraEnabledFlow.value) {
+            if (st.connected && !st.restartRequired && !st.rootEnhanced && io.github.lengsukq.opaldesk.prefs.AppPrefs.remoteCameraEnabledFlow.value) {
                 io.github.lengsukq.opaldesk.prefs.AppPrefs.setRemoteCameraEnabled(appContext, false)
             }
         } ?: DaemonStatus(connected = false).also { _statusFlow.value = it }
@@ -516,6 +569,7 @@ object BridgeClient {
 
     // ---- Remote Cast & Companion Sync Facade (BridgeClientRemoteCast.kt) ----
     fun refreshRemoteStatus(): RemoteStreamStatus = refreshRemoteStatusImpl()
+    internal fun freshRemoteStatusForDdns(): RemoteStreamStatus = refreshRemoteStatusImpl(requireFresh = true)
 
     fun setWifiStreamEnabledAsync(
         enabled: Boolean,
@@ -531,8 +585,11 @@ object BridgeClient {
         requestId: String,
         decision: Int,
         ctx: Context? = null,
+        qrProof: String = "",
         onDone: ((Boolean) -> Unit)? = null,
-    ) = respondToPairingAsyncImpl(requestId, decision, ctx, onDone)
+    ) = respondToPairingAsyncImpl(requestId, decision, ctx, qrProof, onDone)
+
+    fun findReversePairing(proof: String): PendingPairingRequest? = findReversePairingImpl(proof)
 
     fun revokeTrustedPeerAsync(clientId: String, onDone: ((Boolean) -> Unit)? = null) =
         revokeTrustedPeerAsyncImpl(clientId, onDone)
@@ -551,6 +608,15 @@ object BridgeClient {
         mode: Int,
         onDone: ((Boolean) -> Unit)? = null,
     ) = setAudioRouteModeAsyncImpl(ctx, mode, onDone)
+
+    fun setCastAudioBitrateAsync(ctx: Context?, bitrate: Int) =
+        setCastAudioBitrateAsyncImpl(ctx, bitrate)
+
+    fun setPseudoBlackoutModeAsync(ctx: Context?, enabled: Boolean) =
+        setPseudoBlackoutModeAsyncImpl(ctx, enabled)
+
+    fun notifyHostBlackoutDismissedAsync(token: String) =
+        notifyHostBlackoutDismissedAsyncImpl(token)
 
     fun setForcePhoneSpeakerAsync(
         ctx: Context?,
@@ -596,11 +662,17 @@ object BridgeClient {
         windowSupersampleMode: Int = -1,
     ) = updateDisplayPrefsAsyncImpl(targetFps, windowDpiScalePct, windowSupersampleMode)
 
-    fun launchExternalDesktopOnDisplayAsync(
+    fun updateDefaultWindowPresetAsync(preset: Int) = updateDefaultWindowPresetAsyncImpl(preset)
+    fun updateFollowAppOrientationAsync(enabled: Boolean) = updateFollowAppOrientationAsyncImpl(enabled)
+    fun updateMouseTouchCompatibilityAsync(enabled: Boolean) = updateMouseTouchCompatibilityAsyncImpl(enabled)
+
+    internal fun launchExternalDesktopOnDisplayAsync(
         displayId: Int,
         isWireless: Boolean = false,
+        reservation: PhysicalLaunchGrant,
+        launchToken: Long,
         onDone: ((Boolean) -> Unit)? = null,
-    ) = launchExternalDesktopOnDisplayAsyncImpl(displayId, isWireless, onDone)
+    ) = launchExternalDesktopOnDisplayAsyncImpl(displayId, isWireless, reservation, launchToken, onDone)
 
     fun enableConnectedExternalDisplaysAsync(
         onDone: ((Int) -> Unit)? = null,
@@ -679,6 +751,12 @@ object BridgeClient {
     /** Drops queued automatic switches (session teardown / manual selection). Manual is untouched. */
     internal fun invalidateAutoMouseTargetIntentsNow(): Long = invalidateAutoMouseTargetIntents()
 
+    internal fun setTemporaryMouseTargetAsync(
+        targetMode: Int,
+        externalDisplayId: Int,
+        onDone: ((Int) -> Unit)? = null,
+    ) = setMouseTargetAsyncImpl(targetMode, externalDisplayId, onDone, persist = false)
+
     fun setLocalDesktopMousePinAsync(pinned: Boolean) = setLocalDesktopMousePinAsyncImpl(pinned)
     fun releaseExternalMouseRoutingAsync() = releaseExternalMouseRoutingAsyncImpl()
     fun onHostTaskRemoved(hasPhysicalExternal: Boolean) = onHostTaskRemovedImpl(hasPhysicalExternal)
@@ -735,32 +813,34 @@ object BridgeClient {
     fun openWindow(
         pkg: String,
         activityClass: String = "",
-        profileCode: Int = BridgeProtocol.Profile.AUTO,
         left: Int = 0,
         top: Int = 0,
         right: Int = 0,
         bottom: Int = 0,
         userId: Int = 0,
+        independent: Boolean = false,
         instanceKey: String = "",
         intentAction: String = "",
         intentDataUri: String = "",
         customTitle: String = "",
     ): Int = openWindowImpl(
-        pkg, activityClass, profileCode, left, top, right, bottom, userId,
-        instanceKey, intentAction, intentDataUri, customTitle,
+        pkg, activityClass, left, top, right, bottom, userId, independent,
+        instanceKey = instanceKey, intentAction = intentAction,
+        intentDataUri = intentDataUri, customTitle = customTitle,
     )
 
-    fun attachWindowSurface(
+    internal fun attachWindowSurface(
+        grant: DesktopRenderGrant,
         windowId: Int,
         surface: Surface,
         contentW: Int,
         contentH: Int,
         dpi: Int,
         fps: Float,
-    ): Int = attachWindowSurfaceImpl(windowId, surface, contentW, contentH, dpi, fps)
+    ): Int = attachWindowSurfaceImpl(grant, windowId, surface, contentW, contentH, dpi, fps)
 
-    fun detachWindowSurface(windowId: Int, releaseDisplay: Boolean): Boolean =
-        detachWindowSurfaceImpl(windowId, releaseDisplay)
+    internal fun detachWindowSurface(grant: DesktopRenderGrant, windowId: Int, releaseDisplay: Boolean): Boolean =
+        detachWindowSurfaceImpl(grant, windowId, releaseDisplay)
 
     fun updateWindowFrameAsync(
         windowId: Int,
@@ -794,12 +874,13 @@ object BridgeClient {
         motionFlags: Int = 0,
         touchMajors: FloatArray? = null,
         touchMinors: FloatArray? = null,
-        nativeMouse: Boolean = false,
-        metaState: Int = 0,
+        penAxes: FloatArray? = null,
+        penHistoryTimes: LongArray? = null,
+        penHistorySamples: FloatArray? = null,
     ) = injectWindowMotionOnewayImpl(
         windowId, action, downTime, eventTime, source, buttonState, actionButton,
         hScroll, vScroll, pointerIds, toolTypes, xs, ys, pressures,
-        motionFlags, touchMajors, touchMinors, nativeMouse, metaState,
+        motionFlags, touchMajors, touchMinors, penAxes, penHistoryTimes, penHistorySamples,
     )
 
     fun injectWindowKeyAsync(
@@ -812,6 +893,11 @@ object BridgeClient {
         repeatCount: Int = 0,
     ) = injectWindowKeyAsyncImpl(windowId, action, keyCode, metaState, deviceId, scanCode, repeatCount)
 
+    internal fun injectGuardedWindowKeyAsync(
+        window: io.github.lengsukq.opaldesk.protocol.CompositorWindow,
+        action: Int, keyCode: Int, metaState: Int, deviceId: Int, scanCode: Int, repeatCount: Int,
+    ) = injectWindowKeyAsyncImpl(window.windowId, action, keyCode, metaState, deviceId, scanCode, repeatCount, window)
+
     fun fetchWindowSnapshotBitmap(windowId: Int, snapshotVer: Long): Bitmap? =
         fetchWindowSnapshotBitmapImpl(windowId, snapshotVer)
 
@@ -822,7 +908,17 @@ object BridgeClient {
         canvasH: Int = -1,
         canvasDpi: Int = -1,
         dockInsetDp: Int = -1, topBarInsetDp: Int = -1,
-    ) = updateCompositorConfigAsyncImpl(inputBackendMode, maxVdCount, canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp)
+        leftDockInsetDp: Int = -1, rightDockInsetDp: Int = -1,
+        resourceMode: Int = -1,
+    ) = updateCompositorConfigAsyncImpl(inputBackendMode, maxVdCount, canvasW, canvasH, canvasDpi, dockInsetDp, topBarInsetDp,
+        leftDockInsetDp, rightDockInsetDp, resourceMode)
+
+    /** Best-effort compatibility with older daemons; bounded, renewable protection lease. */
+    fun holdResourceReclaim(durationMs: Int) {
+        val svc = getService() ?: return
+        runCatching { transact(svc, BridgeProtocol.Tx.HOLD_RESOURCE_RECLAIM, oneway = false,
+            writeArgs = { it.writeInt(durationMs.coerceIn(0, 60_000)) }) { it.readInt() } }
+    }
 
     fun closeAllWindowsAsync(removeTasks: Boolean) = closeAllWindowsAsyncImpl(removeTasks)
 
@@ -861,7 +957,7 @@ object BridgeClient {
                     svc,
                     BridgeProtocol.Tx.CLOSE_ALL_WINDOWS,
                     oneway = false,
-                    writeArgs = { d -> d.writeInt(if (removeTasks) 1 else 0) },
+                    writeArgs = { d -> d.writeDesktopGrant(DesktopSessionCoordinator.commandGrant()); d.writeInt(if (removeTasks) 1 else 0) },
                 ) { it.readInt() }
             }
             sentShutdownViaBinder = (
@@ -877,13 +973,16 @@ object BridgeClient {
             waitForDaemonControlSocketExit(waitForExitMs)
         }
         binder = null
+        DesktopSessionCoordinator.onDaemonIdentityChanged()
         _statusFlow.value = DaemonStatus(connected = false)
+        io.github.lengsukq.opaldesk.ui.WorkstationKeyDispatcher.clearKeyOwners()
         _sceneFlow.value = CompositorScene()
         _remoteStatusFlow.value = RemoteStreamStatus()
         _pendingPairingFlow.value = null
         _trustedPeersFlow.value = emptyList()
         _imeStateFlow.value = DexImeRuntimeState()
         activeDexSessionTags.clear()
+        io.github.lengsukq.opaldesk.input.BetaPeripheralLockClient.reset()
         io.github.lengsukq.opaldesk.service.BaseOpalTileService.requestAllTilesUpdate(appContext)
     }
 
@@ -938,6 +1037,12 @@ object BridgeClient {
         }
     }
 
+    internal fun prepareUninstallSync(keepConfig: Boolean): Boolean {
+        val svc = getService() ?: return false
+        return transact(svc, BridgeProtocol.Tx.PREPARE_UNINSTALL, oneway = false,
+            writeArgs = { it.writeInt(if (keepConfig) 1 else 0) }) { it.readInt() == 1 } == true
+    }
+
     fun shutdownDaemonAsync(closeWindows: Boolean = false, removeTasks: Boolean = false) {
         ioExec.execute {
             shutdownDaemonSync(closeWindows = closeWindows, removeTasks = removeTasks)
@@ -951,6 +1056,8 @@ object BridgeClient {
         writeArgs: (Parcel) -> Unit,
         readReply: (Parcel) -> T,
     ): T? {
+        if (code != BridgeProtocol.Tx.GET_DAEMON_STATUS && code != BridgeProtocol.Tx.SHUTDOWN &&
+            (statusFlow.value.restartRequired || statusFlow.value.protocolVersion != BridgeProtocol.PROTOCOL_VERSION)) return null
         val data = Parcel.obtain()
         val reply = if (oneway) null else Parcel.obtain()
         return try {

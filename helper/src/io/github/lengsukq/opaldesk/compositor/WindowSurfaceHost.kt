@@ -26,12 +26,16 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import io.github.lengsukq.opaldesk.BridgeClient
+import io.github.lengsukq.opaldesk.DesktopRenderGrant
+import io.github.lengsukq.opaldesk.DesktopSessionCoordinator
 import io.github.lengsukq.opaldesk.diagnostics.OpalLogStore
 import io.github.lengsukq.opaldesk.prefs.ProfileConfigStore
 import io.github.lengsukq.opaldesk.protocol.CompositorGeometry
@@ -43,6 +47,20 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+
+internal val LocalDesktopRenderGrant = staticCompositionLocalOf<DesktopRenderGrant?> { null }
+
+@androidx.compose.runtime.Composable
+internal fun rememberDesktopCommandScope(): kotlinx.coroutines.CoroutineScope {
+    val grant = LocalDesktopRenderGrant.current ?: DesktopSessionCoordinator.commandGrant()
+    return androidx.compose.runtime.rememberCoroutineScope { DesktopSessionCoordinator.commandContext(grant) }
+}
+
+internal fun drainWindowSurfaceOperations(onDrained: () -> Unit) =
+    WindowSurfaceCoordinator.drain(onDrained)
+
+internal fun completeWindowSurfaceRelease(grant: DesktopRenderGrant) =
+    WindowSurfaceCoordinator.completeRelease(grant)
 
 /**
  * Hardware-accelerated `TextureView` (`GL_TEXTURE_EXTERNAL_OES`) client surface host for a single
@@ -65,6 +83,8 @@ fun WindowSurfaceHost(
     topCropPreviewDp: Int? = null,
 ) {
     val hostCtx = LocalContext.current
+    val renderGrant = LocalDesktopRenderGrant.current
+    val visualGeometry = LocalWindowVisualGeometry.current
     val profileState by ProfileConfigStore.stateFlow.collectAsState()
     val hideHostPointer = profileState.workingConfig.mouseModeFor(window.pkg) == AppMouseMode.NATIVE_APP_CURSOR
     val nullPointerIcon = remember(hostCtx) { PointerIcon.getSystemIcon(hostCtx, PointerIcon.TYPE_NULL) }
@@ -84,6 +104,16 @@ fun WindowSurfaceHost(
 
     var hibernateBitmap by remember(window.windowId) { mutableStateOf<Bitmap?>(null) }
     var hasRenderedLiveFrame by remember(window.windowId) { mutableStateOf(false) }
+    var surfaceEpoch by remember(window.windowId) { mutableLongStateOf(0L) }
+    var restoreTimedOut by remember(window.windowId) { mutableStateOf(false) }
+    val restoreReady = window.displayId > 0 && window.taskVerified && hasRenderedLiveFrame
+    LaunchedEffect(window.windowId, surfaceEpoch, window.isHibernated, occludedByFullscreen, restoreReady) {
+        restoreTimedOut = false
+        if (!restoreReady && !window.isHibernated && !occludedByFullscreen) {
+            delay(8_000)
+            restoreTimedOut = true
+        }
+    }
     var surfaceContainer by remember(window.windowId) { mutableStateOf<WindowSurfaceContainerView?>(null) }
     var resizeBridgeGen by remember(window.windowId) { mutableLongStateOf(0L) }
     var resizeBridgeSettleMs by remember(window.windowId) { mutableLongStateOf(ResizeBridgePolicy.SHRINK_MIN_SETTLE_MS) }
@@ -137,6 +167,7 @@ fun WindowSurfaceHost(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
+            .onGloballyPositioned { visualGeometry?.updateContent(window.windowId, it) }
             .background(OpalPalette.WindowCanvasBg)
             .then(if (hideHostPointer && window.isLive && !occludedByFullscreen) {
                 Modifier.pointerHoverIcon(ComposePointerIcon(nullPointerIcon), overrideDescendants = true)
@@ -147,12 +178,13 @@ fun WindowSurfaceHost(
                 getCurrentHeaderPx = { currentHeaderPx },
                 getCurrentCropTopPx = { currentCropTopPx },
                 hoverInputState = hoverInputState,
+                visualGeometry = visualGeometry,
             ),
     ) {
         if (!window.isHibernated && !occludedByFullscreen) {
-            val holderState = remember(window.windowId) { SurfaceBindHolder(window.windowId) }
+            val holderState = remember(window.windowId, renderGrant) { SurfaceBindHolder(window.windowId, renderGrant) }
 
-            DisposableEffect(window.windowId) {
+            DisposableEffect(window.windowId, holderState) {
                 onDispose {
                     flushStylusHoverExitIfActive(currentWin, hoverInputState)
                     surfaceContainer?.let { container ->
@@ -203,6 +235,7 @@ fun WindowSurfaceHost(
                 if (resizeBridgeGen <= 0L) return@LaunchedEffect
                 val container = surfaceContainer ?: return@LaunchedEffect
                 if (!container.isResizeBridgeShowing) return@LaunchedEffect
+                val startMs = SystemClock.uptimeMillis()
                 delay(resizeBridgeSettleMs)
                 val cw = currentWin.contentWidth.coerceAtLeast(240)
                 val ch = currentWin.contentHeight.coerceAtLeast(200)
@@ -216,7 +249,7 @@ fun WindowSurfaceHost(
                 }
                 OpalLogStore.i(
                     "ResizeBridge",
-                    "release wid=${window.windowId} postFrames=${liveFrameCounter.get() - framesAtSettle}",
+                    "release wid=${window.windowId} postFrames=${liveFrameCounter.get() - framesAtSettle} elapsedMs=${SystemClock.uptimeMillis() - startMs} confirmed=${liveFrameCounter.get() > framesAtSettle}",
                 )
                 container.fadeOutResizeBridge(ResizeBridgePolicy.FADE_OUT_MS)
             }
@@ -236,17 +269,23 @@ fun WindowSurfaceHost(
                         LiveWindowPreviewRegistry.register(window.windowId, tv)
                         tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                                surfaceEpoch++
+                                hasRenderedLiveFrame = false
                                 LiveWindowPreviewRegistry.register(currentWin.windowId, tv)
                                 val w = currentWin.contentWidth.coerceAtLeast(240)
                                 val h = currentWin.contentHeight.coerceAtLeast(200)
-                                val dpi = currentWin.contentDpi.coerceAtLeast(120)
                                 val activeFps = resolveHostDisplayRefreshRate(tv)
                                 tv.forceSyncBufferSize(w, h)
                                 tv.post {
-                                    tv.forceSyncBufferSize(w, h)
-                                    applyTopCropTransform(tv, currentCropTopPx, h)
+                                    // A rotation/resize or a new texture may arrive before this runs.
+                                    if (tv.surfaceTexture === st) {
+                                        val latestW = currentWin.contentWidth.coerceAtLeast(240)
+                                        val latestH = currentWin.contentHeight.coerceAtLeast(200)
+                                        tv.forceSyncBufferSize(latestW, latestH)
+                                        applyTopCropTransform(tv, currentCropTopPx, latestH)
+                                    }
                                 }
-                                holderState.attachAsync(st, w, h, dpi, activeFps)
+                                holderState.attachAsync(st, activeFps)
                             }
 
                             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
@@ -257,8 +296,12 @@ fun WindowSurfaceHost(
                                 val ch = currentWin.contentHeight.coerceAtLeast(200)
                                 tv.forceSyncBufferSize(cw, ch)
                                 tv.post {
-                                    tv.forceSyncBufferSize(cw, ch)
-                                    applyTopCropTransform(tv, currentCropTopPx, ch)
+                                    if (tv.surfaceTexture === st) {
+                                        val latestW = currentWin.contentWidth.coerceAtLeast(240)
+                                        val latestH = currentWin.contentHeight.coerceAtLeast(200)
+                                        tv.forceSyncBufferSize(latestW, latestH)
+                                        applyTopCropTransform(tv, currentCropTopPx, latestH)
+                                    }
                                 }
                                 holderState.updateBufferSize(cw, ch)
                             }
@@ -275,8 +318,10 @@ fun WindowSurfaceHost(
                             }
 
                             override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                                if (tv.surfaceTexture !== st || !holderState.isCurrentTexture(st)) return
                                 liveFrameCounter.incrementAndGet()
                                 if (!hasRenderedLiveFrame) {
+                                    LiveWindowPreviewRegistry.markRendered(currentWin.windowId, tv)
                                     val cw = currentWin.contentWidth.coerceAtLeast(240)
                                     val ch = currentWin.contentHeight.coerceAtLeast(200)
                                     tv.forceSyncBufferSize(cw, ch)
@@ -287,6 +332,7 @@ fun WindowSurfaceHost(
                         }
 
                         val sideNavTouchFilter = CompositorGeometry.SideNavigationTouchFilter()
+                        val contactSequence = WindowContactSequence()
                         tv.setOnTouchListener { v, ev ->
                             if (ev?.actionMasked == MotionEvent.ACTION_DOWN) {
                                 v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -297,12 +343,10 @@ fun WindowSurfaceHost(
                             if (masked == MotionEvent.ACTION_DOWN && isMouse &&
                                 CompositorGeometry.isSideNavigationOnlyMouseButton(ev.buttonState)
                             ) {
-                                val canvasX = currentWin.frame.left + ev.x
-                                val canvasY = currentWin.frame.top + (if (currentWin.isFullscreen) 0 else currentHeaderPx) + ev.y
-                                if (CompositorGeometry.isPointOccludedByHigherWindow(
+                                if (visualGeometry.isWindowPointOccluded(
                                         target = currentWin,
-                                        canvasX = canvasX,
-                                        canvasY = canvasY,
+                                        localX = ev.x,
+                                        localY = (if (currentWin.isFullscreen) 0 else currentHeaderPx) + ev.y,
                                         visibleWindows = BridgeClient.sceneFlow.value.visibleWindows,
                                     )
                                 ) {
@@ -311,20 +355,37 @@ fun WindowSurfaceHost(
                                 }
                             }
                             if (sideNavTouchFilter.shouldSuppress(masked, isMouse, ev.buttonState)) {
+                                contactSequence.finish()
                                 if (masked == MotionEvent.ACTION_DOWN && !currentWin.focused) {
                                     currentFocusCb()
                                 }
                                 return@setOnTouchListener true
                             }
-                            forwardMotionEventToWindow(
+                            val win = currentWin
+                            val target = if (win.isLive) WindowContactSequence.Target(
+                                win.displayId, win.displayUniqueId, win.taskId,
+                            ) else null
+                            if (masked == MotionEvent.ACTION_DOWN) {
+                                contactSequence.begin(ev.downTime, target)
+                            } else if (!contactSequence.accepts(ev.downTime, target)) {
+                                // DOWN was discarded during restore (or belonged to a replaced
+                                // display). Never inject the orphan UP/MOVE into the new task.
+                                contactSequence.finish()
+                                return@setOnTouchListener true
+                            }
+                            val handled = forwardMotionEventToWindow(
                                 v.width, v.height, ev, currentWin, currentHeaderPx, currentCropTopPx,
-                                currentFocusCb, hoverInputState,
+                                currentFocusCb, hoverInputState, visualGeometry,
                             )
+                            if (!handled || masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_CANCEL) {
+                                contactSequence.finish()
+                            }
+                            handled
                         }
                         tv.setOnGenericMotionListener { v, ev ->
                             handleGenericMotionForWindow(
                                 v.width, v.height, ev, currentWin, currentHeaderPx, currentCropTopPx,
-                                hoverInputState, currentFocusCb,
+                                hoverInputState, currentFocusCb, visualGeometry,
                             )
                         }
                     }
@@ -349,8 +410,10 @@ fun WindowSurfaceHost(
             )
 
             // Seamless wake bridge: keep showing frozen snapshot until the live VirtualDisplay draws frame 1
-            if (!hasRenderedLiveFrame) {
-                WindowWakeSnapshotOverlay(window = window, hibernateBitmap = hibernateBitmap)
+            val readiness = WindowRestoreReadiness.evaluate(window.displayId, if (window.taskVerified) window.taskId else -1, hasRenderedLiveFrame, restoreTimedOut)
+            if (readiness != WindowRestoreReadiness.READY && readiness != WindowRestoreReadiness.FRAME_UNVERIFIED) {
+                WindowWakeSnapshotOverlay(window = window, hibernateBitmap = hibernateBitmap, readiness = readiness,
+                    showSnapshot = !hasRenderedLiveFrame || window.displayId <= 0)
             }
         } else if (occludedByFullscreen && !window.isHibernated) {
             // Completely covered by a fullscreen window: Surface is detached so SurfaceFlinger halts
@@ -386,6 +449,10 @@ internal class WindowSurfaceContainerView(context: android.content.Context) : Fr
     var isResizeBridgeShowing: Boolean = false
         private set
 
+    // The native overlay owns its pristine frame until the fade has actually completed.
+    var resizeBridgeBitmap: Bitmap? = null
+        private set
+
     init {
         addView(
             textureView,
@@ -416,6 +483,7 @@ internal class WindowSurfaceContainerView(context: android.content.Context) : Fr
             )
             bridgeOverlayView.layout(0, 0, w, h)
         }
+        resizeBridgeBitmap = bitmap
         bridgeOverlayView.setImageBitmap(bitmap)
         bridgeOverlayView.alpha = 1f
         bridgeOverlayView.visibility = View.VISIBLE
@@ -427,6 +495,7 @@ internal class WindowSurfaceContainerView(context: android.content.Context) : Fr
         if (!isResizeBridgeShowing) return
         isResizeBridgeShowing = false
         if (bridgeOverlayView.visibility != View.VISIBLE) {
+            resizeBridgeBitmap = null
             bridgeOverlayView.setImageDrawable(null)
             return
         }
@@ -438,6 +507,7 @@ internal class WindowSurfaceContainerView(context: android.content.Context) : Fr
                 if (!isResizeBridgeShowing) {
                     bridgeOverlayView.visibility = View.INVISIBLE
                     bridgeOverlayView.alpha = 1f
+                    resizeBridgeBitmap = null
                     bridgeOverlayView.setImageDrawable(null)
                 }
             }
@@ -449,6 +519,7 @@ internal class WindowSurfaceContainerView(context: android.content.Context) : Fr
         bridgeOverlayView.animate().cancel()
         bridgeOverlayView.visibility = View.INVISIBLE
         bridgeOverlayView.alpha = 1f
+        resizeBridgeBitmap = null
         bridgeOverlayView.setImageDrawable(null)
     }
 }
@@ -586,25 +657,41 @@ private object WindowSurfaceCoordinator {
     }
     // Confined strictly to bindExec so Surface creation, Parcel marshaling, and release() never race.
     private val boundSurfaceByHolder = HashMap<Long, Surface>()
+    private data class DeferredRelease(val grant: DesktopRenderGrant, val surface: Surface?,
+                                       val texture: SurfaceTexture?, var destroyed: Boolean)
+    private val deferred = mutableListOf<DeferredRelease>()
+
+    fun completeRelease(grant: DesktopRenderGrant) {
+        bindExec.execute {
+            val done = deferred.filter { it.grant === grant }
+            deferred.removeAll(done.toSet())
+            done.forEach {
+                runCatching { it.surface?.release() }
+                if (it.destroyed) runCatching { it.texture?.release() }
+            }
+        }
+    }
 
     fun allocateHolderToken(): Long = nextHolderToken.getAndIncrement()
 
+    fun drain(onDrained: () -> Unit) {
+        bindExec.execute { onDrained() }
+    }
+
     fun attachAsync(
+        grant: DesktopRenderGrant?,
         windowId: Int,
         holderToken: Long,
         st: SurfaceTexture,
-        w: Int,
-        h: Int,
-        dpi: Int,
         fps: Float,
     ) {
+        if (grant == null || !DesktopSessionCoordinator.isCurrent(grant)) return
         val opGen = gate.onAttachRequested(windowId, holderToken)
         bindExec.execute {
-            if (!gate.isAttachStillValid(windowId, holderToken, opGen)) {
+            if (!DesktopSessionCoordinator.isCurrent(grant) || !gate.isAttachStillValid(windowId, holderToken, opGen)) {
                 return@execute
             }
             val surf = try {
-                st.setDefaultBufferSize(w, h)
                 Surface(st)
             } catch (_: Throwable) {
                 return@execute
@@ -614,7 +701,7 @@ private object WindowSurfaceCoordinator {
                 prev?.release()
             } catch (_: Throwable) {
             }
-            if (!gate.isAttachStillValid(windowId, holderToken, opGen)) {
+            if (!DesktopSessionCoordinator.isCurrent(grant) || !gate.isAttachStillValid(windowId, holderToken, opGen)) {
                 boundSurfaceByHolder.remove(holderToken, surf)
                 try {
                     surf.release()
@@ -622,19 +709,23 @@ private object WindowSurfaceCoordinator {
                 }
                 return@execute
             }
-            BridgeClient.attachWindowSurface(windowId, surf, w, h, dpi, fps)
+            // Use daemon committed geometry, not a stale client-side snapshot.
+            BridgeClient.attachWindowSurface(grant, windowId, surf, 0, 0, 0, fps)
         }
     }
 
-    fun releaseDestroyedTexture(windowId: Int, holderToken: Long, st: SurfaceTexture) {
+    fun releaseDestroyedTexture(grant: DesktopRenderGrant?, windowId: Int, holderToken: Long, st: SurfaceTexture) {
         val shouldDetachFirst = gate.onTextureDestroyed(windowId, holderToken)
         bindExec.execute {
             // Detach VirtualDisplay producer BEFORE releasing Surface & SurfaceTexture consumer
             // so high-FPS MediaCodec/GLES producers never hit an abandoned BufferQueue.
-            if (shouldDetachFirst) {
-                BridgeClient.detachWindowSurface(windowId, releaseDisplay = false)
-            }
             val prev = boundSurfaceByHolder.remove(holderToken)
+            if (shouldDetachFirst && grant != null &&
+                !BridgeClient.detachWindowSurface(grant, windowId, releaseDisplay = false) &&
+                DesktopSessionCoordinator.hasGrant(grant)) {
+                deferred.add(DeferredRelease(grant, prev, st, true))
+                return@execute
+            }
             try {
                 prev?.release()
             } catch (_: Throwable) {
@@ -646,13 +737,27 @@ private object WindowSurfaceCoordinator {
         }
     }
 
-    fun disposeHolder(windowId: Int, holderToken: Long, notifyDaemon: Boolean) {
+    fun releaseObsoleteTexture(st: SurfaceTexture) {
+        bindExec.execute {
+            val retained = deferred.firstOrNull { it.texture === st }
+            if (retained != null) {
+                retained.destroyed = true
+                return@execute
+            }
+            try { st.release() } catch (_: Throwable) {}
+        }
+    }
+
+    fun disposeHolder(grant: DesktopRenderGrant?, windowId: Int, holderToken: Long, notifyDaemon: Boolean, texture: SurfaceTexture?) {
         val shouldDetach = gate.onHolderDisposed(windowId, holderToken) && notifyDaemon
         bindExec.execute {
-            if (shouldDetach) {
-                BridgeClient.detachWindowSurface(windowId, releaseDisplay = false)
-            }
             val prev = boundSurfaceByHolder.remove(holderToken)
+            if (shouldDetach && grant != null &&
+                !BridgeClient.detachWindowSurface(grant, windowId, releaseDisplay = false) &&
+                DesktopSessionCoordinator.hasGrant(grant)) {
+                deferred.add(DeferredRelease(grant, prev, texture, false))
+                return@execute
+            }
             try {
                 prev?.release()
             } catch (_: Throwable) {
@@ -661,16 +766,18 @@ private object WindowSurfaceCoordinator {
     }
 }
 
-private class SurfaceBindHolder(private val windowId: Int) {
+private class SurfaceBindHolder(private val windowId: Int, private val grant: DesktopRenderGrant?) {
     private val holderToken = WindowSurfaceCoordinator.allocateHolderToken()
 
     @Volatile
     private var surfaceTexture: SurfaceTexture? = null
 
-    fun attachAsync(st: SurfaceTexture, w: Int, h: Int, dpi: Int, fps: Float) {
+    fun attachAsync(st: SurfaceTexture, fps: Float) {
         surfaceTexture = st
-        WindowSurfaceCoordinator.attachAsync(windowId, holderToken, st, w, h, dpi, fps)
+        WindowSurfaceCoordinator.attachAsync(grant, windowId, holderToken, st, fps)
     }
+
+    fun isCurrentTexture(st: SurfaceTexture): Boolean = surfaceTexture === st
 
     fun updateBufferSize(w: Int, h: Int) {
         try {
@@ -680,14 +787,17 @@ private class SurfaceBindHolder(private val windowId: Int) {
     }
 
     fun onTextureDestroyed(st: SurfaceTexture) {
-        if (surfaceTexture === st) {
-            surfaceTexture = null
+        if (surfaceTexture !== st) {
+            WindowSurfaceCoordinator.releaseObsoleteTexture(st)
+            return
         }
-        WindowSurfaceCoordinator.releaseDestroyedTexture(windowId, holderToken, st)
+        surfaceTexture = null
+        WindowSurfaceCoordinator.releaseDestroyedTexture(grant, windowId, holderToken, st)
     }
 
     fun releaseAll(notifyDaemon: Boolean) {
+        val previous = surfaceTexture
         surfaceTexture = null
-        WindowSurfaceCoordinator.disposeHolder(windowId, holderToken, notifyDaemon)
+        WindowSurfaceCoordinator.disposeHolder(grant, windowId, holderToken, notifyDaemon, previous)
     }
 }

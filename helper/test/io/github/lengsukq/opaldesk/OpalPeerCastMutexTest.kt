@@ -12,6 +12,26 @@ import org.junit.Test
 class OpalPeerCastMutexTest {
 
     @Test
+    fun usbSenderReservationBlocksReceiveAndStaleRelease() {
+        val owner = Any()
+        val stale = Any()
+        assertTrue(OpalPeerCastMutex.tryReserveUsbSender(owner))
+        try {
+            assertFalse(OpalPeerCastMutex.tryReserveUsbSender(stale))
+            OpalPeerCastMutex.releaseUsbSender(stale)
+            assertFalse(OpalPeerCastMutex.beginReceiving("192.168.31.40", 19878, "Phone", "usb_test"))
+        } finally {
+            OpalPeerCastMutex.releaseUsbSender(owner)
+        }
+        assertTrue(OpalPeerCastMutex.beginReceiving("192.168.31.40", 19878, "Phone", "usb_test"))
+        try {
+            assertFalse(OpalPeerCastMutex.tryReserveUsbSender(owner))
+        } finally {
+            OpalPeerCastMutex.endReceiving("usb_test")
+        }
+    }
+
+    @Test
     fun blocksSimultaneousTwoWayCastingAndSelfLoop() {
         // Idle -> allowed to connect to another LAN Android device
         assertTrue(

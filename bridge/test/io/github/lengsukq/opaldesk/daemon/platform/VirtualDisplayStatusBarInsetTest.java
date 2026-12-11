@@ -18,7 +18,7 @@ public class VirtualDisplayStatusBarInsetTest {
     @Test
     public void keepsInsetAttachmentEnabledForUnrelatedOrNullErrors() {
         assertFalse(DisplayGeometryUtil.shouldDisableStatusBarInsetOnError(null));
-        assertFalse(DisplayGeometryUtil.shouldDisableStatusBarInsetOnError(
+        assertTrue(DisplayGeometryUtil.shouldDisableStatusBarInsetOnError(
                 new IllegalStateException("ApplicationSharedMemory not initialized")));
         assertFalse(DisplayGeometryUtil.shouldDisableStatusBarInsetOnError(
                 new SecurityException("Permission denied")));

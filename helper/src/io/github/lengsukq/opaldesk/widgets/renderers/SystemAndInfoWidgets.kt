@@ -65,8 +65,8 @@ fun WorkstationStatusWidgetContent(
     val connAccent = if (status.isConnected) colors.accentEmerald else colors.accentAmber
     val batteryColor = when {
         status.isCharging -> colors.accentEmerald
-        status.batteryPercent <= 15 -> colors.accentDanger
-        status.batteryPercent <= 25 -> colors.accentAmber
+        status.batteryPercent in 0..15 -> colors.accentDanger
+        status.batteryPercent in 0..25 -> colors.accentAmber
         else -> colors.textPrimary
     }
     val pulseAlpha = if (status.isConnected) 0.96f else 0.68f
@@ -79,7 +79,7 @@ fun WorkstationStatusWidgetContent(
         }
     }
     val windowLabel = if (isZh) "${status.activeWindowCount} 窗口" else "${status.activeWindowCount} Win"
-    val batteryLabel = "${status.batteryPercent.coerceIn(0, 100)}%"
+    val batteryLabel = if (status.batteryPercent in 0..100) "${status.batteryPercent}%" else "—"
 
     Box(modifier = modifier.fillMaxSize()) {
         WidgetAmbientGlow(
@@ -128,7 +128,7 @@ fun WorkstationStatusWidgetContent(
                 ) {
                     WidgetGlassBadge(
                         text = batteryLabel,
-                        accent = if (status.isCharging || status.batteryPercent <= 25) batteryColor else null,
+                        accent = if (status.isCharging || status.batteryPercent in 0..25) batteryColor else null,
                         leadingIcon = if (status.isCharging) {
                             { tint -> WidgetGlyphIcon(WidgetGlyph.BOLT, tint, 11.dp) }
                         } else {

@@ -61,6 +61,7 @@ public struct ApkInstallerSheet: View {
     public let preloadedInfo: AndroidPackageInfo?
     public let installState: ApkInstallState
     public let targetDeviceName: String?
+    public let targetPicker: AnyView?
     public let onInstall: (AndroidPackageInfo, Bool, Bool) -> Void
     public let onCancel: () -> Void
 
@@ -77,6 +78,7 @@ public struct ApkInstallerSheet: View {
         preloadedInfo: AndroidPackageInfo? = nil,
         installState: ApkInstallState = .idle,
         targetDeviceName: String? = nil,
+        targetPicker: AnyView? = nil,
         onInstall: @escaping (AndroidPackageInfo, Bool, Bool) -> Void,
         onCancel: @escaping () -> Void
     ) {
@@ -84,12 +86,14 @@ public struct ApkInstallerSheet: View {
         self.preloadedInfo = preloadedInfo
         self.installState = installState
         self.targetDeviceName = targetDeviceName
+        self.targetPicker = targetPicker
         self.onInstall = onInstall
         self.onCancel = onCancel
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: OpalSpacing.lg) {
+            if let targetPicker { targetPicker }
             if isLoading {
                 OpalNoticeBanner(
                     tone: .loading,
@@ -443,7 +447,7 @@ public struct ApkInstallerSheet: View {
                     onInstall(info, replaceExisting, allowDowngrade)
                 }
                 .buttonStyle(OpalLiquidButtonStyle(variant: .prominent, size: .regular, isPill: true))
-                .disabled(installState.isInProgress)
+                .disabled(installState.isInProgress || targetDeviceName == nil)
                 .keyboardShortcut(.defaultAction)
             }
         }

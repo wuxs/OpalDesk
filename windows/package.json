@@ -1,9 +1,9 @@
 {
   "name": "opaldesk-windows",
-  "version": "1.0.31",
+  "version": "1.0.37",
   "private": true,
   "type": "module",
-  "description": "OpalDesk Windows Companion Client (Tauri v2 + Edge WebView2)",
+  "description": "OpalCast Windows Controller (Tauri v2 + Edge WebView2)",
   "scripts": {
     "sync-frontend": "node ./scripts/sync-frontend.mjs",
     "test": "node --test ../site/cast/test/*.test.mjs",

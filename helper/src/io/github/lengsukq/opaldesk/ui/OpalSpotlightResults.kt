@@ -117,7 +117,7 @@ internal fun SpotlightResultsList(
 ) {
     LazyColumn(
         state = listState,
-        modifier = modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+        modifier = modifier.padding(horizontal = 10.dp, vertical = 8.dp).desktopMouseWheel(listState),
         verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         items(
@@ -221,7 +221,7 @@ private fun SpotlightResultRow(
     val dragController = LocalSpotlightDrag.current
     val draggable = dragController != null && (item.category == SpotlightCategory.APP || item.category == SpotlightCategory.RUNNING_WINDOW) && item.payload.isNotBlank()
     val isDark = OpalPalette.isDark
-    val rowShape = RoundedCornerShape(13.dp)
+    val rowShape = OpalShapes.control
     val bg = if (selected) {
         OpalPalette.AccentBlue.copy(alpha = if (isDark) 0.24f else 0.13f)
     } else {
@@ -238,6 +238,7 @@ private fun SpotlightResultRow(
         SpotlightCategory.DEX_ACTION -> OpalPalette.AccentCyan
         SpotlightCategory.CONSOLE_ACTION -> OpalPalette.AccentBlue
         SpotlightCategory.CONSOLE_SECTION -> OpalPalette.TextSecondary
+        SpotlightCategory.WORKFLOW -> OpalPalette.AccentEmerald
     }
 
     Row(
@@ -256,7 +257,7 @@ private fun SpotlightResultRow(
                     }
                 }
             }
-            .then(if (draggable && dragController != null) Modifier.spotlightDragGesture(item.payload, item.title, appIcon, dragController, onTap = onClick)
+            .then(if (draggable) Modifier.spotlightDragGesture(item.payload, item.title, appIcon, dragController, onTap = onClick)
             else if (onContext != null) Modifier.onTapOrContextAction(
                 item.id, onPrimaryTap = onClick, onContextAction = onContext,
             ) else Modifier.clickable(onClick = onClick))
@@ -265,8 +266,9 @@ private fun SpotlightResultRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (appIcon != null) {
-            Image(
+            io.github.lengsukq.opaldesk.ui.DesktopStyledAppIcon(
                 bitmap = appIcon,
+                preserveProfileBadge = io.github.lengsukq.opaldesk.protocol.AppProfileKey.parse(item.payload).second > 0,
                 contentDescription = item.title,
                 modifier = Modifier
                     .size(30.dp)
@@ -352,7 +354,7 @@ private fun SpotlightCategoryGlyph(
         val sw = 1.55.dp.toPx()
         val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
         when (category) {
-            SpotlightCategory.RUNNING_WINDOW -> {
+            SpotlightCategory.RUNNING_WINDOW, SpotlightCategory.WORKFLOW -> {
                 drawRoundRect(tint, Offset(w * 0.08f, h * 0.14f), Size(w * 0.84f, h * 0.72f), CornerRadius(w * 0.16f), style = stroke)
                 drawLine(tint, Offset(w * 0.10f, h * 0.36f), Offset(w * 0.90f, h * 0.36f), sw * 0.85f)
             }
@@ -443,6 +445,7 @@ internal fun buildDisplayEntries(
                 SpotlightCategory.DEX_ACTION,
                 SpotlightCategory.CONSOLE_ACTION,
                 SpotlightCategory.CONSOLE_SECTION,
+                SpotlightCategory.WORKFLOW,
                 SpotlightCategory.APP,
             )
             orderedCategories.forEach { cat ->
